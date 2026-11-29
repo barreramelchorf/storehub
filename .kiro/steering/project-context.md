@@ -27,23 +27,26 @@ SaaS whitelabel multi-tenant platform for store management (POS, inventory, anal
 
 ## Deployment Flow
 
-### Why GitHub Actions exists
-CI exists to **build the container images for linux/amd64** (the VPS). Images built on the Mac (arm64)
-are not compatible and crash on the cluster. CI also runs the tests and then `pulumi up`. `pulumi up`
-itself does NOT need CI: it runs fine from the Mac (`pulumi whoami` = barreramelchorf, kubectl context
-`default` reaches the cluster directly on :6443).
+### How deploys work
+**CI is the normal path for every deploy, infra included.** On push to `main` it runs the tests, builds the
+images for linux/amd64 (the VPS; images built on the Mac are arm64 and crash on the cluster), and runs
+`pulumi up` on staging. Tags `vX.Y.Z` re-tag the images and run `pulumi up` on prod. If Pulumi is not
+installed or not logged in locally, just push: CI applies infra changes like any other change.
 
-### Pick the path by what changed
-| Change | How to deploy | Time |
-|--------|---------------|------|
-| App code (`apps/`, `packages/`, `docker/`) | push to `main` → CI builds images + deploys staging | ~5-8 min |
-| **Infra only** (`infra/`, `Pulumi.<stack>.yaml`) | **`pulumi up -s <stack>` locally**, then commit with `[skip ci]` | seconds |
-| Docs only | commit with `[skip ci]` | — |
-| Promote to prod (app) | tag `vX.Y.Z` (only on explicit "promueve a prod") | ~2 min |
+**Optional shortcut for infra-only changes** (`infra/`, `Pulumi.<stack>.yaml`, nothing in `apps/`,
+`packages/`, `docker/`): run `pulumi up -s <stack>` from the Mac. It takes seconds instead of waiting for
+CI to rebuild images whose code did not change. Use it when waiting matters (e.g. a maintenance window).
+After applying locally, push with `[skip ci]` so CI does not rebuild and re-apply the same thing. If you
+did NOT apply locally, push normally and let CI deploy.
 
-A push WITHOUT `[skip ci]` always rebuilds images and redeploys staging, even if no app code changed.
+| Change | Default | Optional shortcut |
+|--------|---------|-------------------|
+| App code (`apps/`, `packages/`, `docker/`) | push to `main` (CI builds + deploys staging) | — (images must be built by CI) |
+| Infra only | push to `main` (CI deploys; ~5-8 min, it rebuilds images too) | `pulumi up` local + push `[skip ci]` |
+| Docs only | push with `[skip ci]` | — |
+| Promote to prod | tag `vX.Y.Z` (only on explicit "promueve a prod") | prod infra-only: `pulumi up -s prod` local, also only with explicit OK |
 
-### Running Pulumi locally (infra-only changes)
+### Running Pulumi locally (optional shortcut, infra-only changes)
 ```bash
 git pull --rebase origin main                 # REQUIRED: CI commits version bumps to the YAMLs
 cd infra/applications/storehub
