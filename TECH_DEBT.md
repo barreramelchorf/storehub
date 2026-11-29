@@ -527,7 +527,7 @@ Pendientes a resolver en siguientes iteraciones.
 - Pendiente aparte (B5): el pase de Apple mete la imagen tal cual como `logo.png`; si es WebP (las imágenes
   de productos lo son) Apple podría no mostrarla. Convertir a PNG con sharp al construir el pase.
 
-### SEC-2 — Dejar las imágenes `bitnamilegacy/*` (PRIORIDAD 1)  ✅ staging y prod en v2 (2026-11-29) / ⏳ retiro Bitnami en prod
+### SEC-2 — Dejar las imágenes `bitnamilegacy/*`  ✅ TERMINADO (2026-11-29)
 - Motivo: los charts Bitnami (postgresql 16.2.1 / img 17.1.0, redis 20.3.0 / 7.4.1, minio 14.8.3 / 2024.10.29) usan
   imágenes `bitnamilegacy/*` sin parches. Las gratis de `bitnami/*` solo publican `latest`. MinIO comunitario está
   archivado (abril 2026): se reemplaza por Garage. Redis se reemplaza por la imagen oficial, sin conectarlo aún
@@ -606,3 +606,9 @@ Pendientes a resolver en siguientes iteraciones.
   servidos 200, 3 PDFs, pase Apple, escritura en BD (transacción revertida) y en Garage (put/delete), 0 errores en el API.
   Bitnami de prod APAGADO (réplicas 0), sus PVC siguen Bound. Falta: borrarlos (`legacyDataServices: false` +
   PVC huérfanos `data-postgresql-0`, `redis-data-redis-master-0`), con OK del usuario.
+- Bitnami de prod BORRADO (2026-11-29 13:02): respaldo de v2 con la venta de prueba del usuario en
+  `~/storehub-backups/20261129-1300-prod-v2/` (+ VPS), `legacyDataServices: false` + `pulumi up -s prod` local (27 borrados,
+  app intacta) y PVC huérfanos borrados. 0 imágenes bitnami en el cluster. El usuario verificó login, POS y una venta.
+- Limpieza pendiente (menor, código): `helm/index.ts`, los secretos `postgresPassword`, `redisPassword`,
+  `minioRootPassword` y la rama `legacy` de `dataBackend` ya no se usan en ningún stack; `migrate-data.sh` sigue útil
+  como guía pero su modo legacy ya no tiene destino. Quitar en un cambio aparte.

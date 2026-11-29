@@ -84,3 +84,4 @@ config:
   storehub:garageSecretKey:
     secure: AAABAEjgfbF7mPkdVm+5/fKsuWTQDtfuCwJ0S0RKQ9jhL4XwrL7NLsaxUYAOP+snEuUkRfOiKq4EoLJGCvB/r82ToOryspvisJfeXBSmNTZ92RonotuGHaeouJVMD/dv
   storehub:dataBackend: v2
+  storehub:legacyDataServices: "false"
