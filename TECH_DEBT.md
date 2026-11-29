@@ -527,7 +527,7 @@ Pendientes a resolver en siguientes iteraciones.
 - Pendiente aparte (B5): el pase de Apple mete la imagen tal cual como `logo.png`; si es WebP (las imágenes
   de productos lo son) Apple podría no mostrarla. Convertir a PNG con sharp al construir el pase.
 
-### SEC-2 — Dejar las imágenes `bitnamilegacy/*` (PRIORIDAD 1)  ✅ staging terminado (2026-11-29) / ⏳ prod
+### SEC-2 — Dejar las imágenes `bitnamilegacy/*` (PRIORIDAD 1)  ✅ staging y prod en v2 (2026-11-29) / ⏳ retiro Bitnami en prod
 - Motivo: los charts Bitnami (postgresql 16.2.1 / img 17.1.0, redis 20.3.0 / 7.4.1, minio 14.8.3 / 2024.10.29) usan
   imágenes `bitnamilegacy/*` sin parches. Las gratis de `bitnami/*` solo publican `latest`. MinIO comunitario está
   archivado (abril 2026): se reemplaza por Garage. Redis se reemplaza por la imagen oficial, sin conectarlo aún
@@ -598,3 +598,11 @@ Pendientes a resolver en siguientes iteraciones.
   (1) `pulumi up` crea v2 junto a Bitnami; (2) ensayo de copia; (3) ventana: app a 0, base en solo lectura,
   `migrate-data.sh storehub-data-prod legacy v2 --copy`, `dataBackend: v2`, `pulumi up`, app a sus réplicas
   (api 2, web 2), pruebas reales; (4) respaldo de v2 y `legacyDataServices: false` + borrar PVC huérfanos.
+- PROD migrado (2026-11-29 12:52-12:55, caída ≈3 min, todo con `pulumi up -s prod` local, sin tag):
+  respaldo previo `~/storehub-backups/20261129-1248-prod-pre-ventana/` (+ VPS `/root/backups/`): pg_dump, tar de MinIO y
+  25 archivos planos. Fase 1 (9 recursos creados), ensayo (33 s idéntico), sin actividad (última venta 03:32, 0 cajas
+  abiertas), app a 0, base en solo lectura, copia idéntica en 30 s, `dataBackend: v2`, app api=2 web=2.
+  Pruebas por los dominios reales: info, 108 productos y 13 categorías (= antes), los 22 archivos referenciados en BD
+  servidos 200, 3 PDFs, pase Apple, escritura en BD (transacción revertida) y en Garage (put/delete), 0 errores en el API.
+  Bitnami de prod APAGADO (réplicas 0), sus PVC siguen Bound. Falta: borrarlos (`legacyDataServices: false` +
+  PVC huérfanos `data-postgresql-0`, `redis-data-redis-master-0`), con OK del usuario.
