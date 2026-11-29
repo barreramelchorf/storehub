@@ -8,6 +8,7 @@ import type { PassData, PassBranding } from './pass-data.js'
 export interface CardRow {
   id: string
   serialNumber: string
+  memberCode: string
   authToken: string
   customerName: string
   points: number
@@ -46,6 +47,10 @@ export function resolveProgramPassData(
       labelColor: programBranding.labelColor ?? tenantBranding.secondaryColor,
       // Logo: program override, else the tenant store logo.
       logoUrl: programBranding.logoUrl ?? tenantBranding.logoUrl,
+      stampBgColor: programBranding.stampBgColor,
+      stampCircleColor: programBranding.stampCircleColor,
+      stampFilledColor: programBranding.stampFilledColor,
+      stampEmptyColor: programBranding.stampEmptyColor,
     },
   }
 }
@@ -93,6 +98,7 @@ export async function buildPassData(card: CardRow, offer?: string | null): Promi
 
   return {
     cardId: card.id,
+    memberCode: card.memberCode,
     serialNumber: card.serialNumber,
     authToken: card.authToken,
     programName,

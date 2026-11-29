@@ -105,6 +105,7 @@ export async function loyaltyAppleWsRoutes(app: FastifyInstance) {
     const cardRow: CardRow = {
       id: card.id,
       serialNumber: card.serialNumber,
+      memberCode: card.memberCode,
       authToken: card.authToken,
       customerName: card.customerName,
       points: card.points,

@@ -16,6 +16,8 @@
 import { PKPass } from 'passkit-generator'
 import { getAppleConfig, getWebServiceBaseUrl } from './config.js'
 import { fetchLogoBuffer } from './logo-url.js'
+import { stampState, resolveStampColors } from '@storehub/schemas'
+import { renderAppleStrips } from './card-visuals.js'
 import { type PassData, DEFAULT_BRANDING, hexToRgb } from './pass-data.js'
 
 /**
@@ -42,12 +44,19 @@ export async function buildApplePass(data: PassData): Promise<Buffer> {
   // Logo/icon: use program logo if available, else placeholder.
   const logo = (await fetchLogoBuffer(data.branding.logoUrl, { baseUrl: getWebServiceBaseUrl() })) ?? PLACEHOLDER_PNG
 
+  // Visual stamp counter (reward of 1..10 points): strip image behind the primary area.
+  const state = stampState(data.points, data.rewardThreshold)
+  const strips = state.mode === 'stamps'
+    ? await renderAppleStrips(state.filled, state.total, resolveStampColors(data.branding, data.branding.bgColor ?? DEFAULT_BRANDING.bgColor))
+    : {}
+
   const pass = new PKPass(
     {
       'icon.png': logo,
       'icon@2x.png': logo,
       'logo.png': logo,
       'logo@2x.png': logo,
+      ...strips,
     },
     {
       wwdr: cfg.wwdr,
@@ -77,27 +86,53 @@ export async function buildApplePass(data: PassData): Promise<Buffer> {
 
   pass.type = 'storeCard'
 
-  // Primary: points balance. changeMessage makes a scan (points change) notify.
-  pass.primaryFields.push({
-    key: 'points',
-    label: 'PUNTOS',
-    value: data.points,
-    changeMessage: 'Ahora tienes %@ puntos',
-  })
+  if (state.mode === 'stamps') {
+    // The strip shows the stamps; primary fields would be drawn on top of it, so the count
+    // goes to a secondary field (Apple Watch does not show the strip: the text keeps it).
+    // changeMessage makes a scan notify ("Llevas 4 de 10 sellos").
+    pass.secondaryFields.push({
+      key: 'stamps',
+      label: 'SELLOS',
+      value: `${state.filled} de ${state.total}`,
+      changeMessage: 'Llevas %@ sellos',
+    })
+    if (state.rewardsReady > 0) {
+      pass.secondaryFields.push({
+        key: 'rewardReady',
+        label: state.rewardsReady > 1 ? `RECOMPENSAS LISTAS (${state.rewardsReady})` : 'RECOMPENSA LISTA',
+        value: data.rewardDescription ?? 'Recompensa',
+        changeMessage: '¡Tienes lista tu recompensa: %@!',
+      })
+    } else {
+      pass.secondaryFields.push({
+        key: 'reward',
+        label: 'RECOMPENSA',
+        value: data.rewardDescription ?? 'Recompensa',
+      })
+    }
+  } else {
+    // Primary: points balance. changeMessage makes a scan (points change) notify.
+    pass.primaryFields.push({
+      key: 'points',
+      label: 'PUNTOS',
+      value: data.points,
+      changeMessage: 'Ahora tienes %@ puntos',
+    })
 
-  // Secondary: reward progress (if configured)
-  if (data.rewardThreshold && data.rewardThreshold > 0) {
-    const remaining = Math.max(0, data.rewardThreshold - data.points)
-    pass.secondaryFields.push({
-      key: 'reward',
-      label: 'RECOMPENSA',
-      value: data.rewardDescription ?? 'Recompensa',
-    })
-    pass.secondaryFields.push({
-      key: 'remaining',
-      label: 'TE FALTAN',
-      value: remaining > 0 ? `${remaining} pts` : '¡Lista!',
-    })
+    // Secondary: reward progress (if configured)
+    if (data.rewardThreshold && data.rewardThreshold > 0) {
+      const remaining = Math.max(0, data.rewardThreshold - data.points)
+      pass.secondaryFields.push({
+        key: 'reward',
+        label: 'RECOMPENSA',
+        value: data.rewardDescription ?? 'Recompensa',
+      })
+      pass.secondaryFields.push({
+        key: 'remaining',
+        label: 'TE FALTAN',
+        value: remaining > 0 ? `${remaining} pts` : '¡Lista!',
+      })
+    }
   }
 
   // Auxiliary: member name
@@ -120,12 +155,12 @@ export async function buildApplePass(data: PassData): Promise<Buffer> {
     value: data.programName,
   })
 
-  // QR for check-in: payload is the card id.
+  // QR for check-in: the short member code (21x21 QR, easy for webcams). No altText: on
+  // iPhone nothing is printed under the QR (the user asked for a clean card).
   pass.setBarcodes({
-    message: data.cardId,
+    message: data.memberCode,
     format: 'PKBarcodeFormatQR',
     messageEncoding: 'iso-8859-1',
-    altText: data.serialNumber,
   })
 
   return pass.getAsBuffer()

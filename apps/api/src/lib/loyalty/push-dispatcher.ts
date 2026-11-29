@@ -47,6 +47,7 @@ export async function sendCardUpdate(cardId: string, offer?: string | null): Pro
     const cardRow: CardRow = {
       id: card.id,
       serialNumber: card.serialNumber,
+      memberCode: card.memberCode,
       authToken: card.authToken,
       customerName: card.customerName,
       points: card.points,
@@ -80,6 +81,23 @@ export async function sendCardUpdate(cardId: string, offer?: string | null): Pro
   }
 }
 
+/**
+ * Rate-limited re-issue of every active card of a program (same pacing as campaigns).
+ * Keeps each card's current offer. Returns how many cards were updated.
+ */
+export async function refreshProgramCards(programId: string): Promise<number> {
+  const { pushRateMax, pushRateMs } = getRateConfig()
+  const cards = await db.query.loyaltyCards.findMany({
+    where: (c, { eq, and }) => and(eq(c.programId, programId), eq(c.status, 'active')),
+    columns: { id: true },
+  })
+  for (let i = 0; i < cards.length; i += pushRateMax) {
+    await Promise.all(cards.slice(i, i + pushRateMax).map((c) => sendCardUpdate(c.id)))
+    if (i + pushRateMax < cards.length) await new Promise((r) => setTimeout(r, pushRateMs))
+  }
+  return cards.length
+}
+
 // ─── Dispatcher interface ────────────────────────────────────────────────────
 
 export interface PushDispatcher {
@@ -87,6 +105,8 @@ export interface PushDispatcher {
   updateCard(cardId: string, offer?: string | null): void
   /** Mass update for a campaign: update the offer field on all active cards. */
   runCampaign(campaignId: string): void
+  /** Re-issue every active card of a program (look changed: colors, reward, QR format). */
+  refreshProgram(programId: string): void
 }
 
 // ─── Option A: inline implementation (no worker) ─────────────────────────────
@@ -99,6 +119,10 @@ class InlinePushDispatcher implements PushDispatcher {
 
   runCampaign(campaignId: string): void {
     setImmediate(() => { void this.processCampaign(campaignId) })
+  }
+
+  refreshProgram(programId: string): void {
+    setImmediate(() => { void refreshProgramCards(programId) })
   }
 
   /**

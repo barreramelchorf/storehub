@@ -291,6 +291,8 @@ export const loyaltyCards = pgTable('loyalty_cards', {
   points: integer('points').notNull().default(0),
   totalVisits: integer('total_visits').notNull().default(0),
   serialNumber: text('serial_number').notNull().unique(),
+  // Short code encoded in the QR (8 chars, Crockford base32). Old passes encode `id`.
+  memberCode: text('member_code').notNull().unique(),
   authToken: text('auth_token').notNull(),
   platform: loyaltyPlatformEnum('platform').notNull().default('unknown'),
   status: loyaltyCardStatusEnum('status').notNull().default('active'),

@@ -16,6 +16,7 @@
 import { SignJWT, importPKCS8 } from 'jose'
 import { getGoogleConfig, getWebServiceBaseUrl } from './config.js'
 import { type PassData, DEFAULT_BRANDING } from './pass-data.js'
+import { stampState, resolveStampColors, stampImageVersion, type StampColors } from '@storehub/schemas'
 import type { ProgramPassData } from './pass-builder.js'
 
 /** What the class needs: program-level content only (no card). */
@@ -93,32 +94,54 @@ export function buildObjectPayload(
   programId: string,
   opts: { omitMessages?: boolean } = {},
 ) {
-  const loyaltyPoints = {
-    label: 'Puntos',
-    balance: { int: data.points },
-  }
+  const state = stampState(data.points, data.rewardThreshold)
+  const loyaltyPoints = state.mode === 'stamps'
+    ? { label: 'Sellos', balance: { string: `${state.filled} de ${state.total}` } }
+    : { label: 'Puntos', balance: { int: data.points } }
   const messages = !opts.omitMessages && data.offer && data.offer.length > 0
     ? [{ id: 'offer', body: data.offer }]
     : []
   const textModulesData: Array<{ id: string; header: string; body: string }> = []
-  if (data.rewardThreshold && data.rewardDescription) {
+  if (state.mode === 'stamps' && state.rewardsReady > 0) {
+    textModulesData.push({
+      id: 'reward',
+      header: state.rewardsReady > 1 ? `¡${state.rewardsReady} recompensas listas!` : '¡Recompensa lista!',
+      body: data.rewardDescription ?? 'Recompensa',
+    })
+  } else if (data.rewardThreshold && data.rewardDescription) {
     textModulesData.push({
       id: 'reward',
       header: 'Recompensa',
-      body: `${data.rewardDescription} (${data.rewardThreshold} puntos)`,
+      body: `${data.rewardDescription} (${data.rewardThreshold} ${data.rewardThreshold === 1 ? 'sello' : state.mode === 'stamps' ? 'sellos' : 'puntos'})`,
     })
   }
+  // Per-card hero image with the stamp grid (Google shows object.heroImage, else the
+  // class one). The URL changes with the stamp count and the colors, so Google fetches
+  // the new picture instead of reusing a cached one.
+  const heroImage = state.mode === 'stamps'
+    ? { sourceUri: { uri: stampsImageUrl(programId, state.filled, state.total, resolveStampColors(data.branding, data.branding.bgColor ?? DEFAULT_BRANDING.bgColor)) },
+        contentDescription: { defaultValue: { language: 'es', value: `${state.filled} de ${state.total} sellos` } } }
+    : undefined
   return {
     id: objectId(issuerId, data.cardId),
     classId: classId(issuerId, programId),
     state: data.voided ? 'EXPIRED' : 'ACTIVE',
     accountName: data.customerName,
-    accountId: data.cardId,
+    // Shown as "Member ID" in the card details: the same short code as under the QR.
+    accountId: data.memberCode,
     loyaltyPoints,
-    barcode: { type: 'QR_CODE', value: data.cardId, alternateText: data.serialNumber },
+    // Android always prints text under the QR (alternateText, else accountId/value):
+    // use the short member code so it reads like a card number, not a UUID.
+    barcode: { type: 'QR_CODE', value: data.memberCode, alternateText: data.memberCode },
+    ...(heroImage ? { heroImage } : {}),
     ...(textModulesData.length > 0 ? { textModulesData } : {}),
     ...(messages.length > 0 ? { messages } : {}),
   }
+}
+
+/** Public PNG of the stamp grid for a program (served by loyalty-public). */
+export function stampsImageUrl(programId: string, filled: number, total: number, colors: StampColors): string {
+  return `${getWebServiceBaseUrl()}/api/public/loyalty/stamps/${programId}/${filled}.png?v=${stampImageVersion(total, colors)}`
 }
 
 async function apiRequest(method: string, path: string, token: string, body?: unknown) {

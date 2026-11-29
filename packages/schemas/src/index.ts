@@ -1,3 +1,5 @@
+export * from './loyalty-stamps'
+import { normalizeMemberCode } from './loyalty-stamps'
 import { z } from 'zod'
 
 // Auth
@@ -201,12 +203,19 @@ export const loyaltyProgramSchema = z.object({
     bgColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
     fgColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
     labelColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+    // Visual stamp counter (shown when the reward needs 1..10 points).
+    stampBgColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+    stampCircleColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+    stampFilledColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+    stampEmptyColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
   }).default({}),
 })
 
-// Scan a card (cajero) — the QR payload is the card id
+// Scan a card (cajero). The QR payload is the short member code (new passes) or the card
+// UUID (passes issued before the member code existed); both are accepted.
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export const loyaltyScanSchema = z.object({
-  cardId: z.string().uuid('cardId inválido'),
+  cardId: z.string().trim().refine((v) => UUID_RE.test(v) || normalizeMemberCode(v) !== null, { message: 'Código de tarjeta inválido' }),
   // 'phone' = el cajero encontró la tarjeta por número celular (queda marcado en la transacción).
   via: z.enum(['qr', 'phone']).default('qr'),
 })

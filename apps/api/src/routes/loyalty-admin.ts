@@ -15,11 +15,23 @@ import { logoUrlProblem } from '../lib/loyalty/logo-url.js'
 import { syncGoogleClassSafely } from '../lib/loyalty/google-pass.js'
 import { db, loyaltyPrograms, loyaltyCards, loyaltyTransactions, loyaltyCampaigns, applePassRegistrations, loyaltyRecoveryTokens } from '@storehub/db'
 import { eq, and, sql, gte, isNotNull } from 'drizzle-orm'
-import { loyaltyProgramSchema, loyaltyScanSchema, loyaltyAdjustSchema, loyaltyCampaignSchema, normalizeMxPhone } from '@storehub/schemas'
+import { loyaltyProgramSchema, loyaltyScanSchema, loyaltyAdjustSchema, loyaltyCampaignSchema, normalizeMxPhone, normalizeMemberCode } from '@storehub/schemas'
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission } from '../middleware/permissions.js'
 import { canEarnToday, hasReachedReward, pointsToReward, countScansOnBusinessDay } from '../lib/loyalty/scan-logic.js'
 import { pushDispatcher } from '../lib/loyalty/push-dispatcher.js'
+
+/** Whether a program edit changes what the customer sees on the pass. */
+function passLookChanged(
+  before: { name: string; rewardThreshold: number | null; rewardDescription: string | null; branding: unknown } | undefined,
+  after: { name: string; rewardThreshold: number | null; rewardDescription: string | null; branding: unknown },
+): boolean {
+  if (!before) return false
+  return before.name !== after.name
+    || before.rewardThreshold !== after.rewardThreshold
+    || before.rewardDescription !== after.rewardDescription
+    || JSON.stringify(before.branding ?? {}) !== JSON.stringify(after.branding ?? {})
+}
 
 export async function loyaltyAdminRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate)
@@ -77,6 +89,9 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
     const data = parsed.data
     const logoProblem = logoUrlProblem(data.branding?.logoUrl, getWebServiceBaseUrl())
     if (logoProblem) return reply.code(400).send({ error: logoProblem })
+    const before = await db.query.loyaltyPrograms.findFirst({
+      where: (p, { eq, and }) => and(eq(p.id, id), eq(p.tenantId, request.tenant.id)),
+    })
     const [updated] = await db.update(loyaltyPrograms).set({
       name: data.name,
       active: data.active,
@@ -89,6 +104,7 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
     }).where(and(eq(loyaltyPrograms.id, id), eq(loyaltyPrograms.tenantId, request.tenant.id))).returning()
     if (!updated) return reply.code(404).send({ error: 'Programa no encontrado' })
     void syncGoogleClassSafely(updated.id, request.log)
+    if (passLookChanged(before, updated)) pushDispatcher.refreshProgram(updated.id)
     return updated
   })
 
@@ -126,6 +142,7 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
         branding: data.branding,
       }).where(eq(loyaltyPrograms.id, existing.id)).returning()
       void syncGoogleClassSafely(updated.id, request.log)
+      if (passLookChanged(existing, updated)) pushDispatcher.refreshProgram(updated.id)
       return updated
     }
     const [created] = await db.insert(loyaltyPrograms).values({
@@ -296,8 +313,12 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.errors[0]?.message ?? 'cardId inválido' })
     const tenantId = request.tenant.id
 
+    // QR payload: short member code (current passes) or the card UUID (older passes).
+    const scanned = parsed.data.cardId
+    const code = normalizeMemberCode(scanned)
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(scanned)
     const card = await db.query.loyaltyCards.findFirst({
-      where: (c, { eq, and }) => and(eq(c.id, parsed.data.cardId), eq(c.tenantId, tenantId)),
+      where: (c, { eq, and }) => and(isUuid ? eq(c.id, scanned) : eq(c.memberCode, code ?? ''), eq(c.tenantId, tenantId)),
     })
     if (!card) return reply.code(404).send({ error: 'Tarjeta no encontrada' })
     if (card.status === 'voided') return reply.code(409).send({ error: 'Tarjeta anulada. Pide al cliente que se registre de nuevo.' })

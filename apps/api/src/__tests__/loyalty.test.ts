@@ -107,15 +107,35 @@ describe('Loyalty — Google Wallet payloads', () => {
     expect(patch.id).toBe('ISS.program_p1')
     expect(patch.programLogo.sourceUri.uri).toBeTruthy()
   })
-  it('object: puntos, recompensa y oferta', async () => {
+  it('object: con meta de hasta 10, sellos + imagen por tarjeta + código corto', async () => {
     const { buildObjectPayload } = await import('../lib/loyalty/google-pass.js')
-    const o = buildObjectPayload({ ...data, offer: '2x1' } as any, 'ISS', 'p1') as any
+    const o = buildObjectPayload({ ...data, memberCode: 'XA7K9Q2M', offer: '2x1' } as any, 'ISS', 'p1') as any
     expect(o.id).toBe('ISS.card_c1')
-    expect(o.loyaltyPoints.balance.int).toBe(3)
-    expect(o.textModulesData[0].body).toContain('10 puntos')
+    expect(o.loyaltyPoints).toEqual({ label: 'Sellos', balance: { string: '3 de 10' } })
+    expect(o.heroImage.sourceUri.uri).toMatch(/\/api\/public\/loyalty\/stamps\/p1\/3\.png\?v=[0-9a-z]+$/)
+    expect(o.barcode).toEqual({ type: 'QR_CODE', value: 'XA7K9Q2M', alternateText: 'XA7K9Q2M' })
+    expect(o.accountId).toBe('XA7K9Q2M')
+    expect(o.textModulesData[0].body).toContain('10 sellos')
     expect(o.messages[0].body).toBe('2x1')
-    const silent = buildObjectPayload({ ...data, offer: '2x1' } as any, 'ISS', 'p1', { omitMessages: true }) as any
+    const silent = buildObjectPayload({ ...data, memberCode: 'XA7K9Q2M', offer: '2x1' } as any, 'ISS', 'p1', { omitMessages: true }) as any
     expect(silent.messages).toBeUndefined()
+  })
+  it('object: recompensa lista reinicia el contador y lo anuncia', async () => {
+    const { buildObjectPayload } = await import('../lib/loyalty/google-pass.js')
+    const o = buildObjectPayload({ ...data, memberCode: 'XA7K9Q2M', points: 12 } as any, 'ISS', 'p1') as any
+    expect(o.loyaltyPoints.balance.string).toBe('2 de 10')
+    expect(o.heroImage.sourceUri.uri).toContain('/stamps/p1/2.png')
+    expect(o.textModulesData[0]).toMatchObject({ header: '¡Recompensa lista!', body: 'Café gratis' })
+  })
+  it('object: meta mayor a 10 o sin meta, solo número y sin imagen', async () => {
+    const { buildObjectPayload } = await import('../lib/loyalty/google-pass.js')
+    const big = buildObjectPayload({ ...data, memberCode: 'XA7K9Q2M', rewardThreshold: 12 } as any, 'ISS', 'p1') as any
+    expect(big.loyaltyPoints.balance.int).toBe(3)
+    expect(big.heroImage).toBeUndefined()
+    expect(big.textModulesData[0].body).toContain('12 puntos')
+    const none = buildObjectPayload({ ...data, memberCode: 'XA7K9Q2M', rewardThreshold: null } as any, 'ISS', 'p1') as any
+    expect(none.loyaltyPoints.balance.int).toBe(3)
+    expect(none.heroImage).toBeUndefined()
   })
 })
 

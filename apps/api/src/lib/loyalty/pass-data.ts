@@ -12,11 +12,18 @@ export interface PassBranding {
   fgColor?: string
   /** Label color, hex. */
   labelColor?: string
+  /** Stamp counter colors (program-level; defaults in @storehub/schemas). */
+  stampBgColor?: string
+  stampCircleColor?: string
+  stampFilledColor?: string
+  stampEmptyColor?: string
 }
 
 export interface PassData {
-  /** Card id — also the opaque QR payload used for check-in scans. */
+  /** Card id (internal; QR payload of passes issued before member codes). */
   cardId: string
+  /** Short member code: the QR payload (and the text under the QR on Android). */
+  memberCode: string
   /** Serial number (stable identifier for the pass across updates). */
   serialNumber: string
   /** Per-pass shared secret for the Apple web service auth. */

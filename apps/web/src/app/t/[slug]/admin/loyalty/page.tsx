@@ -7,7 +7,7 @@ import { api } from '@/lib/api'
 import { QrScanner } from './QrScanner'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { PassPreview } from './PassPreview'
-import { normalizeMxPhone } from '@storehub/schemas'
+import { normalizeMxPhone, MAX_STAMPS, DEFAULT_STAMP_COLORS } from '@storehub/schemas'
 
 type Tab = 'program' | 'cards' | 'scanner' | 'campaigns'
 
@@ -401,21 +401,23 @@ function statusStyle(s: string) {
 }
 
 // ─── Program tab ─────────────────────────────────────────────────────────────
-function ColorField({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
+function ColorField({ label, value, onChange, placeholder, emptyText = 'hereda' }: {
+  label: string; value: string; onChange: (v: string) => void; placeholder?: string; emptyText?: string
+}) {
   return (
     <div>
       <label className="block text-xs font-medium text-gray-600 mb-1">{label}</label>
       <div className="flex items-center gap-1.5">
         <input
           type="color"
-          value={value || '#1f2937'}
+          value={value || placeholder || '#1f2937'}
           onChange={(e) => onChange(e.target.value)}
           className="h-9 w-9 rounded border border-gray-300 cursor-pointer p-0.5"
           aria-label={`${label} color`}
         />
         {value
           ? <button type="button" onClick={() => onChange('')} className="text-xs text-gray-400 hover:text-gray-600" title="Volver a heredar de la marca">limpiar</button>
-          : <span className="text-xs text-gray-400">hereda</span>}
+          : <span className="text-xs text-gray-400">{emptyText}</span>}
       </div>
     </div>
   )
@@ -603,6 +605,32 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
           <ColorField label="Texto" value={current.branding?.fgColor ?? ''} onChange={(v: string) => set({ branding: { ...current.branding, fgColor: v || undefined } })} />
           <ColorField label="Etiquetas" value={current.branding?.labelColor ?? ''} onChange={(v: string) => set({ branding: { ...current.branding, labelColor: v || undefined } })} />
         </div>
+      </div>
+
+      <div className="border-t border-gray-100 pt-4">
+        <p className="text-sm font-medium text-gray-700 mb-1">Contador de sellos</p>
+        {(current.rewardThreshold === '' ? 0 : Number(current.rewardThreshold) || 0) >= 1 && (current.rewardThreshold === '' ? 0 : Number(current.rewardThreshold) || 0) <= MAX_STAMPS ? (
+          <>
+            <p className="text-xs text-gray-400 mb-3">
+              La tarjeta muestra {(current.rewardThreshold === '' ? 0 : Number(current.rewardThreshold) || 0)} estrellas; cada punto enciende una. Al completarlas, la recompensa
+              queda lista y el contador vuelve a empezar.
+            </p>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <ColorField label="Fondo" emptyText="el de la tarjeta" placeholder={current.branding?.bgColor}
+                value={current.branding?.stampBgColor ?? ''} onChange={(v: string) => set({ branding: { ...current.branding, stampBgColor: v || undefined } })} />
+              <ColorField label="Círculos" emptyText="crema" placeholder={DEFAULT_STAMP_COLORS.circle}
+                value={current.branding?.stampCircleColor ?? ''} onChange={(v: string) => set({ branding: { ...current.branding, stampCircleColor: v || undefined } })} />
+              <ColorField label="Estrella ganada" emptyText="dorado" placeholder={DEFAULT_STAMP_COLORS.filled}
+                value={current.branding?.stampFilledColor ?? ''} onChange={(v: string) => set({ branding: { ...current.branding, stampFilledColor: v || undefined } })} />
+              <ColorField label="Estrella pendiente" emptyText="arena" placeholder={DEFAULT_STAMP_COLORS.empty}
+                value={current.branding?.stampEmptyColor ?? ''} onChange={(v: string) => set({ branding: { ...current.branding, stampEmptyColor: v || undefined } })} />
+            </div>
+          </>
+        ) : (
+          <p className="text-xs text-gray-400">
+            Se muestra cuando la meta de recompensa es de 1 a {MAX_STAMPS} puntos. Con otra meta, o sin meta, la tarjeta muestra solo el número de puntos.
+          </p>
+        )}
       </div>
 
       <div className="lg:hidden border-t border-gray-100 pt-4">{preview}</div>

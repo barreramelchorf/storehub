@@ -1,0 +1,90 @@
+import { describe, it, expect } from 'vitest'
+import sharp from 'sharp'
+import {
+  stampState, stampGrid, buildStampsSvg, resolveStampColors, stampImageVersion, DEFAULT_STAMP_COLORS,
+  normalizeMemberCode, MEMBER_CODE_ALPHABET, loyaltyScanSchema,
+} from '@storehub/schemas'
+import { generateMemberCode, renderAppleStrips, renderStampsPng, GOOGLE_HERO } from '../lib/loyalty/card-visuals.js'
+
+const colors = { background: '#E6A9A9', ...DEFAULT_STAMP_COLORS }
+
+describe('stampState', () => {
+  it('cada punto es un sello (meta 1..10)', () => {
+    expect(stampState(4, 10)).toEqual({ mode: 'stamps', filled: 4, total: 10, rewardsReady: 0, remaining: 6 })
+    expect(stampState(0, 5)).toEqual({ mode: 'stamps', filled: 0, total: 5, rewardsReady: 0, remaining: 5 })
+  })
+  it('al completar, la recompensa queda lista y el contador se reinicia', () => {
+    expect(stampState(10, 10)).toMatchObject({ filled: 0, rewardsReady: 1, remaining: 10 })
+    expect(stampState(13, 10)).toMatchObject({ filled: 3, rewardsReady: 1 })
+    expect(stampState(21, 10)).toMatchObject({ filled: 1, rewardsReady: 2 })
+  })
+  it('sin meta o meta mayor a 10: solo número', () => {
+    expect(stampState(4, null)).toEqual({ mode: 'number', points: 4 })
+    expect(stampState(4, 0)).toEqual({ mode: 'number', points: 4 })
+    expect(stampState(4, 11)).toEqual({ mode: 'number', points: 4 })
+  })
+  it('puntos negativos (ajuste) no rompen el conteo', () => {
+    expect(stampState(-2, 10)).toMatchObject({ filled: 0, rewardsReady: 0 })
+  })
+})
+
+describe('stampGrid y SVG', () => {
+  it('hasta 5 en una fila; 6..10 en dos filas', () => {
+    expect(stampGrid(4)).toEqual({ rows: 1, cols: 4 })
+    expect(stampGrid(10)).toEqual({ rows: 2, cols: 5 })
+    expect(stampGrid(7)).toEqual({ rows: 2, cols: 4 })
+  })
+  it('dibuja un círculo y una estrella por sello, con los colores correctos', () => {
+    const svg = buildStampsSvg({ filled: 4, total: 10, width: 375, height: 123, colors })
+    expect(svg.match(/<circle /g)).toHaveLength(10)
+    expect(svg.match(new RegExp(`fill="${colors.filled}"`, 'g'))).toHaveLength(4)
+    expect(svg.match(new RegExp(`fill="${colors.empty}"`, 'g'))).toHaveLength(6)
+    expect(svg).toContain(`fill="${colors.background}"`)
+  })
+  it('colores: programa > fondo del pase; valores inválidos usan el default', () => {
+    expect(resolveStampColors({}, '#112233')).toEqual({ background: '#112233', ...DEFAULT_STAMP_COLORS })
+    expect(resolveStampColors({ bgColor: '#aa0000', stampFilledColor: '#00ff00', stampEmptyColor: 'rojo' }, '#112233'))
+      .toEqual({ background: '#aa0000', circle: DEFAULT_STAMP_COLORS.circle, filled: '#00ff00', empty: DEFAULT_STAMP_COLORS.empty })
+  })
+  it('la versión de la imagen cambia con los colores o la meta', () => {
+    expect(stampImageVersion(10, colors)).toBe(stampImageVersion(10, { ...colors }))
+    expect(stampImageVersion(10, colors)).not.toBe(stampImageVersion(8, colors))
+    expect(stampImageVersion(10, colors)).not.toBe(stampImageVersion(10, { ...colors, filled: '#000000' }))
+  })
+})
+
+describe('render PNG (sharp)', () => {
+  it('Apple: strip 1x/2x/3x a 375x123 pt', async () => {
+    const s = await renderAppleStrips(4, 10, colors)
+    for (const [name, k] of [['strip.png', 1], ['strip@2x.png', 2], ['strip@3x.png', 3]] as const) {
+      const m = await sharp(s[name]).metadata()
+      expect([m.format, m.width, m.height]).toEqual(['png', 375 * k, 123 * k])
+    }
+  })
+  it('Google: imagen hero del tamaño definido', async () => {
+    const png = await renderStampsPng({ filled: 4, total: 10, colors, ...GOOGLE_HERO })
+    const m = await sharp(png).metadata()
+    expect([m.width, m.height]).toEqual([GOOGLE_HERO.width, GOOGLE_HERO.height])
+  })
+})
+
+describe('código de miembro', () => {
+  it('8 caracteres del alfabeto Crockford y normalizable', () => {
+    for (let i = 0; i < 200; i++) {
+      const c = generateMemberCode()
+      expect(c).toMatch(new RegExp(`^[${MEMBER_CODE_ALPHABET}]{8}$`))
+      expect(normalizeMemberCode(c)).toBe(c)
+    }
+  })
+  it('normaliza lo que teclea el cajero (minúsculas, guiones, O/I/L)', () => {
+    expect(normalizeMemberCode(' xa7k-9q2m ')).toBe('XA7K9Q2M')
+    expect(normalizeMemberCode('OIL00000')).toBe('01100000')
+    expect(normalizeMemberCode('XA7K9Q2')).toBeNull()
+    expect(normalizeMemberCode('XA7K9Q2U')).toBeNull()
+  })
+  it('el escaneo acepta código corto o el UUID de pases anteriores', () => {
+    expect(loyaltyScanSchema.safeParse({ cardId: 'XA7K9Q2M' }).success).toBe(true)
+    expect(loyaltyScanSchema.safeParse({ cardId: 'e2cc205a-06f9-4c8f-aed7-108ad76ae123' }).success).toBe(true)
+    expect(loyaltyScanSchema.safeParse({ cardId: 'hola' }).success).toBe(false)
+  })
+})

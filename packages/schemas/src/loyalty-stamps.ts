@@ -1,0 +1,153 @@
+/**
+ * Visual stamp counter for loyalty passes (Apple strip image, Google hero image and the
+ * admin preview). Pure functions shared by the API (renders PNG with sharp) and the web
+ * (renders the SVG inline), so every place draws the exact same card.
+ */
+
+/** Programs with a reward threshold above this show only the number (no stamps). */
+export const MAX_STAMPS = 10
+
+export interface StampColors {
+  /** Image background (defaults to the pass background color). */
+  background: string
+  /** Circle behind each stamp. */
+  circle: string
+  /** Earned stamp. */
+  filled: string
+  /** Not-yet-earned stamp. */
+  empty: string
+}
+
+export const DEFAULT_STAMP_COLORS: Omit<StampColors, 'background'> = {
+  circle: '#FBE9CF',
+  filled: '#F2B33D',
+  empty: '#F3D9A8',
+}
+
+export type StampState =
+  | { mode: 'number'; points: number }
+  | {
+      mode: 'stamps'
+      /** Stamps lit in the current cycle (0..total-1). */
+      filled: number
+      /** Stamps per reward (= reward threshold, 1..MAX_STAMPS). */
+      total: number
+      /** Completed cycles not redeemed yet (each one is a reward ready to claim). */
+      rewardsReady: number
+      /** Stamps missing to complete the current cycle. */
+      remaining: number
+    }
+
+/**
+ * How the card shows the balance. Every point is a stamp; when the stamps reach the
+ * threshold a reward is "ready" and the counter starts over (display only: the stored
+ * balance is untouched, redeeming subtracts the threshold).
+ */
+export function stampState(points: number, threshold: number | null | undefined): StampState {
+  const p = Math.max(0, Math.floor(points))
+  if (!threshold || threshold <= 0 || threshold > MAX_STAMPS) return { mode: 'number', points: p }
+  const total = Math.floor(threshold)
+  const filled = p % total
+  return { mode: 'stamps', filled, total, rewardsReady: Math.floor(p / total), remaining: total - filled }
+}
+
+const HEX = /^#[0-9a-fA-F]{6}$/
+function color(value: string | undefined, fallback: string): string {
+  return value && HEX.test(value) ? value : fallback
+}
+
+export function resolveStampColors(
+  branding: { stampBgColor?: string; stampCircleColor?: string; stampFilledColor?: string; stampEmptyColor?: string; bgColor?: string },
+  passBackground: string,
+): StampColors {
+  return {
+    background: color(branding.stampBgColor, color(branding.bgColor, passBackground)),
+    circle: color(branding.stampCircleColor, DEFAULT_STAMP_COLORS.circle),
+    filled: color(branding.stampFilledColor, DEFAULT_STAMP_COLORS.filled),
+    empty: color(branding.stampEmptyColor, DEFAULT_STAMP_COLORS.empty),
+  }
+}
+
+/** Rows x columns: up to 5 per row, two rows for 6..10 (like a paper stamp card). */
+export function stampGrid(total: number): { rows: number; cols: number } {
+  if (total <= 5) return { rows: 1, cols: total }
+  return { rows: 2, cols: Math.ceil(total / 2) }
+}
+
+/** Five-point star centered at (cx, cy) with outer radius r. */
+function starPath(cx: number, cy: number, r: number): string {
+  const inner = r * 0.5
+  const pts: string[] = []
+  for (let i = 0; i < 10; i++) {
+    const rad = (Math.PI / 5) * i - Math.PI / 2
+    const len = i % 2 === 0 ? r : inner
+    pts.push(`${(cx + len * Math.cos(rad)).toFixed(2)},${(cy + len * Math.sin(rad)).toFixed(2)}`)
+  }
+  return `M${pts.join('L')}Z`
+}
+
+/**
+ * SVG of the stamp grid, sized width x height, stamps centered with padding. `filled`
+ * stamps are drawn first (left to right, top to bottom).
+ */
+export function buildStampsSvg(opts: {
+  filled: number
+  total: number
+  width: number
+  height: number
+  colors: StampColors
+  /** Vertical padding as a fraction of the height (Google asks for breathing room). */
+  padY?: number
+}): string {
+  const { width: W, height: H, colors } = opts
+  const total = Math.max(1, Math.min(MAX_STAMPS, Math.floor(opts.total)))
+  const filled = Math.max(0, Math.min(total, Math.floor(opts.filled)))
+  const { rows, cols } = stampGrid(total)
+  const padY = H * (opts.padY ?? 0.08)
+  const padX = W * 0.04
+  const cell = Math.min((W - 2 * padX) / cols, (H - 2 * padY) / rows)
+  const radius = cell * 0.42
+  const gridW = cell * cols
+  const gridH = cell * rows
+  const x0 = (W - gridW) / 2
+  const y0 = (H - gridH) / 2
+  const parts: string[] = []
+  for (let i = 0; i < total; i++) {
+    const row = Math.floor(i / cols)
+    const col = i % cols
+    // Center a shorter last row (e.g. 7 stamps = 4 + 3).
+    const inRow = row === rows - 1 ? total - cols * (rows - 1) : cols
+    const rowOffset = ((cols - inRow) * cell) / 2
+    const cx = x0 + rowOffset + col * cell + cell / 2
+    const cy = y0 + row * cell + cell / 2
+    parts.push(`<circle cx="${cx.toFixed(2)}" cy="${cy.toFixed(2)}" r="${radius.toFixed(2)}" fill="${colors.circle}"/>`)
+    parts.push(`<path d="${starPath(cx, cy, radius * 0.72)}" fill="${i < filled ? colors.filled : colors.empty}" stroke-linejoin="round"/>`)
+  }
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">` +
+    `<rect width="${W}" height="${H}" fill="${colors.background}"/>${parts.join('')}</svg>`
+}
+
+/** Short stable hash of the inputs that change the picture (for cache-busting URLs). */
+export function stampImageVersion(total: number, colors: StampColors): string {
+  const s = `${total}|${colors.background}|${colors.circle}|${colors.filled}|${colors.empty}`.toLowerCase()
+  let h = 2166136261
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) }
+  return (h >>> 0).toString(36)
+}
+
+// ─── Member code (QR payload) ────────────────────────────────────────────────
+
+/** Crockford base32 alphabet: no I, L, O, U (avoids 1/I/L and 0/O confusion). */
+export const MEMBER_CODE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
+export const MEMBER_CODE_LENGTH = 8
+
+/**
+ * Normalize what a scanner or a cashier typed into a member code: uppercase, drop spaces
+ * and hyphens, map the look-alikes (O→0, I/L→1). Returns null if it is not a valid code.
+ */
+export function normalizeMemberCode(input: string): string | null {
+  const s = input.trim().toUpperCase().replace(/[\s-]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1')
+  if (s.length !== MEMBER_CODE_LENGTH) return null
+  for (const ch of s) if (!MEMBER_CODE_ALPHABET.includes(ch)) return null
+  return s
+}
