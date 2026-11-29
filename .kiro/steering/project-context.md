@@ -22,25 +22,55 @@ SaaS whitelabel multi-tenant platform for store management (POS, inventory, anal
 - Cluster: k3s on `5.189.172.140`, kubectl context `default`
 - Registry: `ghcr.io/barreramelchorf/storehub-*`
 - Pulumi stacks: `cert-manager/support`, `storehub/prod`, `storehub/staging`
-- **Current prod version**: v0.27.0
+- **Current prod version**: see `storehub:version` in `infra/applications/storehub/Pulumi.prod.yaml`
 - **Repo is PUBLIC** (unlimited GitHub Actions minutes)
 
 ## Deployment Flow
-1. Make changes → commit → push to main (triggers GitHub Action build with SHA tag + auto-deploy staging)
-2. To deploy to prod: create git tag `vX.Y.Z` → Action re-tags images + auto-deploys prod (~2 min)
-3. **Always verify local build before pushing**: `pnpm --filter @storehub/web build`
-4. **No manual Pulumi commands needed** — CI/CD handles everything
 
-### Deploy to Staging (automatic)
+### Why GitHub Actions exists
+CI exists to **build the container images for linux/amd64** (the VPS). Images built on the Mac (arm64)
+are not compatible and crash on the cluster. CI also runs the tests and then `pulumi up`. `pulumi up`
+itself does NOT need CI: it runs fine from the Mac (`pulumi whoami` = barreramelchorf, kubectl context
+`default` reaches the cluster directly on :6443).
+
+### Pick the path by what changed
+| Change | How to deploy | Time |
+|--------|---------------|------|
+| App code (`apps/`, `packages/`, `docker/`) | push to `main` → CI builds images + deploys staging | ~5-8 min |
+| **Infra only** (`infra/`, `Pulumi.<stack>.yaml`) | **`pulumi up -s <stack>` locally**, then commit with `[skip ci]` | seconds |
+| Docs only | commit with `[skip ci]` | — |
+| Promote to prod (app) | tag `vX.Y.Z` (only on explicit "promueve a prod") | ~2 min |
+
+A push WITHOUT `[skip ci]` always rebuilds images and redeploys staging, even if no app code changed.
+
+### Running Pulumi locally (infra-only changes)
 ```bash
-git add . && git commit -m "feat: description" && git push origin main
-# → GitHub Action builds images with short SHA → auto deploys staging
+git pull --rebase origin main                 # REQUIRED: CI commits version bumps to the YAMLs
+cd infra/applications/storehub
+pulumi config get -s staging version          # must match the running image:
+kubectl get deploy -n storehub-staging -o jsonpath='{.items[0].spec.template.spec.containers[0].image}'
+pulumi preview -s staging --diff              # read it: only the intended resources may change
+pulumi up -s staging --yes
+git add -A && git commit -m "infra: ... [skip ci]" && git push origin main
 ```
+- **If the YAML `version` is older than what runs, `pulumi up` rolls the app back to old images.**
+  The preview shows it as unexpected `Deployment api/web update` + `Job db-migrate replace`: stop.
+- Prod: same flow with `-s prod`; still needs the user's explicit OK (prod changes, tag or not).
+- Pulumi does not set `replicas`: if a deployment was scaled to 0 (maintenance window), scale it back
+  by hand after `pulumi up` (the HPA does not scale up from 0).
+
+### Deploy app code to staging (automatic)
+```bash
+git add . && git commit -m "feat: description" && git pull --rebase origin main && git push origin main
+# → CI builds images tagged with the short SHA → deploys staging → commits the YAML bump
+```
+Before pushing app code: `npx tsc --noEmit -p apps/api/tsconfig.json`, `pnpm --filter @storehub/web build`,
+api and web tests.
 
 ### Promote to Prod
 ```bash
-git tag vX.Y.Z && git push origin vX.Y.Z
-# → GitHub Action re-tags existing images → auto deploys prod (~2 min)
+git tag vX.Y.Z <commit-with-successful-build> && git push origin vX.Y.Z
+# → CI re-tags the existing images (no rebuild) → deploys prod
 ```
 
 ### Verify deployment

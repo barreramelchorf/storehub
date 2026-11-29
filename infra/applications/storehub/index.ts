@@ -33,17 +33,27 @@ const platformNs = new k8s.core.v1.Namespace("platform", {
   metadata: { name: `storehub-${stack}` },
 });
 
-// --- Helm Charts (app-owned: postgres, redis, minio) ---
-const helm = createHelmReleases({
-  dataNamespace: dataNs.metadata.name,
-  postgresPassword,
-  redisPassword,
-  minioRootPassword,
-});
-
-// --- Data v2 (official Postgres, Garage, official Redis) — runs next to the legacy charts ---
-// TECH_DEBT SEC-2. Which backend the app uses is config-driven (never by stack name).
+// --- Data backend selection (config-driven, never by stack name; TECH_DEBT SEC-2) ---
+// dataBackend: which services the app connects to (legacy = Bitnami charts, v2 = data-v2).
+// legacyDataServices: whether the Bitnami charts exist at all. Turning it off DELETES them,
+// including the MinIO PVC (local-path reclaimPolicy Delete): back up first.
 const dataBackend = parseDataBackend(config.get("dataBackend"));
+const legacyDataServices = config.getBoolean("legacyDataServices") ?? true;
+if (!legacyDataServices && dataBackend === "legacy") {
+  throw new Error("storehub:legacyDataServices=false requires storehub:dataBackend=v2");
+}
+
+// --- Legacy Helm Charts (Bitnami postgres, redis, minio) ---
+if (legacyDataServices) {
+  createHelmReleases({
+    dataNamespace: dataNs.metadata.name,
+    postgresPassword,
+    redisPassword,
+    minioRootPassword,
+  });
+}
+
+// --- Data v2 (official Postgres, Garage, official Redis) ---
 const postgresV2Password = config.requireSecret("postgresV2Password");
 const redisV2Password = config.requireSecret("redisV2Password");
 const garageAccessKey = config.requireSecret("garageAccessKey");

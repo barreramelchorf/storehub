@@ -527,7 +527,7 @@ Pendientes a resolver en siguientes iteraciones.
 - Pendiente aparte (B5): el pase de Apple mete la imagen tal cual como `logo.png`; si es WebP (las imágenes
   de productos lo son) Apple podría no mostrarla. Convertir a PNG con sharp al construir el pase.
 
-### SEC-2 — Dejar las imágenes `bitnamilegacy/*` (PRIORIDAD 1)  ✅ staging en v2 (2026-11-29) / ⏳ prod
+### SEC-2 — Dejar las imágenes `bitnamilegacy/*` (PRIORIDAD 1)  ✅ staging terminado (2026-11-29) / ⏳ prod
 - Motivo: los charts Bitnami (postgresql 16.2.1 / img 17.1.0, redis 20.3.0 / 7.4.1, minio 14.8.3 / 2024.10.29) usan
   imágenes `bitnamilegacy/*` sin parches. Las gratis de `bitnami/*` solo publican `latest`. MinIO comunitario está
   archivado (abril 2026): se reemplaza por Garage. Redis se reemplaza por la imagen oficial, sin conectarlo aún
@@ -556,10 +556,11 @@ Pendientes a resolver en siguientes iteraciones.
   staging para no duplicar servicios; sus PVC siguen Bound. Pulumi no los vuelve a encender (sin `refresh` no ve el
   cambio). Durante la ventana prod tuvo 7 de 80 lecturas sin 200 del monitor (timeout 4 s; xalli tarda 1.5-5 s) y el
   HPA del web de prod subió a 4 réplicas; sin reinicios ni errores. Causa probable: carga de CPU en el nodo.
-- Rollback de staging (si hiciera falta): `kubectl scale -n storehub-data-staging sts/postgresql sts/redis-master
-  deploy/minio --replicas=1`; quitar solo lectura conectándose a la BD `postgres`:
-  `alter database storehub reset default_transaction_read_only`; app a 0; `migrate-data.sh storehub-data-staging v2
-  legacy --copy`; `dataBackend: legacy`; desplegar; app a 1.
+- Staging SIN Bitnami (2026-11-29 12:45): `storehub:legacyDataServices: false` + `pulumi up` local (27 recursos
+  borrados en 11 s, app intacta) y PVC huérfanos `data-postgresql-0` / `redis-data-redis-master-0` borrados a mano
+  (los de StatefulSet no se borran solos). Ya no hay rollback a legacy en staging; la reversa es restaurar respaldo.
+  Antes: esquema `public` de v2 dejado como el de fábrica y respaldo fresco de v2 en
+  `~/storehub-backups/20261129-1240-staging-v2/` (pg_dump + archivos planos del bucket, sha256).
 - Siguiente (fase 2, ventana): API y web a 0 réplicas, base legacy en solo lectura, `migrate-data.sh ... legacy v2 --copy`,
   `dataBackend: v2`, desplegar, pruebas reales. Rollback: `migrate-data.sh ... v2 legacy --copy` + `dataBackend: legacy`.
   Retiro de los Bitnami (fase 5) solo con OK y tras 7 días en prod: ojo, sus PV tienen reclaimPolicy Delete.
@@ -592,3 +593,8 @@ Pendientes a resolver en siguientes iteraciones.
 ### ARCH-4 — Dominios propios desde el panel
 - Hoy: a mano en `storehub:customDomains` del stack de Pulumi + despliegue. El spec preveía que la API
   creara el Ingress al registrar el dominio. Bajo volumen de tiendas: no urge.
+
+- Plan de prod (cambios solo de infra, con `pulumi up -s prod` local, sin tag; ver steering "Running Pulumi locally"):
+  (1) `pulumi up` crea v2 junto a Bitnami; (2) ensayo de copia; (3) ventana: app a 0, base en solo lectura,
+  `migrate-data.sh storehub-data-prod legacy v2 --copy`, `dataBackend: v2`, `pulumi up`, app a sus réplicas
+  (api 2, web 2), pruebas reales; (4) respaldo de v2 y `legacyDataServices: false` + borrar PVC huérfanos.
