@@ -7,7 +7,7 @@ SaaS whitelabel multi-tenant platform for store management (POS, inventory, anal
 - **Monorepo**: pnpm workspaces + Turborepo
 - **Frontend**: Next.js 14 (App Router) in `apps/web/`
 - **Backend**: Fastify API in `apps/api/`
-- **Database**: Drizzle ORM + PostgreSQL (with RLS) in `packages/db/`
+- **Database**: Drizzle ORM + PostgreSQL in `packages/db/` (tenant isolation by `tenant_id` filters in app code; NO RLS — see TECH_DEBT ARCH-2)
 - **Shared**: `packages/types/`, `packages/schemas/` (Zod)
 - **Infrastructure**: Pulumi TypeScript in `infra/applications/storehub/`
 - **Dockerfiles**: `docker/` (api, web, migrate)

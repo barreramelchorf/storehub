@@ -1,317 +1,235 @@
 # Architecture — Whitelabel Store Management Platform
 
+> Estado real verificado contra el código y el cluster el 2026-11-29. El diseño original (junio 2026)
+> incluía piezas que no se construyeron (worker con BullMQ, RLS, Redis para sesiones y límites,
+> dominios propios automáticos); están en la sección 11 y en `TECH_DEBT.md`. Si cambias la
+> arquitectura, actualiza este archivo en el mismo commit.
+
 ## 1. Visión general
 
-Sistema multi-tenant tipo whitelabel desplegado en Kubernetes. Un solo conjunto de servicios
-atiende a múltiples tenants, aislados por `tenant_id` en base de datos con Row-Level Security.
+Sistema multi-tenant tipo whitelabel en un cluster k3s de un solo nodo (VPS Contabo). Un mismo
+conjunto de servicios atiende a todas las tiendas; cada tienda se aísla por `tenant_id` en la base
+de datos, filtrado **en el código de la aplicación** (no hay Row-Level Security).
 
 ```
-                        Internet
-                           │
-                    ┌──────▼───────┐
-                    │  Ingress     │  (wildcard *.dominio.com + custom domains)
-                    │  + cert-mgr  │
-                    └──────┬───────┘
-                           │
-              ┌────────────┼────────────┐
-              │            │            │
-        ┌─────▼─────┐ ┌────▼────┐ ┌────▼────┐
-        │  Frontend │ │   API   │ │  Worker │
-        │  (Next.js)│ │(Node.js)│ │ (queue) │
-        └───────────┘ └────┬────┘ └────┬────┘
-                           │           │
-              ┌────────────┼───────────┤
-              │            │           │
-        ┌─────▼──┐   ┌─────▼──┐  ┌────▼───┐
-        │Postgres│   │ Redis  │  │ MinIO  │
-        └────────┘   └────────┘  └────────┘
+                          Internet
+                             │
+                  ┌──────────▼──────────┐
+                  │ Traefik (k3s)       │  externalTrafficPolicy=Local (IP real del cliente)
+                  │ + cert-manager      │  Ingress por host: plataforma, staging, dominios propios
+                  └──────────┬──────────┘
+                ┌────────────┴────────────┐
+          ┌─────▼─────┐             ┌─────▼─────┐
+          │    web    │── SSR ─────►│    api    │──► Apple APNs, Google Wallet,
+          │ (Next.js) │             │ (Fastify) │    Mercado Pago, Resend
+          └───────────┘             └─────┬─────┘
+                                ┌─────────┴─────────┐
+                          ┌─────▼────┐        ┌─────▼────┐       ┌────────┐
+                          │ Postgres │        │  MinIO   │       │ Redis  │ desplegado pero
+                          └──────────┘        └──────────┘       └────────┘ SIN USO (ver §11)
 ```
+
+Ambientes: `staging` (despliegue automático en cada push a `main`) y `prod` (al crear un tag
+`vX.Y.Z`). Cada uno tiene su namespace de app (`storehub-<amb>`) y de datos (`storehub-data-<amb>`).
 
 ---
 
 ## 2. Stack tecnológico
 
-### Frontend
-| Decisión | Tecnología | Justificación |
-|----------|-----------|---------------|
-| Framework | **Next.js 14 (App Router)** | SSR para tienda pública (SEO), RSC para admin, un solo repo |
-| Lenguaje | TypeScript | Tipado end-to-end con la API |
-| Estilos | Tailwind CSS | Utility-first, fácil theming por tenant (CSS variables) |
-| Componentes UI | shadcn/ui | Componentes accesibles, sin lock-in, copiables al repo |
-| Estado global | Zustand | Ligero, suficiente para el POS y sesión |
-| Data fetching | TanStack Query | Cache, invalidación y estados de carga |
-| Formularios | React Hook Form + Zod | Validación client/server compartida |
-| Charts | Recharts | Liviano, suficiente para analytics |
+### Frontend (`apps/web`)
+| Decisión | Tecnología | Nota |
+|----------|-----------|------|
+| Framework | **Next.js 14.2 (App Router)** | Salida `standalone`; SSR para tienda pública |
+| Lenguaje | TypeScript | |
+| Estilos | Tailwind CSS 3 | Theming por tenant con CSS variables |
+| Componentes UI | Propios (sin shadcn/ui) | |
+| Estado | Zustand (auth) | El carrito del POS vive en `localStorage` del navegador |
+| Data fetching | TanStack Query 5 | |
+| Formularios | React Hook Form + Zod | |
+| Charts | Recharts | |
+| QR | `qrcode` (generar), `jsqr` + `BarcodeDetector` (leer, `lib/qr-engine.ts`) | |
 
-### Backend (API)
-| Decisión | Tecnología | Justificación |
-|----------|-----------|---------------|
-| Runtime | **Node.js 22 LTS** | Ecosistema, facilidad de contratación |
-| Framework | **Fastify** | Más rápido que Express, schema-first, plugins |
-| Lenguaje | TypeScript | Compartir tipos con frontend (monorepo) |
-| ORM | **Drizzle ORM** | Type-safe, cercano a SQL, soporte RLS, migraciones simples |
-| Validación | Zod | Schemas compartidos con frontend |
-| Auth | JWT (jose) + bcrypt | Sin dependencias externas, extensible a OAuth |
-| File upload | Multipart via Fastify | PDFs e imágenes |
-| Queue | BullMQ (Redis) | Jobs async: procesamiento de imágenes, emails future notifications |
+### Backend (`apps/api`)
+| Decisión | Tecnología | Nota |
+|----------|-----------|------|
+| Runtime | **Node.js 22 LTS** | `node:22-alpine`; TypeScript se ejecuta con `tsx` |
+| Framework | **Fastify 4** | `trustProxy` solo para la red de pods (`10.42.0.0/16`) |
+| ORM | **Drizzle ORM** + `postgres` (postgres.js) | Migraciones SQL escritas a mano, registradas en `_journal.json` |
+| Validación | Zod (`packages/schemas`, compartido con el web) | |
+| Auth | JWT (`jose`) + bcrypt | access 1h, refresh 7d en cookie httpOnly |
+| Archivos | Multipart; imágenes procesadas **en línea** con `sharp` (WebP 800px) | No hay cola |
+| Almacenamiento | Cliente `minio` (S3) | Los archivos se sirven a través del API (`/api/public/storage/*`) |
+| Límites de peticiones | `@fastify/rate-limit`, store **en memoria por pod** | Ver `lib/rate-limits.ts` y §11 |
+| Correo | Resend (llamada directa) | |
+| Wallet | `passkit-generator` (Apple), REST + JWT (Google) | Push en línea (`InlinePushDispatcher`) |
 
-### Base de datos
-| Decisión | Tecnología | Justificación |
-|----------|-----------|---------------|
-| BD principal | **PostgreSQL 16** | RLS nativo, JSONB para configs flexibles, maduro |
-| Cache / sesiones | **Redis 7** | Sesiones, rate limiting, BullMQ |
-| Object storage | **MinIO** | S3-compatible, self-hosted en el cluster |
+### Datos
+| Servicio | Hoy | Nota |
+|----------|-----|------|
+| BD principal | **PostgreSQL 17.1** (chart Bitnami 16.2.1, imagen `bitnamilegacy`) | Extensiones: `unaccent` |
+| Object storage | **MinIO 2024-10** (chart Bitnami 14.8.3, imagen `bitnamilegacy`) | Bucket `storehub` |
+| Redis | **7.4.1** (chart Bitnami 20.3.0, imagen `bitnamilegacy`) | Desplegado, **ningún código lo usa** |
+
+Las imágenes `bitnamilegacy` ya no reciben parches: migración en curso (TECH_DEBT SEC-2).
 
 ### Infraestructura
-| Decisión | Tecnología | Justificación |
-|----------|-----------|---------------|
-| Contenedores | Docker | Build reproducible |
-| Orquestación | Kubernetes (cluster propio) | Ya disponible |
-| IaC | **Pulumi TypeScript** | Definido como requisito |
-| Ingress | **Traefik v3** | Wildcard TLS + custom domains dinámicos sin reinicio (ingress-nginx retirado marzo 2026) |
-| TLS | cert-manager + Let's Encrypt | Certificados automáticos |
-| BD en cluster | Helm chart (Bitnami PostgreSQL) via Pulumi | |
-| Redis en cluster | Helm chart (Bitnami Redis) via Pulumi | |
-| Storage en cluster | Helm chart (MinIO) via Pulumi | |
-| Desarrollo local | Minikube | Simular el cluster completo localmente |
-| Dev alternativo | Docker Compose | Opción más simple para desarrollo rápido |
+| Decisión | Tecnología | Nota |
+|----------|-----------|------|
+| Cluster | **k3s v1.34**, un nodo (Ubuntu 24.04) | Almacenamiento `local-path` |
+| IaC | **Pulumi TypeScript** | Stacks `staging` y `prod`; config por stack en `Pulumi.<stack>.yaml` (nunca ramificar por nombre de stack) |
+| Ingress | Traefik v3 (el que trae k3s) | Ajustes persistentes en `infra/infrastructure/traefik/helmchartconfig.yaml` |
+| TLS | cert-manager + Let's Encrypt | |
+| Imágenes | GHCR (`storehub-api`, `storehub-web`, `storehub-migrate`) | Build en GitHub Actions |
+| Datos en cluster | `k8s.helm.v3.Chart` (charts Bitnami) desde Pulumi | `infra/applications/storehub/helm/index.ts` |
+| Desarrollo local | Docker Compose (postgres, redis, minio, api, migrate, web) | No se usa Minikube |
 
 ### Monorepo
 ```
 /
 ├── apps/
-│   ├── web/          # Next.js (frontend + tienda pública)
-│   └── api/          # Fastify (REST API)
+│   ├── web/                     # Next.js (admin, POS, tienda pública, lealtad)
+│   └── api/                     # Fastify (REST)
 ├── packages/
-│   ├── types/        # Tipos TypeScript compartidos
-│   ├── schemas/      # Schemas Zod compartidos
-│   └── db/           # Drizzle schema + migraciones
-├── infra/            # Pulumi TypeScript (IaC)
-│   ├── k8s/          # Componentes Kubernetes
-│   └── helm/         # Helm releases (postgres, redis, minio)
-├── docker/           # Dockerfiles por servicio
-├── k8s/              # Manifests locales (minikube)
+│   ├── types/                   # Tipos compartidos
+│   ├── schemas/                 # Schemas Zod compartidos (incl. normalizeMxPhone)
+│   └── db/                      # Drizzle schema + migraciones SQL
+├── infra/
+│   ├── applications/storehub/   # Pulumi: namespaces, app, datos (helm/), data-next/ (prueba)
+│   └── infrastructure/          # cert-manager (Pulumi), traefik (HelmChartConfig, kubectl)
+├── docker/                      # Dockerfiles: api, web, migrate
 └── docker-compose.yml
 ```
 
-Gestor de monorepo: **pnpm workspaces** + **Turborepo** (build cache).
+Gestor: **pnpm workspaces** + **Turborepo**.
 
 ---
 
 ## 3. Multi-tenancy
 
-### Resolución de tenant
-Cada request HTTP llega con un `Host` header. El API middleware resuelve el tenant así:
+### Resolución de tenant (`apps/api/src/middleware/tenant.ts`)
+1. Header `x-tenant-slug` si viene (lo usa el SSR del web y las páginas `/t/:slug`).
+2. Si no, subdominio del host sobre `PLATFORM_DOMAIN` (`x-forwarded-host` o `Host`).
+3. Si no, `tenants.custom_domain = host`.
+4. Si no, `DEFAULT_TENANT_SLUG` (en prod: `xalli`).
+5. El tenant queda en `request.tenant`; si no existe → 404.
 
-1. Busca en la tabla `tenants` un registro donde `custom_domain = Host` (custom domains).
-2. Si no, extrae el subdominio y busca `slug = subdominio`.
-3. Si no se encuentra → 404.
-4. El tenant resuelto se inyecta en el contexto de Fastify (`request.tenant`).
+En el web, `middleware.ts` traduce un dominio propio a `/t/{slug}/...` con `NEXT_PUBLIC_DOMAIN_MAP`
+(`xalli.top=xalli`), generado por Pulumi desde `storehub:customDomains`.
 
 ### Aislamiento de datos
-- Todas las tablas de datos de negocio tienen columna `tenant_id UUID NOT NULL`.
-- Se activa RLS en PostgreSQL: cada policy filtra por `current_setting('app.tenant_id')`.
-- El API setea el parámetro de sesión antes de cada query: `SET app.tenant_id = '{id}'`.
-- Drizzle ORM nunca emite queries sin el contexto de tenant activo.
+- Las tablas de negocio tienen `tenant_id UUID NOT NULL`.
+- **Cada query filtra por `request.tenant.id` en el código.** No hay políticas RLS en Postgres:
+  un `where` olvidado expondría datos de otra tienda (TECH_DEBT ARCH-2).
+- La app se conecta como `postgres` (superusuario).
 
-### Custom domains
-Flujo de dos pasos — la parte de infraestructura se automatiza, el DNS es responsabilidad del cliente:
+### Dominios propios
+Se dan de alta **a mano** en `storehub:customDomains` de `Pulumi.<stack>.yaml`
+(`[{ "host": "xalli.top", "tenantSlug": "xalli" }]`). Pulumi crea el Ingress y cert-manager el
+certificado; el cliente apunta su DNS a la IP del cluster. No hay flujo automático desde el panel.
 
-1. Admin registra `misupertienda.com` en el panel → se guarda en `tenants.custom_domain`.
-2. El sistema crea automáticamente un `IngressRoute` de Traefik + cert-manager emite el certificado TLS via HTTP-01 challenge.
-3. El sistema muestra al admin: *"Apunta un registro A de `misupertienda.com` a `IP_DEL_CLUSTER`"*.
-4. Una vez que el DNS propaga y el certificado está listo, el dominio se activa automáticamente.
-
-El cliente debe realizar el paso de DNS manualmente — ningún sistema puede hacerlo por él.
+### Add-ons por tenant
+`tenants.config.modules` (p. ej. `loyalty`, `loyaltyMultiProgram`, `cashSessions`). Los add-ons
+vendidos solo se activan desde `/platform` (llave de plataforma).
 
 ---
 
-## 4. Modelo de datos (tablas principales)
+## 4. Modelo de datos
 
-```sql
--- Core multi-tenant
-tenants (id, slug, custom_domain, name, giro, config JSONB, created_at)
-users   (id, tenant_id, email, password_hash, role_id, active, created_at)
-roles   (id, tenant_id, name, permissions JSONB, is_default BOOLEAN)
+Fuente de verdad: `packages/db/src/schema.ts` (25 tablas). Núcleo: `tenants`, `users`, `roles`
+(permisos JSONB), `categories`, `products`, modificadores, `sales` + `sale_items` +
+`sale_approvals`, `cash_sessions`, `campaigns`, `documents`, `audit_log`, y el módulo de lealtad
+(`loyalty_programs`, `loyalty_cards`, `loyalty_transactions`, `loyalty_campaigns`,
+registros de Apple, tokens de recuperación). Ver `.kiro/specs/loyalty-wallet.md`.
 
--- Catálogo
-categories (id, tenant_id, name, description, image_url, sort_order, active)
-products   (id, tenant_id, category_id, name, description, price, images JSONB,
-            stock, min_stock, active, visible, created_at)
---          active: existe en el sistema / visible: aparece en tienda pública
+---
 
--- Ventas
-sales      (id, tenant_id, user_id, total, discount, tip, payment_method, notes,
-            status, -- approved | pending_approval | rejected
-            sale_date, -- fecha real de la venta (puede ser pasada)
-            created_at)
-sale_items (id, sale_id, product_id, quantity,
-            unit_price,         -- precio cobrado
-            original_price,     -- precio base del producto al momento de la venta
-            override_reason,    -- NULL si no hubo override
-            subtotal)
+## 5. API — prefijos de rutas
 
--- Aprobación de ventas backdated
-sale_approvals (id, sale_id, reviewed_by, status, note, created_at)
-
--- Documentos PDF
-documents  (id, tenant_id, name, slug, file_path, active, created_at)
-
--- Auditoría
-audit_log  (id, tenant_id, user_id, event_type, entity_type, entity_id,
-            payload JSONB, -- { before: {...}, after: {...} }
-            created_at)
-
--- Configuración del tenant (almacenada en tenants.config JSONB)
--- {
---   "branding": { "logo_url", "primary_color", "secondary_color" },
---   "contact": { "address", "phone", "whatsapp", "email", "hours" },
---   "social": { "instagram", "facebook", "tiktok", "website" },
---   "modules": { "pos": true, "inventory": true, "analytics": true },
---   "meta": { "title", "description", "og_image" }
--- }
+```
+/health                         sondas del cluster (sin límite de peticiones)
+/api/auth/*                     login, refresh, logout, change-password
+/api/admin/*                    JWT + permisos: products, categories, inventory, modifiers, bulk,
+                                sales, cash-session(s), point, analytics, campaigns, documents,
+                                users, roles, profile, audit, settings, loyalty
+/api/public/*                   sin auth, por tenant: info, products, categories, campaigns,
+                                checkout, docs, storage, loyalty (registro, recuperación, pases)
+/api/wallet/apple/*             web service de Apple Wallet (contrato fijo de Apple)
+/api/platform/tenants           super-admin (llave de plataforma)
+/api/webhooks/mercadopago       pagos
 ```
 
 ---
 
-## 5. API — Estructura de rutas
-
-```
-# Públicas (sin auth, resuelven tenant por host)
-GET  /                          → tienda pública (Next.js SSR)
-GET  /api/public/products       → listado de productos
-GET  /api/public/info           → información del negocio
-GET  /:slug.pdf                 → servir PDF
-
-# Admin (requieren JWT)
-POST /api/auth/login
-POST /api/auth/refresh
-POST /api/auth/logout
-
-GET|POST        /api/admin/products
-GET|PUT|DELETE  /api/admin/products/:id
-GET|POST        /api/admin/categories
-GET|PUT|DELETE  /api/admin/categories/:id
-
-GET|POST        /api/admin/sales
-GET             /api/admin/sales/:id
-
-GET             /api/admin/analytics
-
-GET|POST        /api/admin/documents
-PUT|DELETE      /api/admin/documents/:id
-
-GET|PUT         /api/admin/settings
-GET|POST        /api/admin/users
-PUT|DELETE      /api/admin/users/:id
-GET|POST        /api/admin/roles
-PUT|DELETE      /api/admin/roles/:id
-
-# Plataforma (super-admin, gestión de tenants)
-POST /api/platform/tenants
-GET  /api/platform/tenants
-```
-
----
-
-## 6. Infraestructura Kubernetes (via Pulumi TypeScript)
+## 6. Infraestructura Kubernetes
 
 ### Namespaces
-- `platform` — servicios de la plataforma (api, web, worker)
-- `data` — PostgreSQL, Redis, MinIO
+- `storehub-staging`, `storehub-prod`: api, web, job de migración.
+- `storehub-data-staging`, `storehub-data-prod`: Postgres, MinIO, Redis.
 
-### Recursos por servicio
+### Recursos
 ```
-web  (Next.js):  Deployment + Service + HPA
-api  (Fastify):  Deployment + Service + HPA
-worker (BullMQ): Deployment
+api: Deployment + Service + HPA (prod 2-6, staging 1)
+web: Deployment + Service + HPA (prod 2-6, staging 1-2)
+migrate: Job por despliegue (drizzle-kit migrate; espera a Postgres)
 ```
+Staging tiene el API en 1 réplica a propósito: el simulador de Point (`POINT_MOCK`) guarda órdenes
+en memoria y falla con varios pods.
 
-### Helm releases (gestionados desde Pulumi)
-```typescript
-// infra/helm/index.ts
-new k8s.helm.v3.Release("postgresql", {
-  chart: "postgresql",
-  version: "15.x",
-  repositoryOpts: { repo: "https://charts.bitnami.com/bitnami" },
-  namespace: "data",
-  values: { /* ... */ }
-});
+### Secrets y config
+- Secret de la app: `DATABASE_URL`, `REDIS_URL`, `JWT_SECRET`, `MINIO_ACCESS_KEY/SECRET_KEY`,
+  certificados Apple, cuenta de servicio de Google, `RESEND_API_KEY`.
+- ConfigMap: dominios, bucket, IDs de Wallet, `POINT_MOCK`, etc.
+- Origen: `pulumi config` (valores secretos cifrados en el stack).
 
-new k8s.helm.v3.Release("redis", { /* Bitnami Redis */ });
-new k8s.helm.v3.Release("minio", { /* Bitnami MinIO */ });
-```
-
-### Ingress (Traefik v3)
-```yaml
-# Wildcard para subdominios — definido en Pulumi
-IngressRoute: host(`*.dominio-plataforma.com`)
-
-# Custom domains — creados dinámicamente por la API al registrar un dominio
-IngressRoute: host(`misupertienda.com`)
-```
-Traefik recarga la configuración sin reinicio al detectar nuevos IngressRoutes.
-
-### Secrets
-- Secrets de Kubernetes para: `DATABASE_URL`, `REDIS_URL`, `JWT_SECRET`, `MINIO_*`.
-- En Pulumi: definidos como `pulumi.Config` con valores secretos encriptados.
-
-### Desarrollo local (Minikube)
-```bash
-minikube start --memory=4096 --cpus=4
-# Habilitar addons
-minikube addons enable ingress
-minikube addons enable storage-provisioner
-
-# Desplegar con Pulumi apuntando al contexto de minikube
-pulumi up --stack dev
-```
-
-Alternativa Docker Compose para desarrollo sin Minikube:
-```bash
-docker-compose up  # levanta api, web, postgres, redis, minio
-```
+### Despliegue
+Push a `main` → CI (tests, build de imágenes) → despliegue a staging. Tag `vX.Y.Z` → re-etiqueta
+las imágenes y despliega prod. Prod solo se promueve con indicación explícita.
 
 ---
 
 ## 7. Autenticación y autorización
 
-### Flujo JWT
-1. `POST /api/auth/login` → valida credenciales → emite `access_token` (15min) + `refresh_token` (7d).
-2. `access_token` en header `Authorization: Bearer ...`
-3. `refresh_token` en cookie `httpOnly`.
-4. El middleware de Fastify verifica el JWT, extrae `{ userId, tenantId, permissions[] }`.
-
-### Permisos granulares
-- Los permisos se almacenan en `roles.permissions` como array JSONB: `["sales.create", "inventory.view"]`.
-- El middleware verifica que el usuario tiene el permiso requerido para cada endpoint.
-- Los roles predefinidos (admin, manager, cashier) tienen permisos por defecto pero son editables.
+1. `POST /api/auth/login` → access token (1h) + refresh token (7d, cookie httpOnly).
+2. Límite: 10 intentos/15 min por cuenta y 30/15 min por IP.
+3. El middleware verifica el JWT y extrae `{ userId, tenantId, permissions[] }`.
+4. Permisos en `roles.permissions` (JSONB). Ver `.kiro/steering/permissions.md`.
 
 ---
 
 ## 8. Theming por tenant
 
-El branding (colores, logo) se aplica vía CSS variables en Next.js:
-- El layout root lee la configuración del tenant (SSR) e inyecta variables CSS.
-- `--color-primary`, `--color-secondary`, `--tenant-logo` disponibles globalmente.
-- Tailwind se configura para usar esas variables como colores base.
-- El admin puede previsualizar cambios antes de guardar.
+El layout lee la config del tenant en SSR e inyecta CSS variables (`--color-primary`, etc.) que
+Tailwind usa como colores base.
 
 ---
 
-## 10. Patrón de operaciones asíncronas (Worker)
+## 9. Operaciones "lentas"
 
-Las operaciones que toman tiempo (resize de imágenes, procesamiento de PDFs) no bloquean al usuario:
+Todo corre **en línea dentro del API**: resize de imágenes con `sharp`, envío de correos, push a
+Apple y PATCH a Google tras un escaneo o una campaña (con pausa configurable entre envíos:
+`LOYALTY_PUSH_RATE_*`). Al arrancar, el API sincroniza las clases de Google Wallet.
+No hay worker ni cola (TECH_DEBT ARCH-1).
 
-1. El cliente sube el archivo → la API guarda el archivo raw en MinIO y encola el job → responde inmediatamente con `{ status: "processing", id: "..." }`.
-2. El Worker procesa el job (resize, optimización, etc.) y actualiza el estado en BD a `ready`.
-3. El frontend hace polling ligero (`GET /api/admin/products/:id`) o espera un refresco manual para ver el resultado final.
+---
 
-No se implementan WebSockets en v1 — el polling es suficiente para la frecuencia de estas operaciones. (a resolver en implementación)
+## 10. Decisiones tomadas en la implementación
 
-| Decisión | Opciones | Recomendación |
-|----------|----------|---------------|
-| Image resizing | Sharp en API vs Worker async | Worker para no bloquear API |
-| PDF serving | Fastify static vs MinIO presigned URL | MinIO presigned (no expone paths internos) |
-| Migraciones en CI | drizzle-kit push vs generate+migrate | generate+migrate para producción |
-| Rate limiting | Redis-based en Fastify | @fastify/rate-limit con Redis store |
+| Tema | Diseño original | Lo que se hizo |
+|------|-----------------|----------------|
+| Imágenes | Worker asíncrono | `sharp` en el API (rápido para 800px) |
+| Servir PDFs/archivos | URLs prefirmadas de MinIO | Stream a través del API (no expone MinIO) |
+| Migraciones | generate+migrate | SQL a mano + `drizzle-kit migrate` en un Job |
+| Límites de peticiones | Store en Redis | Store en memoria por pod |
+| Sesiones | Redis | JWT sin estado |
+| Aislamiento | RLS en Postgres | Filtros por `tenant_id` en el código |
+
+---
+
+## 11. Diseñado pero no construido (detalle en `TECH_DEBT.md`)
+
+- **Worker + BullMQ** para jobs asíncronos (ARCH-1).
+- **Redis**: desplegado desde el inicio por el plan original, pero ningún código lo usa
+  (`ioredis` está en dependencias sin importarse). Uso propuesto: store compartido para los
+  límites de peticiones entre pods (ARCH-3).
+- **RLS** en Postgres (ARCH-2).
+- **Dominios propios desde el panel** (hoy manual en Pulumi).

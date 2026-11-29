@@ -1,3 +1,6 @@
+> Plan original de junio 2026 (histórico). Algunas tareas se resolvieron distinto o no se hicieron
+> (Redis, worker, RLS, Minikube). El estado real está en `architecture.md` y lo pendiente en `TECH_DEBT.md`.
+
 # Tasks — Whitelabel Store Management Platform
 
 Desglose de implementación organizado en fases. Cada tarea es independiente dentro de su fase

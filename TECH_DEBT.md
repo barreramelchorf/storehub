@@ -162,10 +162,7 @@ Pendientes a resolver en siguientes iteraciones.
 - La UI actual está en español
 - Agregar soporte para inglés como mínimo
 
-### Worker para jobs async
-- Definido en el spec original pero no implementado
-- Para: resize de imágenes batch, emails, notificaciones futuras
-- Stack: BullMQ + Redis (Redis ya existe)
+### Worker para jobs async → ver ARCH-1 (sección "Arquitectura: diseñado pero no construido")
 
 ## 📌 BACKLOG PRIORITARIO (pedido 2026-11-14, antes del motor de campañas programadas)
 
@@ -552,3 +549,40 @@ Pendientes a resolver en siguientes iteraciones.
 - Pendiente: decisiones (Postgres oficial vs CloudNativePG; quitar Redis), luego migrar staging y después prod en
   ventana corta (ver plan en la conversación del 2026-11-22). Borrar `datatest` al terminar:
   `kubectl delete namespace datatest`.
+
+
+## Arquitectura: diseñado pero no construido (revisado 2026-11-29)
+
+El spec original (`.kiro/specs/architecture.md`, junio 2026) planeaba piezas que no se hicieron. El
+spec ya describe lo real; aquí queda lo pendiente. Origen: la tarea T-004 pedía "Helm releases:
+PostgreSQL, Redis, MinIO" y se cumplió literal, pero ninguna tarea posterior conectó Redis ni el worker.
+
+### ARCH-1 — Worker + cola (BullMQ) para trabajo asíncrono
+- Hoy todo corre en línea en el API: `sharp`, correos (Resend), push de Apple y PATCH de Google por
+  tarjeta (`InlinePushDispatcher`, con pausa `LOYALTY_PUSH_RATE_*`).
+- Cuándo vale la pena: campañas a cientos o miles de tarjetas (una petición larga, sin reintentos si
+  el pod se reinicia) y el motor de campañas programadas. Para CronJobs simples no hace falta.
+- Requiere Redis (ARCH-3). La interfaz `PushDispatcher` ya está pensada para cambiar a una cola.
+
+### ARCH-2 — Aislamiento entre tiendas solo en la aplicación (sin RLS)  ⚠️ seguridad
+- El spec original prometía Row-Level Security. No existe ninguna política (0 en migraciones); cada
+  query filtra por `request.tenant.id` en el código. Un `where` olvidado en una ruta nueva expondría
+  datos de otra tienda. La app se conecta como `postgres` (superusuario: RLS no aplicaría de todos
+  modos sin un rol aparte).
+- Opciones: (a) RLS + rol de app sin superusuario + `set_config('app.tenant_id')` por petición (cambio
+  grande: todas las queries, transacciones y el pool); (b) más barato: pruebas automáticas que
+  verifiquen que cada ruta admin filtra por tenant, y un rol de BD sin superusuario.
+
+### ARCH-3 — Redis sin uso; propuesta: store compartido de límites de peticiones
+- Desplegado en staging y prod desde junio; 0 llaves, 0 lecturas/escrituras (solo sondas de salud).
+  `ioredis` 5.3.2 en dependencias sin importarse.
+- Problema real que resolvería: los contadores de `@fastify/rate-limit` viven en memoria de cada pod
+  (prod 2-6 réplicas), así que los topes (login 10/15 min por cuenta, 30/15 min por IP; registro 60/h;
+  recuperación 30/h) son hasta N veces más altos. Nota: el límite de login por IP usa un limitador
+  propio (`createWindowLimiter`) que tampoco se comparte.
+- Usos secundarios: simulador de Point en staging (permitiría >1 réplica) y la cola de ARCH-1.
+- Decidir junto con SEC-2 (si se mantiene, imagen oficial `redis` o Valkey, no Bitnami).
+
+### ARCH-4 — Dominios propios desde el panel
+- Hoy: a mano en `storehub:customDomains` del stack de Pulumi + despliegue. El spec preveía que la API
+  creara el Ingress al registrar el dominio. Bajo volumen de tiendas: no urge.
