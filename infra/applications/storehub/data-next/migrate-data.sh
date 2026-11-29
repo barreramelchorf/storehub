@@ -62,7 +62,7 @@ copy_postgres() {
   tool_pod=postgres-v2-0
   sh=$(pg_fqdn "$SRC" "$SRC_NS"); dh=$(pg_fqdn "$DST" "$DST_NS")
   log "Postgres: limpiando destino ($DST_NS/$DST) y copiando desde $SRC_NS/$SRC (herramientas de $tool_ns/$tool_pod)"
-  psql_in dst "set client_min_messages=warning; drop schema if exists drizzle cascade; drop schema public cascade; create schema public; grant all on schema public to public;" >/dev/null
+  psql_in dst "set client_min_messages=warning; drop schema if exists drizzle cascade; drop schema public cascade; create schema public authorization pg_database_owner; grant usage on schema public to public; comment on schema public is 'standard public schema';" >/dev/null
   { pg_pass "$SRC" "$SRC_NS"; echo; pg_pass "$DST" "$DST_NS"; echo; } | kubectl exec -i -n "$tool_ns" "$tool_pod" -- sh -c '
     set -e; read -r SP; read -r DP
     PGPASSWORD="$SP" pg_dump -h "$1" -U postgres --no-owner --no-privileges storehub > /tmp/migrate.sql
