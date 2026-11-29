@@ -527,36 +527,29 @@ Pendientes a resolver en siguientes iteraciones.
 - Pendiente aparte (B5): el pase de Apple mete la imagen tal cual como `logo.png`; si es WebP (las imágenes
   de productos lo son) Apple podría no mostrarla. Convertir a PNG con sharp al construir el pase.
 
-### SEC-2 — Dejar las imágenes `bitnamilegacy/*` (PRIORIDAD 1)  🔬 probado en aislado (2026-11-22), falta decidir y migrar
-- Hoy: `infra/applications/storehub/helm/index.ts` instala con `k8s.helm.v3.Chart` los charts Bitnami postgresql 16.2.1
-  (img 17.1.0), redis 20.3.0 (7.4.1) y minio 14.8.3 (2024.10.29), con imágenes `docker.io/bitnamilegacy/*` que ya no
-  reciben parches y pueden desaparecer. Las imágenes gratis de `bitnami/*` hoy solo publican `latest` (sin versiones
-  fijas): por eso no funcionaba cambiar a "latest". Versiones nuevas requieren la suscripción Bitnami Secure Images.
-- MinIO: el proyecto comunitario está archivado (abril 2026) y no publica imágenes (`minio/minio` ya no existe en
-  Docker Hub). No basta con cambiar de imagen: hay que cambiar de servidor S3.
-- Redis: el código NO lo usa (ioredis está en dependencias sin importarse; 0 llaves; solo un cliente local).
-- Prueba aislada en el namespace `datatest` (sin tocar staging/prod), manifiestos en
-  `infra/applications/storehub/data-next/datatest-postgres-garage.yaml`:
-  - Postgres OFICIAL `postgres:17.12-alpine` (misma versión mayor), sin root. Dump de staging restaurado: 25 tablas con
-    conteos idénticos, `unaccent` OK; el migrador real dijo "migrations applied successfully".
-  - Garage `dxflrs/garage:v2.5.0` (S3, un nodo, `--single-node --default-bucket`), sin root y disco de solo lectura.
-    `rclone copy` + `rclone check`: 4/4 objetos, 0 diferencias, content-type intacto.
-  - La imagen REAL del API de staging contra ambos, sin credenciales externas: health, login, lecturas (productos,
-    categorías, programas, tarjetas, ventas, usuarios), imagen pública idéntica byte a byte, subida con sharp
-    (putObject), reemplazo (removeObject), borrado, INSERT/DELETE de producto. Datos intactos tras borrar los pods.
-    No requiere cambios de código: solo cambian MINIO_ENDPOINT y la llave.
-  - Consumo: Garage ~5 MiB vs MinIO ~100 MiB; Postgres igual (~36 MiB).
-- Pendiente: decisiones (Postgres oficial vs CloudNativePG; quitar Redis), luego migrar staging y después prod en
-  ventana corta (ver plan en la conversación del 2026-11-22). Borrar `datatest` al terminar:
-  `kubectl delete namespace datatest`.
-
-
-## Arquitectura: diseñado pero no construido (revisado 2026-11-29)
-
-El spec original (`.kiro/specs/architecture.md`, junio 2026) planeaba piezas que no se hicieron. El
-spec ya describe lo real; aquí queda lo pendiente. Origen: la tarea T-004 pedía "Helm releases:
-PostgreSQL, Redis, MinIO" y se cumplió literal, pero ninguna tarea posterior conectó Redis ni el worker.
-
+### SEC-2 — Dejar las imágenes `bitnamilegacy/*` (PRIORIDAD 1)  🚧 fase 1 en staging (2026-11-29)
+- Motivo: los charts Bitnami (postgresql 16.2.1 / img 17.1.0, redis 20.3.0 / 7.4.1, minio 14.8.3 / 2024.10.29) usan
+  imágenes `bitnamilegacy/*` sin parches. Las gratis de `bitnami/*` solo publican `latest`. MinIO comunitario está
+  archivado (abril 2026): se reemplaza por Garage. Redis se reemplaza por la imagen oficial, sin conectarlo aún
+  (usarlo para el límite de peticiones es ARCH-3, aparte).
+- Reemplazos (`infra/applications/storehub/data-v2/index.ts`): `postgres:17.12-bookworm` (oficial), `dxflrs/garage:v2.5.0`
+  (un nodo, puerto 9000 como MinIO), `redis:7.4.12-bookworm` (oficial). StatefulSets sin root, PVC con retención Retain.
+  Corren junto a los Bitnami; `storehub:dataBackend` (legacy | v2) en el YAML del stack decide cuál usa la app.
+- ⚠️ Postgres DEBE ser la variante Debian (bookworm), no Alpine: musl ordena el texto distinto que glibc (p. ej. "Zapato"
+  antes que "arroz") y cambiaría ORDER BY y el orden de índices. Lo detectó la verificación del ensayo.
+- Copia y verificación: `infra/applications/storehub/data-next/migrate-data.sh <ns> <legacy|v2> <legacy|v2> [--copy|--verify-only]`
+  (pg_dump/psql de la v2 por red; rclone sync; huella = filas + md5 por tabla + secuencias, y rclone check). Frena si el
+  origen está vacío. Sirve para la ida y el rollback.
+- Fase 0 ✅: respaldos 2026-11-29 11:46 en `~/storehub-backups/20261129-1146/` (Mac) y
+  `/root/backups/pre-migracion-20261129-1146/` (VPS), sha256 verificado. Ensayo con datos de prod en un namespace aislado
+  (ya borrado): prod -> v2 31 s, rollback v2 -> imágenes Bitnami 38 s, legacy -> v2 29 s, todo idéntico; pruebas negativas
+  (fila alterada, archivo borrado + sobrante) detectadas; API v0.40.0 contra la copia = mismas respuestas que prod.
+- Fase 1 ✅ staging (aa8a9c6): v2 arriba, la app sigue en legacy (verificado: DATABASE_URL y MINIO_ENDPOINT apuntan a los
+  Bitnami, 0 conexiones de la app a v2). `migrate-data.sh` en staging real: 35 s, idéntico. ⏳ prod: los secretos y
+  `dataBackend: legacy` ya están en `Pulumi.prod.yaml`; falta el tag (preview: 9 recursos nuevos, 0 cambios).
+- Siguiente (fase 2, ventana): API y web a 0 réplicas, base legacy en solo lectura, `migrate-data.sh ... legacy v2 --copy`,
+  `dataBackend: v2`, desplegar, pruebas reales. Rollback: `migrate-data.sh ... v2 legacy --copy` + `dataBackend: legacy`.
+  Retiro de los Bitnami (fase 5) solo con OK y tras 7 días en prod: ojo, sus PV tienen reclaimPolicy Delete.
 ### ARCH-1 — Worker + cola (BullMQ) para trabajo asíncrono
 - Hoy todo corre en línea en el API: `sharp`, correos (Resend), push de Apple y PATCH de Google por
   tarjeta (`InlinePushDispatcher`, con pausa `LOYALTY_PUSH_RATE_*`).
