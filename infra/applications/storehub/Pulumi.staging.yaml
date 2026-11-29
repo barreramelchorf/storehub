@@ -83,4 +83,4 @@ config:
     secure: AAABANFmCF3I+wzPrtpJk//Tza8mr7y8e8CuD9a1v0m3pVelAlAHlpp108488NJrfw6BEr5Sz4Tj0A==
   storehub:garageSecretKey:
     secure: AAABAO4j68sJdpVNuQfVTvV0hCNU05U4QXGXgqYGVbx1qoQGRnai6O+gayqOE0go/eyCHzx+D0BEeE969MLWTrruBBhJfmnWGNTs5v8Od+wLYvxUdQH1B/2sfxFLY0G2
-  storehub:dataBackend: legacy
+  storehub:dataBackend: v2
