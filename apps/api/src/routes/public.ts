@@ -92,7 +92,7 @@ export async function publicRoutes(app: FastifyInstance) {
     return reply.redirect(url)
   })
 
-  // Serve PDF file directly (streamed from MinIO)
+  // Serve PDF file directly (streamed from object storage)
   app.get('/api/public/docs/:slug/file', async (request, reply) => {
     const { slug } = request.params as { slug: string }
     const doc = await db.query.documents.findFirst({
@@ -100,11 +100,11 @@ export async function publicRoutes(app: FastifyInstance) {
     })
     if (!doc) return reply.code(404).send({ error: 'Document not found' })
 
-    const { minioClient, BUCKET } = await import('../plugins/storage.js')
+    const { storageClient, BUCKET } = await import('../plugins/storage.js')
     const filePath = `tenants/${request.tenant.id}/docs/${slug}.pdf`
 
     try {
-      const stream = await minioClient.getObject(BUCKET, filePath)
+      const stream = await storageClient.getObject(BUCKET, filePath)
       const etag = doc.contentHash ?? undefined
       reply.header('Content-Type', 'application/pdf')
       reply.header('Content-Disposition', `inline; filename="${slug}.pdf"`)

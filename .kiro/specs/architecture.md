@@ -58,7 +58,7 @@ Ambientes: `staging` (despliegue automático en cada push a `main`) y `prod` (al
 | Validación | Zod (`packages/schemas`, compartido con el web) | |
 | Auth | JWT (`jose`) + bcrypt | access 1h, refresh 7d en cookie httpOnly |
 | Archivos | Multipart; imágenes procesadas **en línea** con `sharp` (WebP 800px) | No hay cola |
-| Almacenamiento | Cliente `minio` (S3) | Los archivos se sirven a través del API (`/api/public/storage/*`) |
+| Almacenamiento | Cliente S3 (`minio` de npm), variables `STORAGE_*` | Archivos servidos a través del API (`/api/public/storage/*`); sin política de bucket |
 | Límites de peticiones | `@fastify/rate-limit`, store **en memoria por pod** | Ver `lib/rate-limits.ts` y §11 |
 | Correo | Resend (llamada directa) | |
 | Wallet | `passkit-generator` (Apple), REST + JWT (Google) | Push en línea (`InlinePushDispatcher`) |
@@ -67,7 +67,7 @@ Ambientes: `staging` (despliegue automático en cada push a `main`) y `prod` (al
 | Servicio | Imagen | Nota |
 |----------|--------|------|
 | BD principal | `postgres:17.12-bookworm` (oficial), servicio `postgres-v2` | Debe ser Debian/glibc: Alpine ordena el texto distinto. Extensión `unaccent` |
-| Object storage | `dxflrs/garage:v2.5.0` (S3, un nodo), servicio `garage:9000` | Bucket `storehub`. Las variables de la app siguen llamándose `MINIO_*` |
+| Object storage | `dxflrs/garage:v2.5.0` (S3, un nodo), servicio `garage:9000` | Bucket `storehub`. La app usa variables `STORAGE_*` (S3 genérico) |
 | Redis | `redis:7.4.12-bookworm` (oficial), servicio `redis-v2` | Desplegado, **ningún código lo usa** (ARCH-3) |
 
 Migrado desde los charts Bitnami (`bitnamilegacy`) el 2026-11-29 (TECH_DEBT SEC-2). PVC con retención Retain.
@@ -81,7 +81,7 @@ Migrado desde los charts Bitnami (`bitnamilegacy`) el 2026-11-29 (TECH_DEBT SEC-
 | TLS | cert-manager + Let's Encrypt | |
 | Imágenes | GHCR (`storehub-api`, `storehub-web`, `storehub-migrate`) | Build en GitHub Actions |
 | Datos en cluster | StatefulSets declarados en Pulumi | `infra/applications/storehub/data-v2/index.ts` |
-| Desarrollo local | Docker Compose (postgres, redis, minio, api, migrate, web) | No se usa Minikube |
+| Desarrollo local | Docker Compose (postgres 17.12, redis 7.4, garage, api, migrate, web), mismas imágenes que el cluster | No se usa Minikube |
 
 ### Monorepo
 ```
@@ -176,7 +176,7 @@ Staging tiene el API en 1 réplica a propósito: el simulador de Point (`POINT_M
 en memoria y falla con varios pods.
 
 ### Secrets y config
-- Secret de la app: `DATABASE_URL`, `REDIS_URL`, `JWT_SECRET`, `MINIO_ACCESS_KEY/SECRET_KEY`,
+- Secret de la app: `DATABASE_URL`, `REDIS_URL`, `JWT_SECRET`, `STORAGE_ACCESS_KEY/SECRET_KEY`,
   certificados Apple, cuenta de servicio de Google, `RESEND_API_KEY`.
 - ConfigMap: dominios, bucket, IDs de Wallet, `POINT_MOCK`, etc.
 - Origen: `pulumi config` (valores secretos cifrados en el stack).
@@ -217,7 +217,7 @@ No hay worker ni cola (TECH_DEBT ARCH-1).
 | Tema | Diseño original | Lo que se hizo |
 |------|-----------------|----------------|
 | Imágenes | Worker asíncrono | `sharp` en el API (rápido para 800px) |
-| Servir PDFs/archivos | URLs prefirmadas de MinIO | Stream a través del API (no expone MinIO) |
+| Servir PDFs/archivos | URLs prefirmadas de MinIO | Stream a través del API (no expone el almacenamiento) |
 | Migraciones | generate+migrate | SQL a mano + `drizzle-kit migrate` en un Job |
 | Límites de peticiones | Store en Redis | Store en memoria por pod |
 | Sesiones | Redis | JWT sin estado |

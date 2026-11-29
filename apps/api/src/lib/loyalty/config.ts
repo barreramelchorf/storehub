@@ -3,7 +3,7 @@
  * params from the environment.
  *
  * Secrets are injected as Kubernetes secrets via Pulumi (same pattern as
- * JWT_SECRET / MINIO_*). Certs/keys are passed PEM-encoded (multiline) env vars.
+ * JWT_SECRET / STORAGE_*). Certs/keys are passed PEM-encoded (multiline) env vars.
  *
  * Graceful degradation: if a platform's secrets are missing, that platform's
  * helpers report "not configured" and pass generation for it is skipped, rather

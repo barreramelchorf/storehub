@@ -156,7 +156,7 @@ admin_token = "${args.garageAdminToken}"
       volumeClaimTemplates: [pvc("meta", "1Gi"), pvc("data", "5Gi")],
     },
   });
-  // Port 9000 like MinIO, so the app only changes host and keys.
+  // Port 9000 = the app's STORAGE_PORT.
   const garageService = service("garage", ns, 9000, 3900);
 
   // --- Redis (official) ----------------------------------------------------------------

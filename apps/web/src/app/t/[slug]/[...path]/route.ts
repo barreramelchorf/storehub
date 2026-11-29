@@ -10,7 +10,7 @@ export async function GET(request: NextRequest, { params }: { params: { slug: st
   const docSlug = fullPath.replace('.pdf', '')
   const API_URL = process.env.API_URL ?? 'http://localhost:3001'
   
-  // Proxy PDF from API (API handles MinIO access)
+  // Proxy PDF from API (API handles object storage access)
   const res = await fetch(`${API_URL}/api/public/docs/${docSlug}/file`, {
     headers: { 'x-tenant-slug': params.slug },
   })

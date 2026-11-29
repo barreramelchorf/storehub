@@ -11,9 +11,9 @@ export interface AppResourcesArgs {
   databaseUrl: pulumi.Input<string>;
   redisUrl: pulumi.Input<string>;
   jwtSecret: pulumi.Input<string>;
-  minioEndpoint: pulumi.Input<string>;
-  minioAccessKey: pulumi.Input<string>;
-  minioSecretKey: pulumi.Input<string>;
+  storageEndpoint: pulumi.Input<string>;
+  storageAccessKey: pulumi.Input<string>;
+  storageSecretKey: pulumi.Input<string>;
   tlsSecretName?: string; // wildcard TLS secret name (config-driven via useWildcardTls)
   ghcrToken: pulumi.Input<string>;
   nextPublicApiUrl?: string;
@@ -63,8 +63,8 @@ export function createAppResources(args: AppResourcesArgs) {
       DATABASE_URL: args.databaseUrl,
       REDIS_URL: args.redisUrl,
       JWT_SECRET: args.jwtSecret,
-      MINIO_ACCESS_KEY: args.minioAccessKey,
-      MINIO_SECRET_KEY: args.minioSecretKey,
+      STORAGE_ACCESS_KEY: args.storageAccessKey,
+      STORAGE_SECRET_KEY: args.storageSecretKey,
       ...(args.resendApiKey && { RESEND_API_KEY: args.resendApiKey }),
       // Loyalty / Wallet secrets (optional). Multiline PEMs are fine in a Secret.
       ...(args.applePassCert && { APPLE_PASS_CERT: args.applePassCert }),
@@ -80,11 +80,10 @@ export function createAppResources(args: AppResourcesArgs) {
     metadata: { namespace: args.namespace },
     data: {
       PLATFORM_DOMAIN: args.platformDomain,
-      MINIO_ENDPOINT: args.minioEndpoint,
-      MINIO_PORT: "9000",
-      MINIO_BUCKET: "storehub",
-      MINIO_PUBLIC_URL: `https://${args.ingressHost ?? `storehub.${args.platformDomain}`}`,
-      MINIO_USE_SSL: "false",
+      STORAGE_ENDPOINT: args.storageEndpoint,
+      STORAGE_PORT: "9000",
+      STORAGE_BUCKET: "storehub",
+      STORAGE_USE_SSL: "false",
       LOG_LEVEL: args.logLevel ?? "info",
       POINT_POLLING_INTERVAL: args.pointPollingInterval ?? "3000",
       // Point terminal simulator — controlled per-stack via config (pointMock)

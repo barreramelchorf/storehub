@@ -5,7 +5,7 @@ import sharp from 'sharp'
 import { randomUUID } from 'crypto'
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission } from '../middleware/permissions.js'
-import { minioClient, BUCKET, ensureBucket, getPublicUrl } from '../plugins/storage.js'
+import { storageClient, BUCKET, ensureBucket, getPublicUrl } from '../plugins/storage.js'
 
 export async function uploadRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate)
@@ -55,20 +55,20 @@ export async function uploadRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: `Formato de imagen no soportado (${file.mimetype}). Intenta con JPG o PNG.` })
     }
 
-    // Upload to MinIO
+    // Upload to object storage
     await ensureBucket()
     const filename = `${randomUUID()}.webp`
     const path = `tenants/${tenantId}/products/${filename}`
-    await minioClient.putObject(BUCKET, path, processed, processed.length, { 'Content-Type': 'image/webp' })
+    await storageClient.putObject(BUCKET, path, processed, processed.length, { 'Content-Type': 'image/webp' })
 
     const imageUrl = getPublicUrl(path)
 
-    // Remove old image(s) from MinIO
+    // Remove old image(s) from object storage
     const currentImages = (product.images as string[]) ?? []
     for (const oldUrl of currentImages) {
       try {
         const match = oldUrl.match(/\/api\/public\/storage\/(.+)$/) ?? oldUrl.match(/\/storehub\/(.+)$/)
-        if (match) await minioClient.removeObject(BUCKET, match[1])
+        if (match) await storageClient.removeObject(BUCKET, match[1])
       } catch {}
     }
 
@@ -96,7 +96,7 @@ export async function uploadRoutes(app: FastifyInstance) {
     for (const oldUrl of currentImages) {
       try {
         const match = oldUrl.match(/\/api\/public\/storage\/(.+)$/) ?? oldUrl.match(/\/storehub\/(.+)$/)
-        if (match) await minioClient.removeObject(BUCKET, match[1])
+        if (match) await storageClient.removeObject(BUCKET, match[1])
       } catch {}
     }
 

@@ -30,7 +30,7 @@ export async function documentRoutes(app: FastifyInstance) {
     const existing = await db.query.documents.findFirst({ where: (d, { eq, and }) => and(eq(d.tenantId, request.tenant.id), eq(d.slug, meta.data.slug)) })
     if (existing) return reply.code(409).send({ error: 'Slug already exists' })
 
-    // Upload to MinIO
+    // Upload to object storage
     const chunks: Buffer[] = []
     for await (const chunk of data.file) chunks.push(chunk)
     const buffer = Buffer.concat(chunks)
@@ -38,10 +38,10 @@ export async function documentRoutes(app: FastifyInstance) {
     // Calculate MD5 hash
     const contentHash = createHash('md5').update(buffer).digest('hex')
 
-    const { minioClient, BUCKET, ensureBucket, getPublicUrl } = await import('../plugins/storage.js')
+    const { storageClient, BUCKET, ensureBucket, getPublicUrl } = await import('../plugins/storage.js')
     await ensureBucket()
     const filePath = `tenants/${request.tenant.id}/docs/${meta.data.slug}.pdf`
-    await minioClient.putObject(BUCKET, filePath, buffer, buffer.length, { 'Content-Type': 'application/pdf' })
+    await storageClient.putObject(BUCKET, filePath, buffer, buffer.length, { 'Content-Type': 'application/pdf' })
 
     const [doc] = await db.insert(documents).values({ ...meta.data, tenantId: request.tenant.id, filePath: getPublicUrl(filePath), contentHash }).returning()
     return reply.code(201).send(doc)
@@ -64,11 +64,11 @@ export async function documentRoutes(app: FastifyInstance) {
     // Calculate MD5 hash
     const contentHash = createHash('md5').update(buffer).digest('hex')
 
-    // Re-upload to MinIO (same path, overwrites)
-    const { minioClient, BUCKET, ensureBucket } = await import('../plugins/storage.js')
+    // Re-upload to object storage (same path, overwrites)
+    const { storageClient, BUCKET, ensureBucket } = await import('../plugins/storage.js')
     await ensureBucket()
     const filePath = `tenants/${request.tenant.id}/docs/${doc.slug}.pdf`
-    await minioClient.putObject(BUCKET, filePath, buffer, buffer.length, { 'Content-Type': 'application/pdf' })
+    await storageClient.putObject(BUCKET, filePath, buffer, buffer.length, { 'Content-Type': 'application/pdf' })
 
     // Update hash in DB
     const [updated] = await db.update(documents).set({ contentHash }).where(and(eq(documents.id, id), eq(documents.tenantId, request.tenant.id))).returning()
@@ -90,11 +90,11 @@ export async function documentRoutes(app: FastifyInstance) {
     const [deleted] = await db.delete(documents).where(and(eq(documents.id, id), eq(documents.tenantId, request.tenant.id))).returning()
     if (!deleted) return reply.code(404).send({ error: 'Not found' })
 
-    // Remove file from MinIO
+    // Remove file from object storage
     try {
-      const { minioClient, BUCKET } = await import('../plugins/storage.js')
+      const { storageClient, BUCKET } = await import('../plugins/storage.js')
       const filePath = `tenants/${request.tenant.id}/docs/${deleted.slug}.pdf`
-      await minioClient.removeObject(BUCKET, filePath)
+      await storageClient.removeObject(BUCKET, filePath)
     } catch (e) {
       // Log but don't fail the request — DB record is already gone
       request.log.warn({ err: e, docId: id }, 'Failed to remove document file from storage')

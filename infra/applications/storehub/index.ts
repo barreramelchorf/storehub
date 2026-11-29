@@ -50,8 +50,8 @@ const dataV2 = createDataV2({
 // --- Connection strings ---
 const databaseUrl = pulumi.interpolate`postgres://postgres:${postgresV2Password}@postgres-v2.${dataNs.metadata.name}.svc.cluster.local:5432/storehub`;
 const redisUrl = pulumi.interpolate`redis://:${redisV2Password}@redis-v2.${dataNs.metadata.name}.svc.cluster.local:6379`;
-// The app's storage client is S3-compatible; the MINIO_* env names are kept, the server is Garage.
-const minioEndpoint = pulumi.interpolate`garage.${dataNs.metadata.name}.svc.cluster.local`;
+// The app talks plain S3 (STORAGE_* env); the server behind it is Garage.
+const storageEndpoint = pulumi.interpolate`garage.${dataNs.metadata.name}.svc.cluster.local`;
 
 // --- App Resources ---
 const app = createAppResources({
@@ -60,7 +60,7 @@ const app = createAppResources({
   apiImage, webImage, migrateImage,
   platformDomain,
   databaseUrl, redisUrl, jwtSecret,
-  minioEndpoint, minioAccessKey: garageAccessKey, minioSecretKey: garageSecretKey,
+  storageEndpoint, storageAccessKey: garageAccessKey, storageSecretKey: garageSecretKey,
   // Config-driven, not stack-name-driven, so new stacks (qa/dev/review) work by YAML alone.
   tlsSecretName: config.getBoolean("useWildcardTls") ? "wildcard-tls" : undefined,
   ghcrToken,

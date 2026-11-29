@@ -1,20 +1,20 @@
 #!/usr/bin/env tsx
 /**
- * MinIO Orphan Cleanup Script
+ * Storage Orphan Cleanup Script
  * 
- * Safely removes files from MinIO that are not referenced in the database.
+ * Safely removes files from object storage that are not referenced in the database.
  * 
  * Usage:
- *   DRY_RUN=true tsx scripts/cleanup-minio-orphans.ts   # Preview only (default)
- *   DRY_RUN=false tsx scripts/cleanup-minio-orphans.ts  # Actually delete
+ *   DRY_RUN=true tsx scripts/cleanup-storage-orphans.ts   # Preview only (default)
+ *   DRY_RUN=false tsx scripts/cleanup-storage-orphans.ts  # Actually delete
  * 
  * Required env vars:
  *   DATABASE_URL - PostgreSQL connection string
- *   MINIO_ENDPOINT - MinIO host (e.g. minio.storehub-data-prod.svc.cluster.local)
- *   MINIO_PORT - MinIO port (default: 9000)
- *   MINIO_ACCESS_KEY - MinIO access key
- *   MINIO_SECRET_KEY - MinIO secret key
- *   MINIO_BUCKET - Bucket name (default: storehub)
+ *   STORAGE_ENDPOINT - S3 host (e.g. garage.storehub-data-prod.svc.cluster.local)
+ *   STORAGE_PORT - S3 port (default: 9000)
+ *   STORAGE_ACCESS_KEY - S3 access key
+ *   STORAGE_SECRET_KEY - S3 secret key
+ *   STORAGE_BUCKET - Bucket name (default: storehub)
  */
 
 import { Client } from 'minio'
@@ -27,20 +27,20 @@ const DATABASE_URL = process.env.DATABASE_URL
 if (!DATABASE_URL) { console.error('DATABASE_URL is required'); process.exit(1) }
 const sql = postgres(DATABASE_URL, { max: 5 })
 
-// Connect to MinIO
-const minioClient = new Client({
-  endPoint: process.env.MINIO_ENDPOINT ?? 'localhost',
-  port: Number(process.env.MINIO_PORT ?? 9000),
-  useSSL: process.env.MINIO_USE_SSL === 'true',
-  accessKey: process.env.MINIO_ACCESS_KEY ?? 'storehub',
-  secretKey: process.env.MINIO_SECRET_KEY ?? 'storehub123',
+// Connect to the S3-compatible object storage
+const storageClient = new Client({
+  endPoint: process.env.STORAGE_ENDPOINT ?? 'localhost',
+  port: Number(process.env.STORAGE_PORT ?? 9000),
+  useSSL: process.env.STORAGE_USE_SSL === 'true',
+  accessKey: process.env.STORAGE_ACCESS_KEY ?? 'GK0123456789abcdef01234567',
+  secretKey: process.env.STORAGE_SECRET_KEY ?? '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
 })
-const BUCKET = process.env.MINIO_BUCKET ?? 'storehub'
+const BUCKET = process.env.STORAGE_BUCKET ?? 'storehub'
 
-async function listMinIOObjects(prefix: string): Promise<string[]> {
+async function listStorageObjects(prefix: string): Promise<string[]> {
   return new Promise((resolve, reject) => {
     const objects: string[] = []
-    const stream = minioClient.listObjectsV2(BUCKET, prefix, true)
+    const stream = storageClient.listObjectsV2(BUCKET, prefix, true)
     stream.on('data', (obj) => { if (obj.name) objects.push(obj.name) })
     stream.on('end', () => resolve(objects))
     stream.on('error', reject)
@@ -50,10 +50,10 @@ async function listMinIOObjects(prefix: string): Promise<string[]> {
 async function cleanupDocuments() {
   console.log('\n📄 === DOCUMENTS ===')
   
-  // Get all doc files in MinIO
-  const minioFiles = await listMinIOObjects('tenants/')
-  const docFiles = minioFiles.filter(f => f.includes('/docs/') && f.endsWith('.pdf'))
-  console.log(`  MinIO: ${docFiles.length} PDF files found`)
+  // Get all doc files in object storage
+  const storedFiles = await listStorageObjects('tenants/')
+  const docFiles = storedFiles.filter(f => f.includes('/docs/') && f.endsWith('.pdf'))
+  console.log(`  Storage: ${docFiles.length} PDF files found`)
 
   // Get all documents from DB (slug + tenantId to construct expected path)
   const dbDocs = await sql`SELECT tenant_id, slug FROM documents`
@@ -73,7 +73,7 @@ async function cleanupDocuments() {
     if (DRY_RUN) {
       console.log(`  [DRY RUN] Would delete: ${orphan}`)
     } else {
-      await minioClient.removeObject(BUCKET, orphan)
+      await storageClient.removeObject(BUCKET, orphan)
       console.log(`  🗑️ Deleted: ${orphan}`)
     }
   }
@@ -84,10 +84,10 @@ async function cleanupDocuments() {
 async function cleanupProductImages() {
   console.log('\n🖼️  === PRODUCT IMAGES ===')
 
-  // Get all image files in MinIO
-  const minioFiles = await listMinIOObjects('tenants/')
-  const imageFiles = minioFiles.filter(f => f.includes('/products/') && f.endsWith('.webp'))
-  console.log(`  MinIO: ${imageFiles.length} image files found`)
+  // Get all image files in object storage
+  const storedFiles = await listStorageObjects('tenants/')
+  const imageFiles = storedFiles.filter(f => f.includes('/products/') && f.endsWith('.webp'))
+  console.log(`  Storage: ${imageFiles.length} image files found`)
 
   // Get all product images from DB
   const dbProducts = await sql`SELECT images FROM products WHERE images IS NOT NULL AND images != '[]'::jsonb`
@@ -114,7 +114,7 @@ async function cleanupProductImages() {
     if (DRY_RUN) {
       console.log(`  [DRY RUN] Would delete: ${orphan}`)
     } else {
-      await minioClient.removeObject(BUCKET, orphan)
+      await storageClient.removeObject(BUCKET, orphan)
       console.log(`  🗑️ Deleted: ${orphan}`)
     }
   }
@@ -123,9 +123,9 @@ async function cleanupProductImages() {
 }
 
 async function main() {
-  console.log(`🧹 MinIO Orphan Cleanup — ${DRY_RUN ? '🔍 DRY RUN (preview only)' : '⚠️  LIVE MODE (will delete!)'}`)
+  console.log(`🧹 Storage Orphan Cleanup — ${DRY_RUN ? '🔍 DRY RUN (preview only)' : '⚠️  LIVE MODE (will delete!)'}`)
   console.log(`  Bucket: ${BUCKET}`)
-  console.log(`  MinIO: ${process.env.MINIO_ENDPOINT ?? 'localhost'}:${process.env.MINIO_PORT ?? 9000}`)
+  console.log(`  Storage: ${process.env.STORAGE_ENDPOINT ?? 'localhost'}:${process.env.STORAGE_PORT ?? 9000}`)
 
   const docResult = await cleanupDocuments()
   const imgResult = await cleanupProductImages()

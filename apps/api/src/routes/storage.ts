@@ -2,17 +2,17 @@ import type { FastifyInstance } from 'fastify'
 import { STORAGE_LIMIT } from '../lib/rate-limits.js'
 
 export async function storageRoutes(app: FastifyInstance) {
-  // Serve any file from MinIO storage (images, documents, etc)
+  // Serve any file from object storage (images, documents, etc)
   // No tenant resolution needed — path contains the tenant ID already
   app.get('/api/public/storage/*', { config: { rateLimit: { ...STORAGE_LIMIT } } }, async (request, reply) => {
     const filePath = (request.params as any)['*']
     if (!filePath) return reply.code(400).send({ error: 'Path required' })
 
-    const { minioClient, BUCKET } = await import('../plugins/storage.js')
+    const { storageClient, BUCKET } = await import('../plugins/storage.js')
 
     try {
-      const stat = await minioClient.statObject(BUCKET, filePath)
-      const stream = await minioClient.getObject(BUCKET, filePath)
+      const stat = await storageClient.statObject(BUCKET, filePath)
+      const stream = await storageClient.getObject(BUCKET, filePath)
       const contentType = stat.metaData?.['content-type']
         ?? (filePath.endsWith('.webp') ? 'image/webp'
           : filePath.endsWith('.jpeg') || filePath.endsWith('.jpg') ? 'image/jpeg'

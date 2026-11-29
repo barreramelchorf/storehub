@@ -1,6 +1,7 @@
 services:
   postgres:
-    image: postgres:16-alpine
+    # Same major and libc (glibc) as the cluster: Alpine orders text differently.
+    image: postgres:17.12-bookworm
     environment:
       POSTGRES_USER: storehub
       POSTGRES_PASSWORD: storehub
@@ -16,7 +17,7 @@ services:
       retries: 5
 
   redis:
-    image: redis:7-alpine
+    image: redis:7.4.12-bookworm
     ports:
       - "6379:6379"
     healthcheck:
@@ -25,22 +26,26 @@ services:
       timeout: 3s
       retries: 5
 
-  minio:
-    image: minio/minio:latest
-    command: server /data --console-address ":9001"
+  # S3-compatible object storage, same server as the cluster (Garage). Creates the
+  # "storehub" bucket and the dev key on first boot (--default-bucket).
+  garage:
+    image: dxflrs/garage:v2.5.0
+    command: ["/garage", "server", "--single-node", "--default-bucket"]
     environment:
-      MINIO_ROOT_USER: storehub
-      MINIO_ROOT_PASSWORD: storehub123
+      GARAGE_DEFAULT_ACCESS_KEY: GK0123456789abcdef01234567
+      GARAGE_DEFAULT_SECRET_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      GARAGE_DEFAULT_BUCKET: storehub
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "9000:3900"
     volumes:
-      - minio_data:/data
+      - ./docker/garage.dev.toml:/etc/garage.toml:ro
+      - garage_meta:/var/lib/garage/meta
+      - garage_data:/var/lib/garage/data
     healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
+      test: ["CMD", "/garage", "status"]
       interval: 10s
       timeout: 5s
-      retries: 3
+      retries: 5
 
   api:
     build:
@@ -50,12 +55,12 @@ services:
     environment:
       DATABASE_URL: postgres://storehub:storehub@postgres:5432/storehub
       REDIS_URL: redis://redis:6379
-      MINIO_ENDPOINT: minio
-      MINIO_PORT: "9000"
-      MINIO_ACCESS_KEY: storehub
-      MINIO_SECRET_KEY: storehub123
-      MINIO_BUCKET: storehub
-      MINIO_PUBLIC_URL: http://localhost:9000
+      STORAGE_ENDPOINT: garage
+      STORAGE_PORT: "3900"
+      STORAGE_ACCESS_KEY: GK0123456789abcdef01234567
+      STORAGE_SECRET_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      STORAGE_BUCKET: storehub
+      STORAGE_USE_SSL: "false"
       JWT_SECRET: dev-secret-change-in-production
       PLATFORM_DOMAIN: localhost
       PORT: "3001"
@@ -68,6 +73,8 @@ services:
       migrate:
         condition: service_completed_successfully
       redis:
+        condition: service_healthy
+      garage:
         condition: service_healthy
 
   migrate:
@@ -100,4 +107,5 @@ services:
 
 volumes:
   postgres_data:
-  minio_data:
+  garage_meta:
+  garage_data:

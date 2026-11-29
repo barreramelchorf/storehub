@@ -612,5 +612,11 @@ Pendientes a resolver en siguientes iteraciones.
 - Limpieza ✅ (2026-11-29): borrados `helm/index.ts`, la opción `dataBackend`/`legacyDataServices`, los secretos
   `postgresPassword`/`redisPassword`/`minioRootPassword` de ambos stacks y `data-next/migrate-data.sh` (queda en git:
   commit 0a51ed7, útil como guía de copia+verificación). Preview: 0 cambios en recursos en ambos stacks.
-- Pendiente aparte: `docker-compose.yml` (desarrollo local) usa `minio/minio:latest`, imagen que ya no existe en
-  Docker Hub; cambiar a Garage para que el entorno local coincida con el cluster.
+- Nombres genéricos ✅ (2026-11-29): variables `MINIO_*` → `STORAGE_*` (endpoint, puerto, SSL, llaves, bucket),
+  `minioClient` → `storageClient`, script `scripts/cleanup-storage-orphans.ts`; `MINIO_PUBLIC_URL` eliminado (nadie lo
+  leía). Se conserva la librería npm `minio` (cliente S3 genérico, mantenido). `ensureBucket` ya no fija política de
+  bucket: Garage no implementa PutBucketPolicy y los archivos siempre se sirven por el API.
+- docker-compose ✅: Garage (`docker/garage.dev.toml`, llaves de desarrollo fijas y públicas) en lugar de MinIO, y
+  Postgres 17.12-bookworm / Redis 7.4.12 como el cluster. Probado en un pod temporal (healthcheck, bucket, put/stat/
+  remove con el cliente de la app); no se probó `docker compose up` completo (sin Docker en la Mac). Un volumen
+  `postgres_data` local de Postgres 16 no arranca con 17: borrarlo (`docker compose down -v`) o restaurar un dump.

@@ -11,8 +11,8 @@ cd storehub
 cp .env.example .env
 pnpm install
 
-# Levantar servicios (PostgreSQL, Redis, MinIO)
-docker-compose up postgres redis minio -d
+# Levantar servicios (PostgreSQL, Redis, Garage/S3)
+docker-compose up postgres redis garage -d
 
 # Correr migraciones y seed
 pnpm db:migrate
@@ -61,7 +61,7 @@ storehub/
 
 - **Frontend**: Next.js 14, Tailwind CSS, TanStack Query, Zustand
 - **Backend**: Fastify, Drizzle ORM, JWT (jose), BullMQ
-- **Base de datos**: PostgreSQL 16 (con RLS), Redis 7, MinIO
+- **Base de datos**: PostgreSQL 17, Redis 7, almacenamiento S3 (Garage)
 - **Infraestructura**: Kubernetes (k3s), Traefik, Pulumi TypeScript, Docker
 - **CI/CD**: GitHub Actions (próxima iteración)
 
