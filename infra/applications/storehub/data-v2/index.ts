@@ -2,18 +2,15 @@ import * as k8s from "@pulumi/kubernetes";
 import * as pulumi from "@pulumi/pulumi";
 
 /**
- * Data services "v2" (replacement for the Bitnami charts, TECH_DEBT SEC-2):
- *  - postgres-v2: official postgres:17.12-bookworm (glibc, same text ordering as the Bitnami image;
- *    Alpine/musl orders text differently and would change ORDER BY results and index order).
- *  - garage:      dxflrs/garage (S3), single node, replaces MinIO (community edition archived).
- *  - redis-v2:    official redis:7.4.x (same major as today; nothing in the code uses it yet).
+ * Data services (replaced the Bitnami charts on 2026-11-29, TECH_DEBT SEC-2):
+ *  - postgres-v2: official postgres:17.12-bookworm. Must stay a Debian/glibc image: Alpine/musl orders
+ *    text differently and would change ORDER BY results and index order.
+ *  - garage:      dxflrs/garage (S3), single node, port 9000 (replaced MinIO, whose community edition
+ *    was archived).
+ *  - redis-v2:    official redis:7.4.x (nothing in the code uses it yet; see TECH_DEBT ARCH-3).
  *
- * They run NEXT TO the legacy services in the same data namespace. Which one the app uses is
- * decided by `storehub:dataBackend` (legacy | v2) in index.ts. Data is copied with
- * data-next/migrate-data.sh, which relies on the fixed names below (postgres-v2-0, garage, ...).
- *
- * PVCs come from volumeClaimTemplates with retention "Retain": deleting a StatefulSet (or
- * removing it from Pulumi) never deletes its data.
+ * PVCs come from volumeClaimTemplates with retention "Retain": deleting a StatefulSet (or removing it
+ * from Pulumi) never deletes its data.
  */
 export interface DataV2Args {
   namespace: pulumi.Input<string>;
@@ -200,13 +197,4 @@ admin_token = "${args.garageAdminToken}"
   const redisService = service("redis-v2", ns, 6379, 6379);
 
   return { postgres, postgresService, garage, garageService, redis, redisService };
-}
-
-/** Connection settings for the app, per backend (legacy = Bitnami charts, v2 = this module). */
-export type DataBackend = "legacy" | "v2";
-
-export function parseDataBackend(value: string | undefined): DataBackend {
-  const v = (value ?? "legacy").trim();
-  if (v !== "legacy" && v !== "v2") throw new Error(`storehub:dataBackend must be "legacy" or "v2" (got "${value}")`);
-  return v;
 }

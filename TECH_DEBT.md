@@ -609,6 +609,8 @@ Pendientes a resolver en siguientes iteraciones.
 - Bitnami de prod BORRADO (2026-11-29 13:02): respaldo de v2 con la venta de prueba del usuario en
   `~/storehub-backups/20261129-1300-prod-v2/` (+ VPS), `legacyDataServices: false` + `pulumi up -s prod` local (27 borrados,
   app intacta) y PVC huérfanos borrados. 0 imágenes bitnami en el cluster. El usuario verificó login, POS y una venta.
-- Limpieza pendiente (menor, código): `helm/index.ts`, los secretos `postgresPassword`, `redisPassword`,
-  `minioRootPassword` y la rama `legacy` de `dataBackend` ya no se usan en ningún stack; `migrate-data.sh` sigue útil
-  como guía pero su modo legacy ya no tiene destino. Quitar en un cambio aparte.
+- Limpieza ✅ (2026-11-29): borrados `helm/index.ts`, la opción `dataBackend`/`legacyDataServices`, los secretos
+  `postgresPassword`/`redisPassword`/`minioRootPassword` de ambos stacks y `data-next/migrate-data.sh` (queda en git:
+  commit 0a51ed7, útil como guía de copia+verificación). Preview: 0 cambios en recursos en ambos stacks.
+- Pendiente aparte: `docker-compose.yml` (desarrollo local) usa `minio/minio:latest`, imagen que ya no existe en
+  Docker Hub; cambiar a Garage para que el entorno local coincida con el cluster.

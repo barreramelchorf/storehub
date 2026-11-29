@@ -10,14 +10,8 @@ config:
   storehub:pointMock: "true"
   storehub:runSeed: "true"
   storehub:useWildcardTls: "false"
-  storehub:postgresPassword:
-    secure: AAABADGMuFZB6dn/0OcOemUiERlkPdGFnlgVV4Jx90p3eqGpKv+1A0QnnQLtFNNlTRp9CwENrcXwMJ8RfyQkng==
-  storehub:redisPassword:
-    secure: AAABAKgoPrpdIkSvclKudtXfijEnPWk+zAqvx8dje1YBQOA08YEzzCRSHi419tiZfHrjF/CPteutRJQtK2Tl0w==
   storehub:jwtSecret:
     secure: AAABAKNsnPUdOVQru4zGLnGaAcwEPNQCxzb7I9E2fRJpSirTgKG1jXDlE9jw8s+lSsyqKEEw7cwNUYkLq1cL+Jpdv9xGHw4D69KK1P1d12JgZexE6PLwks7ugrqhOLrW
-  storehub:minioRootPassword:
-    secure: AAABAKJBaY3M+yz2s1PIsR/FXDhoYfLwHrl5DXwqJCEStu+L1Yzxeeato5UAZI5aNfd9d92BHQYBEnsM7TtqSQ==
   storehub:ghcrToken:
     secure: AAABAHNnn+8plwgiHRYTpwOiBtnTni3bzBvqScmFKvghW767x1IR9E/m3KUzLien76UUVzZoJSPW9/7OAbzflHoiimqMVCXS
   storehub:platformApiKey:
@@ -83,5 +77,3 @@ config:
     secure: AAABANFmCF3I+wzPrtpJk//Tza8mr7y8e8CuD9a1v0m3pVelAlAHlpp108488NJrfw6BEr5Sz4Tj0A==
   storehub:garageSecretKey:
     secure: AAABAO4j68sJdpVNuQfVTvV0hCNU05U4QXGXgqYGVbx1qoQGRnai6O+gayqOE0go/eyCHzx+D0BEeE969MLWTrruBBhJfmnWGNTs5v8Od+wLYvxUdQH1B/2sfxFLY0G2
-  storehub:dataBackend: v2
-  storehub:legacyDataServices: "false"

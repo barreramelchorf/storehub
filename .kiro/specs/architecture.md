@@ -25,7 +25,7 @@ de datos, filtrado **en el código de la aplicación** (no hay Row-Level Securit
           └───────────┘             └─────┬─────┘
                                 ┌─────────┴─────────┐
                           ┌─────▼────┐        ┌─────▼────┐       ┌────────┐
-                          │ Postgres │        │  MinIO   │       │ Redis  │ desplegado pero
+                          │ Postgres │        │  Garage  │       │ Redis  │ desplegado pero
                           └──────────┘        └──────────┘       └────────┘ SIN USO (ver §11)
 ```
 
@@ -63,14 +63,14 @@ Ambientes: `staging` (despliegue automático en cada push a `main`) y `prod` (al
 | Correo | Resend (llamada directa) | |
 | Wallet | `passkit-generator` (Apple), REST + JWT (Google) | Push en línea (`InlinePushDispatcher`) |
 
-### Datos
-| Servicio | Hoy | Nota |
-|----------|-----|------|
-| BD principal | **PostgreSQL 17.1** (chart Bitnami 16.2.1, imagen `bitnamilegacy`) | Extensiones: `unaccent` |
-| Object storage | **MinIO 2024-10** (chart Bitnami 14.8.3, imagen `bitnamilegacy`) | Bucket `storehub` |
-| Redis | **7.4.1** (chart Bitnami 20.3.0, imagen `bitnamilegacy`) | Desplegado, **ningún código lo usa** |
+### Datos (`infra/applications/storehub/data-v2/index.ts`, StatefulSets propios, sin charts)
+| Servicio | Imagen | Nota |
+|----------|--------|------|
+| BD principal | `postgres:17.12-bookworm` (oficial), servicio `postgres-v2` | Debe ser Debian/glibc: Alpine ordena el texto distinto. Extensión `unaccent` |
+| Object storage | `dxflrs/garage:v2.5.0` (S3, un nodo), servicio `garage:9000` | Bucket `storehub`. Las variables de la app siguen llamándose `MINIO_*` |
+| Redis | `redis:7.4.12-bookworm` (oficial), servicio `redis-v2` | Desplegado, **ningún código lo usa** (ARCH-3) |
 
-Las imágenes `bitnamilegacy` ya no reciben parches: migración en curso (TECH_DEBT SEC-2).
+Migrado desde los charts Bitnami (`bitnamilegacy`) el 2026-11-29 (TECH_DEBT SEC-2). PVC con retención Retain.
 
 ### Infraestructura
 | Decisión | Tecnología | Nota |
@@ -80,7 +80,7 @@ Las imágenes `bitnamilegacy` ya no reciben parches: migración en curso (TECH_D
 | Ingress | Traefik v3 (el que trae k3s) | Ajustes persistentes en `infra/infrastructure/traefik/helmchartconfig.yaml` |
 | TLS | cert-manager + Let's Encrypt | |
 | Imágenes | GHCR (`storehub-api`, `storehub-web`, `storehub-migrate`) | Build en GitHub Actions |
-| Datos en cluster | `k8s.helm.v3.Chart` (charts Bitnami) desde Pulumi | `infra/applications/storehub/helm/index.ts` |
+| Datos en cluster | StatefulSets declarados en Pulumi | `infra/applications/storehub/data-v2/index.ts` |
 | Desarrollo local | Docker Compose (postgres, redis, minio, api, migrate, web) | No se usa Minikube |
 
 ### Monorepo
@@ -94,7 +94,7 @@ Las imágenes `bitnamilegacy` ya no reciben parches: migración en curso (TECH_D
 │   ├── schemas/                 # Schemas Zod compartidos (incl. normalizeMxPhone)
 │   └── db/                      # Drizzle schema + migraciones SQL
 ├── infra/
-│   ├── applications/storehub/   # Pulumi: namespaces, app, datos (helm/), data-next/ (prueba)
+│   ├── applications/storehub/   # Pulumi: namespaces, app (kubernetes/), datos (data-v2/)
 │   └── infrastructure/          # cert-manager (Pulumi), traefik (HelmChartConfig, kubectl)
 ├── docker/                      # Dockerfiles: api, web, migrate
 └── docker-compose.yml
@@ -164,7 +164,7 @@ registros de Apple, tokens de recuperación). Ver `.kiro/specs/loyalty-wallet.md
 
 ### Namespaces
 - `storehub-staging`, `storehub-prod`: api, web, job de migración.
-- `storehub-data-staging`, `storehub-data-prod`: Postgres, MinIO, Redis.
+- `storehub-data-staging`, `storehub-data-prod`: postgres-v2, garage, redis-v2.
 
 ### Recursos
 ```
