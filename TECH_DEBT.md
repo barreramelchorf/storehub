@@ -527,7 +527,7 @@ Pendientes a resolver en siguientes iteraciones.
 - Pendiente aparte (B5): el pase de Apple mete la imagen tal cual como `logo.png`; si es WebP (las imágenes
   de productos lo son) Apple podría no mostrarla. Convertir a PNG con sharp al construir el pase.
 
-### SEC-2 — Dejar las imágenes `bitnamilegacy/*` (PRIORIDAD 1)  🚧 fase 1 en staging (2026-11-29)
+### SEC-2 — Dejar las imágenes `bitnamilegacy/*` (PRIORIDAD 1)  ✅ staging en v2 (2026-11-29) / ⏳ prod
 - Motivo: los charts Bitnami (postgresql 16.2.1 / img 17.1.0, redis 20.3.0 / 7.4.1, minio 14.8.3 / 2024.10.29) usan
   imágenes `bitnamilegacy/*` sin parches. Las gratis de `bitnami/*` solo publican `latest`. MinIO comunitario está
   archivado (abril 2026): se reemplaza por Garage. Redis se reemplaza por la imagen oficial, sin conectarlo aún
@@ -547,6 +547,19 @@ Pendientes a resolver en siguientes iteraciones.
 - Fase 1 ✅ staging (aa8a9c6): v2 arriba, la app sigue en legacy (verificado: DATABASE_URL y MINIO_ENDPOINT apuntan a los
   Bitnami, 0 conexiones de la app a v2). `migrate-data.sh` en staging real: 35 s, idéntico. ⏳ prod: los secretos y
   `dataBackend: legacy` ya están en `Pulumi.prod.yaml`; falta el tag (preview: 9 recursos nuevos, 0 cambios).
+- Fase 2 ✅ staging (2026-11-29, 12:17-12:25, caída ≈8 min, casi todo el CI): API y web a 0, base legacy en solo
+  lectura (`default_transaction_read_only`), copia verificada idéntica en 41 s, `dataBackend: v2` (83293c5), Job de
+  migración contra v2 ("migrations applied", seed omitido), reabierto a mano (Pulumi no fija `replicas` y el HPA no
+  escala desde 0: tras un despliegue con la app en 0 hay que hacer `kubectl scale ... --replicas=1`). Pruebas reales:
+  login, lecturas, imagen existente, subir/servir/borrar imagen, crear/borrar producto, registro y escaneo de tarjeta,
+  pases Apple y Google; 0 errores en el API. Después se APAGARON (réplicas 0) postgresql, redis-master y minio de
+  staging para no duplicar servicios; sus PVC siguen Bound. Pulumi no los vuelve a encender (sin `refresh` no ve el
+  cambio). Durante la ventana prod tuvo 7 de 80 lecturas sin 200 del monitor (timeout 4 s; xalli tarda 1.5-5 s) y el
+  HPA del web de prod subió a 4 réplicas; sin reinicios ni errores. Causa probable: carga de CPU en el nodo.
+- Rollback de staging (si hiciera falta): `kubectl scale -n storehub-data-staging sts/postgresql sts/redis-master
+  deploy/minio --replicas=1`; quitar solo lectura conectándose a la BD `postgres`:
+  `alter database storehub reset default_transaction_read_only`; app a 0; `migrate-data.sh storehub-data-staging v2
+  legacy --copy`; `dataBackend: legacy`; desplegar; app a 1.
 - Siguiente (fase 2, ventana): API y web a 0 réplicas, base legacy en solo lectura, `migrate-data.sh ... legacy v2 --copy`,
   `dataBackend: v2`, desplegar, pruebas reales. Rollback: `migrate-data.sh ... v2 legacy --copy` + `dataBackend: legacy`.
   Retiro de los Bitnami (fase 5) solo con OK y tras 7 días en prod: ojo, sus PV tienen reclaimPolicy Delete.

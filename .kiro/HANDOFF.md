@@ -13,6 +13,8 @@ de dispositivo, recuperación por email, campañas con notificaciones en ambas p
 Los add-ons arrancan OFF: ningún tenant de prod tiene lealtad hasta activarla en `/platform`.
 Operación del VPS (2026-11-22): acceso SSH solo con llave (`ssh contabo`, llave `~/.ssh/storehub_contabo`),
 fail2ban activo, disco limpiado (6 %), respaldo manual previo al reinicio en `/root/backups` del VPS.
+Datos (2026-11-29): STAGING ya corre en Postgres oficial 17.12 + Garage + Redis oficial (`storehub:dataBackend: v2`);
+los Bitnami de staging están apagados con sus discos. PROD sigue en Bitnami (`legacy`), pendiente (TECH_DEBT SEC-2).
 Reinicio por kernel hecho el 2026-11-22. Node 22, logo seguro y arreglo de Google Wallet ya en prod (v0.40.0). Pendientes: firewall en el panel de Contabo, respaldos
 automáticos de Postgres, imágenes bitnamilegacy (detalle en TECH_DEBT VPS-3, VPS-4, SEC-1, SEC-2).
 
