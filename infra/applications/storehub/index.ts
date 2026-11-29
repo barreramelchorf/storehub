@@ -2,6 +2,7 @@ import * as pulumi from "@pulumi/pulumi";
 import * as k8s from "@pulumi/kubernetes";
 import { createHelmReleases } from "./helm";
 import { createAppResources } from "./kubernetes";
+import { createDataV2, parseDataBackend } from "./data-v2";
 
 const config = new pulumi.Config();
 const stack = pulumi.getStack();
@@ -40,13 +41,40 @@ const helm = createHelmReleases({
   minioRootPassword,
 });
 
+// --- Data v2 (official Postgres, Garage, official Redis) — runs next to the legacy charts ---
+// TECH_DEBT SEC-2. Which backend the app uses is config-driven (never by stack name).
+const dataBackend = parseDataBackend(config.get("dataBackend"));
+const postgresV2Password = config.requireSecret("postgresV2Password");
+const redisV2Password = config.requireSecret("redisV2Password");
+const garageAccessKey = config.requireSecret("garageAccessKey");
+const garageSecretKey = config.requireSecret("garageSecretKey");
+const dataV2 = createDataV2({
+  namespace: dataNs.metadata.name,
+  postgresPassword: postgresV2Password,
+  redisPassword: redisV2Password,
+  garageRpcSecret: config.requireSecret("garageRpcSecret"),
+  garageAdminToken: config.requireSecret("garageAdminToken"),
+  garageAccessKey,
+  garageSecretKey,
+});
+
 // Certs issued per-host via HTTP-01 (cert-manager annotation on Ingress)
 // Wildcard not possible without DNS-01 webhook for Hostinger
 
 // --- Connection strings ---
-const databaseUrl = pulumi.interpolate`postgres://postgres:${postgresPassword}@postgresql.${dataNs.metadata.name}.svc.cluster.local:5432/storehub`;
-const redisUrl = pulumi.interpolate`redis://:${redisPassword}@redis-master.${dataNs.metadata.name}.svc.cluster.local:6379`;
-const minioEndpoint = pulumi.interpolate`minio.${dataNs.metadata.name}.svc.cluster.local`;
+const useV2 = dataBackend === "v2";
+const postgresHost = useV2 ? "postgres-v2" : "postgresql";
+const databaseUrl = useV2
+  ? pulumi.interpolate`postgres://postgres:${postgresV2Password}@postgres-v2.${dataNs.metadata.name}.svc.cluster.local:5432/storehub`
+  : pulumi.interpolate`postgres://postgres:${postgresPassword}@postgresql.${dataNs.metadata.name}.svc.cluster.local:5432/storehub`;
+const redisUrl = useV2
+  ? pulumi.interpolate`redis://:${redisV2Password}@redis-v2.${dataNs.metadata.name}.svc.cluster.local:6379`
+  : pulumi.interpolate`redis://:${redisPassword}@redis-master.${dataNs.metadata.name}.svc.cluster.local:6379`;
+const minioEndpoint = useV2
+  ? pulumi.interpolate`garage.${dataNs.metadata.name}.svc.cluster.local`
+  : pulumi.interpolate`minio.${dataNs.metadata.name}.svc.cluster.local`;
+const minioAccessKey: pulumi.Input<string> = useV2 ? garageAccessKey : "storehub";
+const minioSecretKey = useV2 ? garageSecretKey : minioRootPassword;
 
 // --- App Resources ---
 const app = createAppResources({
@@ -55,7 +83,7 @@ const app = createAppResources({
   apiImage, webImage, migrateImage,
   platformDomain,
   databaseUrl, redisUrl, jwtSecret,
-  minioEndpoint, minioAccessKey: "storehub", minioSecretKey: minioRootPassword,
+  minioEndpoint, minioAccessKey, minioSecretKey, postgresHost,
   // Config-driven, not stack-name-driven, so new stacks (qa/dev/review) work by YAML alone.
   tlsSecretName: config.getBoolean("useWildcardTls") ? "wildcard-tls" : undefined,
   ghcrToken,
@@ -91,3 +119,5 @@ export const apiServiceName = app.apiService.metadata.name;
 export const webServiceName = app.webService.metadata.name;
 export const platformNamespace = platformNs.metadata.name;
 export const dataNamespace = dataNs.metadata.name;
+export const activeDataBackend = dataBackend;
+export const dataV2Services = [dataV2.postgresService.metadata.name, dataV2.garageService.metadata.name, dataV2.redisService.metadata.name];

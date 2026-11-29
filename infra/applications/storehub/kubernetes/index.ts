@@ -4,6 +4,8 @@ import * as pulumi from "@pulumi/pulumi";
 export interface AppResourcesArgs {
   namespace: pulumi.Input<string>;
   dataNamespace: pulumi.Input<string>;
+  /** Postgres service name the migrate Job waits for (follows storehub:dataBackend). */
+  postgresHost?: string;
   apiImage: string;
   webImage: string;
   migrateImage: string;
@@ -120,7 +122,7 @@ export function createAppResources(args: AppResourcesArgs) {
           initContainers: [{
             name: "wait-for-postgres",
             image: "busybox:1.36",
-            command: ["sh", "-c", pulumi.interpolate`until nc -z postgresql.${args.dataNamespace}.svc.cluster.local 5432; do echo 'waiting for postgres...'; sleep 3; done`],
+            command: ["sh", "-c", pulumi.interpolate`until nc -z ${args.postgresHost ?? "postgresql"}.${args.dataNamespace}.svc.cluster.local 5432; do echo 'waiting for postgres...'; sleep 3; done`],
           }],
           containers: [{
             name: "migrate",
