@@ -642,5 +642,9 @@ Pendientes a resolver en siguientes iteraciones.
   al cruzar la meta, "Llevas x sellos" en escaneos normales, nada en canjes/ajustes; Android: mensaje de Google con
   aviso solo desde el escaneo que cruza la meta (`prizeEarned`). Probado en staging con una tarjeta de prueba
   (registro, ajuste, escaneo que cruza, canje) y el objeto real de Google.
+- Ícono de los sellos seleccionable (33): Phosphor Icons fill (MIT) + "cup-soda" de Lucide (ISC, de línea), copiados
+  como datos en `packages/schemas/src/stamp-icons.ts` con el aviso de licencia; regenerar con
+  `scripts/generate-stamp-icons.mjs`. `branding.stampIcon` validado contra la lista (z.enum). Panel sin barras de
+  desplazamiento y vista previa con selector Apple (por defecto) / Android.
 - Pendiente al promover: re-emitir las 6 tarjetas activas de prod (Xalli bebida, meta 10 → verán 3-4 de 10 sellos).
 - No verificado: aspecto real en un Android con nuestra tarjeta (la doc de Google confirma posición y tamaño).

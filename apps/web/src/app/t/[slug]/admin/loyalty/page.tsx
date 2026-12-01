@@ -634,7 +634,7 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
         {(current.rewardThreshold === '' ? 0 : Number(current.rewardThreshold) || 0) >= 1 && (current.rewardThreshold === '' ? 0 : Number(current.rewardThreshold) || 0) <= MAX_STAMPS ? (
           <>
             <p className="text-xs text-gray-400 mb-3">
-              La tarjeta muestra {(current.rewardThreshold === '' ? 0 : Number(current.rewardThreshold) || 0)} sellos; cada punto enciende uno. Al completarlas, la recompensa
+              La tarjeta muestra {(current.rewardThreshold === '' ? 0 : Number(current.rewardThreshold) || 0)} sellos; cada punto enciende uno. Al completarlos, la recompensa
               queda lista y el contador vuelve a empezar.
             </p>
             <p className="block text-xs font-medium text-gray-600 mb-1.5">Ícono</p>
@@ -647,9 +647,9 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
                 value={current.branding?.stampBgColor ?? ''} onChange={(v: string) => set({ branding: { ...current.branding, stampBgColor: v || undefined } })} />
               <ColorField label="Círculos" emptyText="crema" placeholder={DEFAULT_STAMP_COLORS.circle}
                 value={current.branding?.stampCircleColor ?? ''} onChange={(v: string) => set({ branding: { ...current.branding, stampCircleColor: v || undefined } })} />
-              <ColorField label="Estrella ganada" emptyText="dorado" placeholder={DEFAULT_STAMP_COLORS.filled}
+              <ColorField label="Sello ganado" emptyText="dorado" placeholder={DEFAULT_STAMP_COLORS.filled}
                 value={current.branding?.stampFilledColor ?? ''} onChange={(v: string) => set({ branding: { ...current.branding, stampFilledColor: v || undefined } })} />
-              <ColorField label="Estrella pendiente" emptyText="arena" placeholder={DEFAULT_STAMP_COLORS.empty}
+              <ColorField label="Sello pendiente" emptyText="arena" placeholder={DEFAULT_STAMP_COLORS.empty}
                 value={current.branding?.stampEmptyColor ?? ''} onChange={(v: string) => set({ branding: { ...current.branding, stampEmptyColor: v || undefined } })} />
             </div>
           </>
