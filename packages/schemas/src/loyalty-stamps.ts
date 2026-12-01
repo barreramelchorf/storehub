@@ -4,6 +4,8 @@
  * (renders the SVG inline), so every place draws the exact same card.
  */
 
+import { getStampIcon } from './stamp-icons'
+
 /** Programs with a reward threshold above this show only the number (no stamps). */
 export const MAX_STAMPS = 10
 
@@ -16,6 +18,8 @@ export interface StampColors {
   filled: string
   /** Not-yet-earned stamp. */
   empty: string
+  /** Icon id (see STAMP_ICONS); unknown/empty = star. */
+  icon?: string
 }
 
 export const DEFAULT_STAMP_COLORS: Omit<StampColors, 'background'> = {
@@ -81,7 +85,7 @@ function color(value: string | undefined, fallback: string): string {
 }
 
 export function resolveStampColors(
-  branding: { stampBgColor?: string; stampCircleColor?: string; stampFilledColor?: string; stampEmptyColor?: string; bgColor?: string },
+  branding: { stampBgColor?: string; stampCircleColor?: string; stampFilledColor?: string; stampEmptyColor?: string; stampIcon?: string; bgColor?: string },
   passBackground: string,
 ): StampColors {
   return {
@@ -89,6 +93,7 @@ export function resolveStampColors(
     circle: color(branding.stampCircleColor, DEFAULT_STAMP_COLORS.circle),
     filled: color(branding.stampFilledColor, DEFAULT_STAMP_COLORS.filled),
     empty: color(branding.stampEmptyColor, DEFAULT_STAMP_COLORS.empty),
+    icon: getStampIcon(branding.stampIcon).id,
   }
 }
 
@@ -96,18 +101,6 @@ export function resolveStampColors(
 export function stampGrid(total: number): { rows: number; cols: number } {
   if (total <= 5) return { rows: 1, cols: total }
   return { rows: 2, cols: Math.ceil(total / 2) }
-}
-
-/** Five-point star centered at (cx, cy) with outer radius r. */
-function starPath(cx: number, cy: number, r: number): string {
-  const inner = r * 0.5
-  const pts: string[] = []
-  for (let i = 0; i < 10; i++) {
-    const rad = (Math.PI / 5) * i - Math.PI / 2
-    const len = i % 2 === 0 ? r : inner
-    pts.push(`${(cx + len * Math.cos(rad)).toFixed(2)},${(cy + len * Math.sin(rad)).toFixed(2)}`)
-  }
-  return `M${pts.join('L')}Z`
 }
 
 /**
@@ -127,6 +120,7 @@ export function buildStampsSvg(opts: {
   const total = Math.max(1, Math.min(MAX_STAMPS, Math.floor(opts.total)))
   const filled = Math.max(0, Math.min(total, Math.floor(opts.filled)))
   const { rows, cols } = stampGrid(total)
+  const icon = getStampIcon(colors.icon)
   const padY = H * (opts.padY ?? 0.08)
   const padX = W * 0.04
   const cell = Math.min((W - 2 * padX) / cols, (H - 2 * padY) / rows)
@@ -145,7 +139,13 @@ export function buildStampsSvg(opts: {
     const cx = x0 + rowOffset + col * cell + cell / 2
     const cy = y0 + row * cell + cell / 2
     parts.push(`<circle cx="${cx.toFixed(2)}" cy="${cy.toFixed(2)}" r="${radius.toFixed(2)}" fill="${colors.circle}"/>`)
-    parts.push(`<path d="${starPath(cx, cy, radius * 0.72)}" fill="${i < filled ? colors.filled : colors.empty}" stroke-linejoin="round"/>`)
+    const tone = i < filled ? colors.filled : colors.empty
+    const size = radius * 1.25
+    const k = size / icon.viewBox
+    const paint = icon.stroke
+      ? `fill="none" stroke="${tone}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"`
+      : `fill="${tone}"`
+    parts.push(`<g transform="translate(${(cx - size / 2).toFixed(2)} ${(cy - size / 2).toFixed(2)}) scale(${k.toFixed(5)})" ${paint}>${icon.body}</g>`)
   }
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">` +
     `<rect width="${W}" height="${H}" fill="${colors.background}"/>${parts.join('')}</svg>`
@@ -153,7 +153,7 @@ export function buildStampsSvg(opts: {
 
 /** Short stable hash of the inputs that change the picture (for cache-busting URLs). */
 export function stampImageVersion(total: number, colors: StampColors): string {
-  const s = `${total}|${colors.background}|${colors.circle}|${colors.filled}|${colors.empty}`.toLowerCase()
+  const s = `${total}|${colors.background}|${colors.circle}|${colors.filled}|${colors.empty}|${colors.icon ?? ''}`.toLowerCase()
   let h = 2166136261
   for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) }
   return (h >>> 0).toString(36)

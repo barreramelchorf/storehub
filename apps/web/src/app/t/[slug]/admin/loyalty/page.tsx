@@ -7,7 +7,7 @@ import { api } from '@/lib/api'
 import { QrScanner } from './QrScanner'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { PassPreview } from './PassPreview'
-import { normalizeMxPhone, MAX_STAMPS, DEFAULT_STAMP_COLORS } from '@storehub/schemas'
+import { normalizeMxPhone, MAX_STAMPS, DEFAULT_STAMP_COLORS, STAMP_ICONS, DEFAULT_STAMP_ICON } from '@storehub/schemas'
 
 type Tab = 'program' | 'cards' | 'scanner' | 'campaigns'
 
@@ -401,6 +401,28 @@ function statusStyle(s: string) {
 }
 
 // ─── Program tab ─────────────────────────────────────────────────────────────
+/** Grid of stamp icons (same SVG data the pass uses). */
+function StampIconPicker({ value, onChange, color, circle }: { value: string; onChange: (id: string) => void; color: string; circle: string }) {
+  return (
+    <div role="radiogroup" aria-label="Ícono de los sellos" className="grid grid-cols-6 sm:grid-cols-8 gap-1.5">
+      {STAMP_ICONS.map((icon) => {
+        const selected = (value || DEFAULT_STAMP_ICON) === icon.id
+        return (
+          <button key={icon.id} type="button" role="radio" aria-checked={selected} title={icon.label} aria-label={icon.label}
+            onClick={() => onChange(icon.id)}
+            className={`aspect-square rounded-lg flex items-center justify-center border-2 transition-colors ${selected ? 'border-gray-900' : 'border-transparent hover:border-gray-300'}`}>
+            <span className="h-9 w-9 rounded-full flex items-center justify-center" style={{ background: circle }}>
+              <svg viewBox={`0 0 ${icon.viewBox} ${icon.viewBox}`} className="h-5 w-5" aria-hidden="true"
+                {...(icon.stroke ? { fill: 'none', stroke: color, strokeWidth: 2.4, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const } : { fill: color })}
+                dangerouslySetInnerHTML={{ __html: icon.body }} />
+            </span>
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
 function ColorField({ label, value, onChange, placeholder, emptyText = 'hereda' }: {
   label: string; value: string; onChange: (v: string) => void; placeholder?: string; emptyText?: string
 }) {
@@ -612,10 +634,15 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
         {(current.rewardThreshold === '' ? 0 : Number(current.rewardThreshold) || 0) >= 1 && (current.rewardThreshold === '' ? 0 : Number(current.rewardThreshold) || 0) <= MAX_STAMPS ? (
           <>
             <p className="text-xs text-gray-400 mb-3">
-              La tarjeta muestra {(current.rewardThreshold === '' ? 0 : Number(current.rewardThreshold) || 0)} estrellas; cada punto enciende una. Al completarlas, la recompensa
+              La tarjeta muestra {(current.rewardThreshold === '' ? 0 : Number(current.rewardThreshold) || 0)} sellos; cada punto enciende uno. Al completarlas, la recompensa
               queda lista y el contador vuelve a empezar.
             </p>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <p className="block text-xs font-medium text-gray-600 mb-1.5">Ícono</p>
+            <StampIconPicker value={current.branding?.stampIcon ?? ''}
+              color={current.branding?.stampFilledColor || DEFAULT_STAMP_COLORS.filled}
+              circle={current.branding?.stampCircleColor || DEFAULT_STAMP_COLORS.circle}
+              onChange={(id) => set({ branding: { ...current.branding, stampIcon: id === DEFAULT_STAMP_ICON ? undefined : id } })} />
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-4">
               <ColorField label="Fondo" emptyText="el de la tarjeta" placeholder={current.branding?.bgColor}
                 value={current.branding?.stampBgColor ?? ''} onChange={(v: string) => set({ branding: { ...current.branding, stampBgColor: v || undefined } })} />
               <ColorField label="Círculos" emptyText="crema" placeholder={DEFAULT_STAMP_COLORS.circle}

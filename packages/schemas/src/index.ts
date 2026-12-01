@@ -1,4 +1,6 @@
 export * from './loyalty-stamps'
+export * from './stamp-icons'
+import { STAMP_ICON_IDS } from './stamp-icons'
 import { normalizeMemberCode } from './loyalty-stamps'
 import { z } from 'zod'
 
@@ -208,6 +210,7 @@ export const loyaltyProgramSchema = z.object({
     stampCircleColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
     stampFilledColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
     stampEmptyColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+    stampIcon: z.enum(STAMP_ICON_IDS).optional(),
   }).default({}),
 })
 

@@ -17,6 +17,7 @@ export interface PassBranding {
   stampCircleColor?: string
   stampFilledColor?: string
   stampEmptyColor?: string
+  stampIcon?: string
 }
 
 export interface PassData {

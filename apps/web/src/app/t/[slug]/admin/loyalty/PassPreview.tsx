@@ -18,7 +18,7 @@ export interface PassPreviewProps {
   /** Values set on the program (empty = inherit). */
   programBranding: {
     bgColor?: string; fgColor?: string; labelColor?: string; logoUrl?: string
-    stampBgColor?: string; stampCircleColor?: string; stampFilledColor?: string; stampEmptyColor?: string
+    stampBgColor?: string; stampCircleColor?: string; stampFilledColor?: string; stampEmptyColor?: string; stampIcon?: string
   }
   /** Store branding of the tenant, used when the program leaves a value empty. */
   tenantBranding: { primaryColor?: string; secondaryColor?: string; logoUrl?: string }

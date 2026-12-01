@@ -42,9 +42,9 @@ describe('stampGrid y SVG', () => {
     expect(svg).toContain(`fill="${colors.background}"`)
   })
   it('colores: programa > fondo del pase; valores inválidos usan el default', () => {
-    expect(resolveStampColors({}, '#112233')).toEqual({ background: '#112233', ...DEFAULT_STAMP_COLORS })
+    expect(resolveStampColors({}, '#112233')).toEqual({ background: '#112233', ...DEFAULT_STAMP_COLORS, icon: 'star' })
     expect(resolveStampColors({ bgColor: '#aa0000', stampFilledColor: '#00ff00', stampEmptyColor: 'rojo' }, '#112233'))
-      .toEqual({ background: '#aa0000', circle: DEFAULT_STAMP_COLORS.circle, filled: '#00ff00', empty: DEFAULT_STAMP_COLORS.empty })
+      .toEqual({ background: '#aa0000', circle: DEFAULT_STAMP_COLORS.circle, filled: '#00ff00', empty: DEFAULT_STAMP_COLORS.empty, icon: 'star' })
   })
   it('la versión de la imagen cambia con los colores o la meta', () => {
     expect(stampImageVersion(10, colors)).toBe(stampImageVersion(10, { ...colors }))
@@ -102,5 +102,30 @@ describe('premios (misma regla con o sin sellos)', () => {
     expect(earnedPrizeNow(10, 0, 10)).toBe(false) // canje
     expect(earnedPrizeNow(11, 1, 10)).toBe(false)
     expect(earnedPrizeNow(9, 10, null)).toBe(false)
+  })
+})
+
+describe('ícono de los sellos', () => {
+  it('33 íconos, sin contenido activo, y el default es la estrella', async () => {
+    const { STAMP_ICONS, getStampIcon } = await import('@storehub/schemas')
+    expect(STAMP_ICONS).toHaveLength(33)
+    for (const i of STAMP_ICONS) expect(i.body).not.toMatch(/<script|<image|<foreignObject|on[a-z]+=|href/i)
+    expect(getStampIcon(undefined).id).toBe('star')
+    expect(getStampIcon('no-existe').id).toBe('star')
+  })
+  it('el SVG usa el ícono elegido (relleno o de línea) y la versión cambia con el ícono', async () => {
+    const { getStampIcon } = await import('@storehub/schemas')
+    const coffee = buildStampsSvg({ filled: 1, total: 2, width: 375, height: 123, colors: { ...colors, icon: 'coffee' } })
+    expect(coffee).toContain(getStampIcon('coffee').body)
+    const boba = buildStampsSvg({ filled: 1, total: 2, width: 375, height: 123, colors: { ...colors, icon: 'cup-soda' } })
+    expect(boba).toContain(`stroke="${colors.filled}"`)
+    expect(stampImageVersion(10, { ...colors, icon: 'coffee' })).not.toBe(stampImageVersion(10, { ...colors, icon: 'pizza' }))
+    expect(resolveStampColors({ stampIcon: 'pizza' }, '#000000').icon).toBe('pizza')
+  })
+  it('el schema del programa acepta solo íconos de la lista', async () => {
+    const { loyaltyProgramSchema } = await import('@storehub/schemas')
+    const base = { name: 'P', pointsPerVisit: 1 }
+    expect(loyaltyProgramSchema.safeParse({ ...base, branding: { stampIcon: 'coffee' } }).success).toBe(true)
+    expect(loyaltyProgramSchema.safeParse({ ...base, branding: { stampIcon: '<svg onload=x>' } }).success).toBe(false)
   })
 })

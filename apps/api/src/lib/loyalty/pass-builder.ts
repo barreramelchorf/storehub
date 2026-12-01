@@ -52,6 +52,7 @@ export function resolveProgramPassData(
       stampCircleColor: programBranding.stampCircleColor,
       stampFilledColor: programBranding.stampFilledColor,
       stampEmptyColor: programBranding.stampEmptyColor,
+      stampIcon: programBranding.stampIcon,
     },
   }
 }
