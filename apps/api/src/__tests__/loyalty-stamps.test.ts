@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import sharp from 'sharp'
 import {
   stampState, stampGrid, buildStampsSvg, resolveStampColors, stampImageVersion, DEFAULT_STAMP_COLORS,
-  normalizeMemberCode, MEMBER_CODE_ALPHABET, loyaltyScanSchema,
+  normalizeMemberCode, MEMBER_CODE_ALPHABET, loyaltyScanSchema, rewardProgress, earnedPrizeNow,
 } from '@storehub/schemas'
 import { generateMemberCode, renderAppleStrips, renderStampsPng, GOOGLE_HERO } from '../lib/loyalty/card-visuals.js'
 
@@ -86,5 +86,21 @@ describe('código de miembro', () => {
     expect(loyaltyScanSchema.safeParse({ cardId: 'XA7K9Q2M' }).success).toBe(true)
     expect(loyaltyScanSchema.safeParse({ cardId: 'e2cc205a-06f9-4c8f-aed7-108ad76ae123' }).success).toBe(true)
     expect(loyaltyScanSchema.safeParse({ cardId: 'hola' }).success).toBe(false)
+  })
+})
+
+describe('premios (misma regla con o sin sellos)', () => {
+  it('progreso hacia el próximo premio y premios acumulados', () => {
+    expect(rewardProgress(4, 10)).toEqual({ current: 4, threshold: 10, prizes: 0 })
+    expect(rewardProgress(32, 20)).toEqual({ current: 12, threshold: 20, prizes: 1 })
+    expect(rewardProgress(4, null)).toBeNull()
+  })
+  it('"ganaste un premio" solo al cruzar la meta subiendo', () => {
+    expect(earnedPrizeNow(9, 10, 10)).toBe(true)
+    expect(earnedPrizeNow(8, 10, 10)).toBe(true) // 2 puntos por visita
+    expect(earnedPrizeNow(3, 4, 10)).toBe(false)
+    expect(earnedPrizeNow(10, 0, 10)).toBe(false) // canje
+    expect(earnedPrizeNow(11, 1, 10)).toBe(false)
+    expect(earnedPrizeNow(9, 10, null)).toBe(false)
   })
 })

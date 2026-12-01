@@ -15,7 +15,7 @@ import { logoUrlProblem } from '../lib/loyalty/logo-url.js'
 import { syncGoogleClassSafely } from '../lib/loyalty/google-pass.js'
 import { db, loyaltyPrograms, loyaltyCards, loyaltyTransactions, loyaltyCampaigns, applePassRegistrations, loyaltyRecoveryTokens } from '@storehub/db'
 import { eq, and, sql, gte, isNotNull } from 'drizzle-orm'
-import { loyaltyProgramSchema, loyaltyScanSchema, loyaltyAdjustSchema, loyaltyCampaignSchema, normalizeMxPhone, normalizeMemberCode } from '@storehub/schemas'
+import { loyaltyProgramSchema, loyaltyScanSchema, loyaltyAdjustSchema, loyaltyCampaignSchema, normalizeMxPhone, normalizeMemberCode, earnedPrizeNow } from '@storehub/schemas'
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission } from '../middleware/permissions.js'
 import { canEarnToday, hasReachedReward, pointsToReward, countScansOnBusinessDay } from '../lib/loyalty/scan-logic.js'
@@ -375,8 +375,9 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
       note: parsed.data.via === 'phone' ? 'Visita por teléfono' : null,
     })
 
-    // Immediate pass update (background, non-blocking).
-    pushDispatcher.updateCard(card.id)
+    // Immediate pass update (background, non-blocking). Crossing the threshold also sends
+    // the "¡Ganaste un premio!" notice to Android (Apple reads it from the last movement).
+    pushDispatcher.updateCard(card.id, undefined, { prizeEarned: earnedPrizeNow(card.points, newPoints, program.rewardThreshold) })
 
     return reply.send({
       card: updated,

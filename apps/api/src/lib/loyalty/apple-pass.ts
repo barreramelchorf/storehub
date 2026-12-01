@@ -16,7 +16,7 @@
 import { PKPass } from 'passkit-generator'
 import { getAppleConfig, getWebServiceBaseUrl } from './config.js'
 import { fetchLogoBuffer } from './logo-url.js'
-import { stampState, resolveStampColors } from '@storehub/schemas'
+import { stampState, rewardProgress, resolveStampColors } from '@storehub/schemas'
 import { renderAppleStrips } from './card-visuals.js'
 import { type PassData, DEFAULT_BRANDING, hexToRgb } from './pass-data.js'
 
@@ -86,61 +86,34 @@ export async function buildApplePass(data: PassData): Promise<Buffer> {
 
   pass.type = 'storeCard'
 
-  if (state.mode === 'stamps') {
-    // The strip shows the stamps; primary fields would be drawn on top of it, so the count
-    // goes to a secondary field (Apple Watch does not show the strip: the text keeps it).
-    // changeMessage makes a scan notify ("Llevas 4 de 10 sellos").
-    pass.secondaryFields.push({
-      key: 'stamps',
-      label: 'SELLOS',
-      value: `${state.filled} de ${state.total}`,
-      changeMessage: 'Llevas %@ sellos',
-    })
-    if (state.rewardsReady > 0) {
-      pass.secondaryFields.push({
-        key: 'rewardReady',
-        label: state.rewardsReady > 1 ? `RECOMPENSAS LISTAS (${state.rewardsReady})` : 'RECOMPENSA LISTA',
-        value: data.rewardDescription ?? 'Recompensa',
-        changeMessage: '¡Tienes lista tu recompensa: %@!',
-      })
-    } else {
-      pass.secondaryFields.push({
-        key: 'reward',
-        label: 'RECOMPENSA',
-        value: data.rewardDescription ?? 'Recompensa',
-      })
-    }
-  } else {
-    // Primary: points balance. changeMessage makes a scan (points change) notify.
-    pass.primaryFields.push({
-      key: 'points',
-      label: 'PUNTOS',
-      value: data.points,
-      changeMessage: 'Ahora tienes %@ puntos',
-    })
-
-    // Secondary: reward progress (if configured)
-    if (data.rewardThreshold && data.rewardThreshold > 0) {
-      const remaining = Math.max(0, data.rewardThreshold - data.points)
-      pass.secondaryFields.push({
-        key: 'reward',
-        label: 'RECOMPENSA',
-        value: data.rewardDescription ?? 'Recompensa',
-      })
-      pass.secondaryFields.push({
-        key: 'remaining',
-        label: 'TE FALTAN',
-        value: remaining > 0 ? `${remaining} pts` : '¡Lista!',
-      })
-    }
+  // One rule for every card: progress toward the next prize + prizes waiting.
+  // Notifications (changeMessage fires on ANY value change, up or down) are attached only
+  // to the field that matters for the last movement: a scan that earned a prize announces
+  // the prize; a normal scan announces the counter; a redemption/adjustment stays silent.
+  const progress = rewardProgress(data.points, data.rewardThreshold)
+  const notifyCounter = data.lastMovement === 'earn'
+  const notifyPrize = data.lastMovement === 'prize'
+  const counterField = {
+    key: 'points',
+    label: state.mode === 'stamps' ? 'SELLOS' : 'PUNTOS',
+    value: progress ? `${progress.current} de ${progress.threshold}` : data.points,
+    ...(notifyCounter ? { changeMessage: state.mode === 'stamps' ? 'Llevas %@ sellos' : 'Llevas %@ puntos' } : {}),
   }
-
-  // Auxiliary: member name
-  pass.auxiliaryFields.push({
-    key: 'member',
-    label: 'MIEMBRO',
-    value: data.customerName,
-  })
+  if (state.mode === 'stamps') {
+    // The strip shows the stamps; primary fields would be drawn on top of it, so the
+    // counter is a secondary field (Apple Watch does not show the strip: the text keeps it).
+    pass.secondaryFields.push(counterField)
+  } else {
+    pass.primaryFields.push(counterField)
+  }
+  if (progress) {
+    pass.secondaryFields.push({
+      key: 'prizes',
+      label: 'PREMIOS',
+      value: progress.prizes,
+      ...(notifyPrize ? { changeMessage: '¡Ganaste un premio! Ya tienes %@' } : {}),
+    })
+  }
 
   // Back + offer field with changeMessage so a campaign update notifies the user.
   pass.backFields.push({
@@ -148,6 +121,19 @@ export async function buildApplePass(data: PassData): Promise<Buffer> {
     label: 'Oferta',
     value: data.offer && data.offer.length > 0 ? data.offer : '—',
     changeMessage: '%@',
+  })
+  if (data.rewardThreshold && data.rewardThreshold > 0) {
+    const unit = state.mode === 'stamps' ? (data.rewardThreshold === 1 ? 'sello' : 'sellos') : 'puntos'
+    pass.backFields.push({
+      key: 'reward',
+      label: 'Premio',
+      value: `${data.rewardDescription ?? 'Recompensa'} (${data.rewardThreshold} ${unit})`,
+    })
+  }
+  pass.backFields.push({
+    key: 'member',
+    label: 'Miembro',
+    value: data.customerName,
   })
   pass.backFields.push({
     key: 'program',

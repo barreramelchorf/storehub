@@ -16,7 +16,7 @@
 import { SignJWT, importPKCS8 } from 'jose'
 import { getGoogleConfig, getWebServiceBaseUrl } from './config.js'
 import { type PassData, DEFAULT_BRANDING } from './pass-data.js'
-import { stampState, resolveStampColors, stampImageVersion, type StampColors } from '@storehub/schemas'
+import { stampState, rewardProgress, resolveStampColors, stampImageVersion, type StampColors } from '@storehub/schemas'
 import type { ProgramPassData } from './pass-builder.js'
 
 /** What the class needs: program-level content only (no card). */
@@ -94,25 +94,24 @@ export function buildObjectPayload(
   programId: string,
   opts: { omitMessages?: boolean } = {},
 ) {
+  // Same rule as Apple: progress toward the next prize + prizes waiting (Google's native
+  // "points" and "secondary points" slots, shown at the top of the card).
   const state = stampState(data.points, data.rewardThreshold)
-  const loyaltyPoints = state.mode === 'stamps'
-    ? { label: 'Sellos', balance: { string: `${state.filled} de ${state.total}` } }
+  const progress = rewardProgress(data.points, data.rewardThreshold)
+  const loyaltyPoints = progress
+    ? { label: state.mode === 'stamps' ? 'Sellos' : 'Puntos', balance: { string: `${progress.current} de ${progress.threshold}` } }
     : { label: 'Puntos', balance: { int: data.points } }
+  const secondaryLoyaltyPoints = progress ? { label: 'Premios', balance: { int: progress.prizes } } : undefined
   const messages = !opts.omitMessages && data.offer && data.offer.length > 0
     ? [{ id: 'offer', body: data.offer }]
     : []
   const textModulesData: Array<{ id: string; header: string; body: string }> = []
-  if (state.mode === 'stamps' && state.rewardsReady > 0) {
+  if (data.rewardThreshold && data.rewardThreshold > 0) {
+    const unit = state.mode === 'stamps' ? (data.rewardThreshold === 1 ? 'sello' : 'sellos') : 'puntos'
     textModulesData.push({
       id: 'reward',
-      header: state.rewardsReady > 1 ? `¡${state.rewardsReady} recompensas listas!` : '¡Recompensa lista!',
-      body: data.rewardDescription ?? 'Recompensa',
-    })
-  } else if (data.rewardThreshold && data.rewardDescription) {
-    textModulesData.push({
-      id: 'reward',
-      header: 'Recompensa',
-      body: `${data.rewardDescription} (${data.rewardThreshold} ${data.rewardThreshold === 1 ? 'sello' : state.mode === 'stamps' ? 'sellos' : 'puntos'})`,
+      header: 'Premio',
+      body: `${data.rewardDescription ?? 'Recompensa'} (${data.rewardThreshold} ${unit})`,
     })
   }
   // Per-card hero image with the stamp grid (Google shows object.heroImage, else the
@@ -130,6 +129,7 @@ export function buildObjectPayload(
     // Shown as "Member ID" in the card details: the same short code as under the QR.
     accountId: data.memberCode,
     loyaltyPoints,
+    ...(secondaryLoyaltyPoints ? { secondaryLoyaltyPoints } : {}),
     // Android always prints text under the QR (alternateText, else accountId/value):
     // use the short member code so it reads like a card number, not a UUID.
     barcode: { type: 'QR_CODE', value: data.memberCode, alternateText: data.memberCode },
@@ -314,7 +314,7 @@ export async function buildGoogleSaveUrl(data: PassData, programId: string): Pro
 export async function updateGoogleObject(
   data: PassData,
   programId: string,
-  opts: { notify?: boolean } = {},
+  opts: { notify?: boolean; prizeEarned?: boolean } = {},
 ): Promise<boolean> {
   const cfg = getGoogleConfig()
   if (!cfg) return false
@@ -331,6 +331,12 @@ export async function updateGoogleObject(
     return false
   }
   if (notify) await addOfferMessage(obj.id, data.offer as string, token)
+  // Prize just earned (only sent from the scan that crossed the threshold, never on a
+  // re-issue): a Google message with notification, like campaigns.
+  if (opts.prizeEarned) {
+    const reward = data.rewardDescription ? `: ${data.rewardDescription}` : ''
+    await addOfferMessage(obj.id, `¡Ganaste un premio${reward}! Muéstralo en caja para canjearlo.`, token)
+  }
   return true
 }
 

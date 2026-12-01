@@ -42,6 +42,12 @@ export interface PassData {
   offer?: string | null
   /** Customer display name. */
   customerName: string
+  /**
+   * Last points movement of the card, to pick the Apple update notification:
+   * 'prize' = a scan crossed the threshold ("¡Ganaste un premio!"), 'earn' = a normal scan,
+   * 'other' = redemption/adjustment/none (no notification for the counters).
+   */
+  lastMovement?: 'prize' | 'earn' | 'other'
   /** When true, the pass is voided/revoked (Apple voided:true, Google EXPIRED). */
   voided?: boolean
   branding: PassBranding

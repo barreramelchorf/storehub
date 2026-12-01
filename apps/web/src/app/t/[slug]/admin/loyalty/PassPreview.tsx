@@ -1,5 +1,5 @@
 'use client'
-import { stampState, resolveStampColors, buildStampsSvg } from '@storehub/schemas'
+import { stampState, rewardProgress, resolveStampColors, buildStampsSvg } from '@storehub/schemas'
 
 // Same neutral defaults the real pass generator uses (apps/api .../pass-data.ts DEFAULT_BRANDING).
 const DEFAULTS = { bg: '#1f2937', fg: '#ffffff', label: '#cbd5e1' }
@@ -66,8 +66,10 @@ export function PassPreview(p: PassPreviewProps) {
   const googleHero = state.mode === 'stamps'
     ? buildStampsSvg({ filled: state.filled, total: state.total, colors, width: 1032, height: 516, padY: 0.12 })
     : ''
-  const remaining = p.rewardThreshold ? Math.max(0, p.rewardThreshold - p.samplePoints) : null
-  const rewardsReady = state.mode === 'stamps' ? state.rewardsReady : 0
+  // Same rule as the real pass: progress toward the next prize + prizes waiting.
+  const progress = rewardProgress(p.samplePoints, p.rewardThreshold)
+  const counterLabel = state.mode === 'stamps' ? 'SELLOS' : 'PUNTOS'
+  const counterValue = progress ? `${progress.current} de ${progress.threshold}` : String(p.samplePoints)
 
   const Logo = ({ size, round }: { size: number; round?: boolean }) =>
     logo
@@ -87,41 +89,26 @@ export function PassPreview(p: PassPreviewProps) {
             <Logo size={26} />
             <span className="text-sm font-semibold truncate">{name}</span>
           </div>
-          {state.mode === 'stamps' ? (
-            <>
-              <Stamps svg={appleStrip} label={stampsLabel} />
-              <div className="flex justify-between gap-3 px-4 pt-3 mb-3">
-                <div>
-                  <p className="text-[10px] tracking-wide" style={{ color: label }}>SELLOS</p>
-                  <p className="text-sm">{state.filled} de {state.total}</p>
-                </div>
-                <div className="min-w-0 text-right">
-                  <p className="text-[10px] tracking-wide" style={{ color: label }}>{rewardsReady > 0 ? 'RECOMPENSA LISTA' : 'RECOMPENSA'}</p>
-                  <p className="text-sm truncate">{reward}</p>
-                </div>
-              </div>
-            </>
-          ) : (
+          {state.mode === 'stamps' && <Stamps svg={appleStrip} label={stampsLabel} />}
+          {state.mode !== 'stamps' && (
             <div className="px-4">
-              <p className="text-[10px] tracking-wide" style={{ color: label }}>PUNTOS</p>
-              <p className="text-4xl font-light leading-none mb-4">{p.samplePoints}</p>
-              {p.rewardThreshold ? (
-                <div className="flex justify-between gap-3 mb-3">
-                  <div className="min-w-0">
-                    <p className="text-[10px] tracking-wide" style={{ color: label }}>RECOMPENSA</p>
-                    <p className="text-sm truncate">{reward}</p>
-                  </div>
-                  <div className="text-right">
-                    <p className="text-[10px] tracking-wide" style={{ color: label }}>TE FALTAN</p>
-                    <p className="text-sm">{remaining && remaining > 0 ? `${remaining} pts` : '¡Lista!'}</p>
-                  </div>
-                </div>
-              ) : null}
+              <p className="text-[10px] tracking-wide" style={{ color: label }}>{counterLabel}</p>
+              <p className="text-4xl font-light leading-none mb-3">{counterValue}</p>
             </div>
           )}
-          <div className="px-4 mb-4">
-            <p className="text-[10px] tracking-wide" style={{ color: label }}>MIEMBRO</p>
-            <p className="text-sm">Nombre del cliente</p>
+          <div className="flex justify-between gap-3 px-4 pt-3 mb-4">
+            {state.mode === 'stamps' && (
+              <div>
+                <p className="text-[10px] tracking-wide" style={{ color: label }}>{counterLabel}</p>
+                <p className="text-sm">{counterValue}</p>
+              </div>
+            )}
+            {progress && (
+              <div className={state.mode === 'stamps' ? 'text-right' : ''}>
+                <p className="text-[10px] tracking-wide" style={{ color: label }}>PREMIOS</p>
+                <p className="text-sm">{progress.prizes}</p>
+              </div>
+            )}
           </div>
           <div className="px-4 pb-4">
             <div className="bg-white rounded-lg p-3 flex items-center justify-center">
@@ -147,23 +134,23 @@ export function PassPreview(p: PassPreviewProps) {
             <p className="text-xs font-medium tracking-wider mt-1.5">{SAMPLE_CODE}</p>
           </div>
           <div className="px-4 pb-3 flex justify-between text-xs">
-            <div><p className="opacity-75">{state.mode === 'stamps' ? 'Sellos' : 'Puntos'}</p><p className="font-medium">{state.mode === 'stamps' ? `${state.filled} de ${state.total}` : p.samplePoints}</p></div>
-            <div className="text-right"><p className="opacity-75">Nombre</p><p className="font-medium">Nombre del cliente</p></div>
+            <div><p className="opacity-75">{state.mode === 'stamps' ? 'Sellos' : 'Puntos'}</p><p className="font-medium">{counterValue}</p></div>
+            {progress && <div className="text-right"><p className="opacity-75">Premios</p><p className="font-medium">{progress.prizes}</p></div>}
           </div>
           {state.mode === 'stamps' && <Stamps svg={googleHero} label={stampsLabel} />}
           {p.rewardThreshold ? (
             <div className="px-4 py-3 text-xs">
-              <p className="opacity-75">{rewardsReady > 0 ? '¡Recompensa lista!' : 'Recompensa'}</p>
-              <p className="font-medium">{rewardsReady > 0 ? reward : `${reward} (${p.rewardThreshold} ${state.mode === 'stamps' ? (p.rewardThreshold === 1 ? 'sello' : 'sellos') : 'puntos'})`}</p>
+              <p className="opacity-75">Premio</p>
+              <p className="font-medium">{reward} ({p.rewardThreshold} {state.mode === 'stamps' ? (p.rewardThreshold === 1 ? 'sello' : 'sellos') : 'puntos'})</p>
             </div>
           ) : null}
         </div>
       </div>
 
       <p className="text-xs text-gray-400 text-center">
-        Vista aproximada con los puntos de bienvenida. En Google solo se aplica el color de fondo;
-        el color del texto lo decide Google. En iPhone no se muestra texto bajo el QR; en Android
-        aparece el código de la tarjeta.
+        Vista aproximada con los puntos de bienvenida. En iPhone el premio y el nombre del cliente
+        van al reverso de la tarjeta. En Google solo se aplica el color de fondo; el color del texto lo
+        decide Google. En iPhone no hay texto bajo el QR; en Android aparece el código de la tarjeta.
       </p>
     </div>
   )

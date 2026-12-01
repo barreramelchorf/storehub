@@ -4,6 +4,7 @@
  */
 import { db } from '@storehub/db'
 import type { PassData, PassBranding } from './pass-data.js'
+import { earnedPrizeNow } from '@storehub/schemas'
 
 export interface CardRow {
   id: string
@@ -96,6 +97,16 @@ export async function buildPassData(card: CardRow, offer?: string | null): Promi
   })
   const { programName, businessName, branding } = resolveProgramPassData(program, tenant)
 
+  // Last movement decides which change notification Apple shows (see PassData.lastMovement).
+  const lastTx = await db.query.loyaltyTransactions.findFirst({
+    where: (t, { eq }) => eq(t.cardId, card.id),
+    orderBy: (t, { desc }) => [desc(t.createdAt)],
+    columns: { type: true, points: true, balanceAfter: true },
+  })
+  const lastMovement: PassData['lastMovement'] = !lastTx || lastTx.type !== 'earn' || lastTx.points <= 0
+    ? 'other'
+    : earnedPrizeNow(lastTx.balanceAfter - lastTx.points, lastTx.balanceAfter, program.rewardThreshold) ? 'prize' : 'earn'
+
   return {
     cardId: card.id,
     memberCode: card.memberCode,
@@ -109,6 +120,7 @@ export async function buildPassData(card: CardRow, offer?: string | null): Promi
     offer: resolvedOffer,
     customerName: card.customerName,
     voided: fullCard?.status === 'voided' || fullCard?.status === 'blocked',
+    lastMovement,
     branding,
   }
 }

@@ -51,6 +51,30 @@ export function stampState(points: number, threshold: number | null | undefined)
   return { mode: 'stamps', filled, total, rewardsReady: Math.floor(p / total), remaining: total - filled }
 }
 
+/**
+ * One rule for every card (stamps or number): progress toward the next prize and how many
+ * prizes are waiting. Reaching the threshold adds a prize and the counter starts over.
+ * Without a threshold there are no prizes (null).
+ */
+export function rewardProgress(points: number, threshold: number | null | undefined):
+  { current: number; threshold: number; prizes: number } | null {
+  if (!threshold || threshold <= 0) return null
+  const p = Math.max(0, Math.floor(points))
+  const t = Math.floor(threshold)
+  return { current: p % t, threshold: t, prizes: Math.floor(p / t) }
+}
+
+/**
+ * Whether a points movement (balance went from `before` to `after`) earned a new prize.
+ * Used to notify "¡Ganaste un premio!" only on the scan that crosses the threshold
+ * (never on a redemption or when the balance goes down).
+ */
+export function earnedPrizeNow(before: number, after: number, threshold: number | null | undefined): boolean {
+  const a = rewardProgress(after, threshold)
+  const b = rewardProgress(before, threshold)
+  return !!a && !!b && after > before && a.prizes > b.prizes
+}
+
 const HEX = /^#[0-9a-fA-F]{6}$/
 function color(value: string | undefined, fallback: string): string {
   return value && HEX.test(value) ? value : fallback

@@ -107,34 +107,37 @@ describe('Loyalty — Google Wallet payloads', () => {
     expect(patch.id).toBe('ISS.program_p1')
     expect(patch.programLogo.sourceUri.uri).toBeTruthy()
   })
-  it('object: con meta de hasta 10, sellos + imagen por tarjeta + código corto', async () => {
+  it('object: meta de hasta 10 = Sellos x de N + Premios + imagen por tarjeta + código corto', async () => {
     const { buildObjectPayload } = await import('../lib/loyalty/google-pass.js')
     const o = buildObjectPayload({ ...data, memberCode: 'XA7K9Q2M', offer: '2x1' } as any, 'ISS', 'p1') as any
     expect(o.id).toBe('ISS.card_c1')
     expect(o.loyaltyPoints).toEqual({ label: 'Sellos', balance: { string: '3 de 10' } })
+    expect(o.secondaryLoyaltyPoints).toEqual({ label: 'Premios', balance: { int: 0 } })
     expect(o.heroImage.sourceUri.uri).toMatch(/\/api\/public\/loyalty\/stamps\/p1\/3\.png\?v=[0-9a-z]+$/)
     expect(o.barcode).toEqual({ type: 'QR_CODE', value: 'XA7K9Q2M', alternateText: 'XA7K9Q2M' })
     expect(o.accountId).toBe('XA7K9Q2M')
-    expect(o.textModulesData[0].body).toContain('10 sellos')
+    expect(o.textModulesData[0]).toEqual({ id: 'reward', header: 'Premio', body: 'Café gratis (10 sellos)' })
     expect(o.messages[0].body).toBe('2x1')
     const silent = buildObjectPayload({ ...data, memberCode: 'XA7K9Q2M', offer: '2x1' } as any, 'ISS', 'p1', { omitMessages: true }) as any
     expect(silent.messages).toBeUndefined()
   })
-  it('object: recompensa lista reinicia el contador y lo anuncia', async () => {
+  it('object: al completar la meta suma un premio y el contador reinicia', async () => {
     const { buildObjectPayload } = await import('../lib/loyalty/google-pass.js')
     const o = buildObjectPayload({ ...data, memberCode: 'XA7K9Q2M', points: 12 } as any, 'ISS', 'p1') as any
     expect(o.loyaltyPoints.balance.string).toBe('2 de 10')
+    expect(o.secondaryLoyaltyPoints.balance.int).toBe(1)
     expect(o.heroImage.sourceUri.uri).toContain('/stamps/p1/2.png')
-    expect(o.textModulesData[0]).toMatchObject({ header: '¡Recompensa lista!', body: 'Café gratis' })
   })
-  it('object: meta mayor a 10 o sin meta, solo número y sin imagen', async () => {
+  it('object: meta mayor a 10 = misma lógica con Puntos y sin imagen; sin meta = solo Puntos', async () => {
     const { buildObjectPayload } = await import('../lib/loyalty/google-pass.js')
-    const big = buildObjectPayload({ ...data, memberCode: 'XA7K9Q2M', rewardThreshold: 12 } as any, 'ISS', 'p1') as any
-    expect(big.loyaltyPoints.balance.int).toBe(3)
+    const big = buildObjectPayload({ ...data, memberCode: 'XA7K9Q2M', points: 32, rewardThreshold: 20 } as any, 'ISS', 'p1') as any
+    expect(big.loyaltyPoints).toEqual({ label: 'Puntos', balance: { string: '12 de 20' } })
+    expect(big.secondaryLoyaltyPoints.balance.int).toBe(1)
     expect(big.heroImage).toBeUndefined()
-    expect(big.textModulesData[0].body).toContain('12 puntos')
+    expect(big.textModulesData[0].body).toBe('Café gratis (20 puntos)')
     const none = buildObjectPayload({ ...data, memberCode: 'XA7K9Q2M', rewardThreshold: null } as any, 'ISS', 'p1') as any
-    expect(none.loyaltyPoints.balance.int).toBe(3)
+    expect(none.loyaltyPoints).toEqual({ label: 'Puntos', balance: { int: 3 } })
+    expect(none.secondaryLoyaltyPoints).toBeUndefined()
     expect(none.heroImage).toBeUndefined()
   })
 })
