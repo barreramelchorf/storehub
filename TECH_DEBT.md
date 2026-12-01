@@ -620,3 +620,20 @@ Pendientes a resolver en siguientes iteraciones.
   Postgres 17.12-bookworm / Redis 7.4.12 como el cluster. Probado en un pod temporal (healthcheck, bucket, put/stat/
   remove con el cliente de la app); no se probó `docker compose up` completo (sin Docker en la Mac). Un volumen
   `postgres_data` local de Postgres 16 no arranca con 17: borrarlo (`docker compose down -v`) o restaurar un dump.
+
+
+## Lealtad — contador de sellos y QR corto (2026-11-30, en staging; falta prod)
+- Sellos: con meta de recompensa de 1 a 10 puntos la tarjeta muestra estrellas (cada punto = un sello). Al
+  completar la meta, "Recompensa lista" y el contador reinicia (solo visual: el saldo no cambia; el canje resta la
+  meta). Meta >10 o sin meta: solo el número. Colores configurables en el programa (fondo, círculos, estrella
+  ganada, pendiente; por defecto crema/dorado como la tarjeta anterior de Xalli).
+  - Apple: imagen `strip` 375x123 pt (@1/2/3x) detrás del área principal; los puntos pasan a "SELLOS x de N".
+  - Google: `heroImage` por tarjeta desde `/api/public/loyalty/stamps/:programId/:sellos.png?v=<hash colores>`.
+  - Lógica y dibujo compartidos en `packages/schemas/src/loyalty-stamps.ts` (el panel y el servidor dibujan igual).
+- QR: `loyalty_cards.member_code` (8 caracteres Crockford base32, migración 0028 con backfill). QR 21x21 en vez de
+  29x29. iPhone sin texto bajo el QR; Android muestra el código (Google siempre imprime algo ahí). El escaneo acepta
+  el código (normaliza minúsculas, guiones, O/I/L) o el UUID de pases anteriores.
+- Cambiar nombre, meta, recompensa o colores del programa re-emite las tarjetas activas (`refreshProgramCards`,
+  misma pausa que campañas). Tras desplegar, las tarjetas existentes se re-emitieron a mano en staging (5).
+- Pendiente al promover: re-emitir las 6 tarjetas activas de prod (Xalli bebida, meta 10 → verán 3-4 de 10 sellos).
+- No verificado: aspecto real en un Android con nuestra tarjeta (la doc de Google confirma posición y tamaño).
