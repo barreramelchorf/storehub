@@ -1,6 +1,7 @@
 # HANDOFF — StoreHub (sesión previa)
 
-Fecha de corte: 2026-11-29. Prod en **v0.41.0** (2026-11-29: variables de almacenamiento genéricas STORAGE_*,
+Fecha de corte: 2026-11-30. Prod en **v0.42.0** (sellos visuales con ícono y colores, frente Sellos/Premios,
+QR corto con código de miembro (migración 0028), panel de programa rediseñado). Antes: v0.41.0 (2026-11-29: variables de almacenamiento genéricas STORAGE_*,
 Garage en docker-compose). Antes: v0.40.0 (2026-11-22: Node 22, logo solo del origen propio, clases de Google
 solo se crean al agregar y se sincronizan al guardar/arrancar, escáner de webcam). Antes: v0.39.0
 verificadas en la BD de prod). Rama: `main`. Lo que trae v0.39.0 sobre v0.38.0 está en la sección

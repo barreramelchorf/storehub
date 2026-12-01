@@ -646,5 +646,8 @@ Pendientes a resolver en siguientes iteraciones.
   como datos en `packages/schemas/src/stamp-icons.ts` con el aviso de licencia; regenerar con
   `scripts/generate-stamp-icons.mjs`. `branding.stampIcon` validado contra la lista (z.enum). Panel sin barras de
   desplazamiento y vista previa con selector Apple (por defecto) / Android.
-- Pendiente al promover: re-emitir las 6 tarjetas activas de prod (Xalli bebida, meta 10 → verán 3-4 de 10 sellos).
+- ✅ En prod v0.42.0 (2026-11-30): migración 0028 (6/6 códigos únicos), 6 tarjetas re-emitidas (8 registros de iPhone
+  notificados; ninguna tarjeta de prod está guardada en Google Wallet todavía). Respaldo previo en
+  `~/storehub-backups/20261130-1956-prod-pre-v0.42.0/` (+ VPS).
+- Layout del panel: `<main>` con `overflow-x-clip` (antes `overflow-auto` rompía `position: sticky` en todo el panel).
 - No verificado: aspecto real en un Android con nuestra tarjeta (la doc de Google confirma posición y tamaño).
