@@ -179,7 +179,7 @@ export default function TenantAdminLayout({ children }: { children: React.ReactN
           🚪 Cerrar sesión
         </button>
       </aside>
-      <main className="flex-1 p-6 md:p-8 overflow-auto pt-20 md:pt-8">{children}</main>
+      <main className="flex-1 min-w-0 p-6 md:p-8 overflow-x-clip pt-20 md:pt-8">{children}</main>
     </div>
   )
 }

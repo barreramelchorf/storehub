@@ -1,5 +1,5 @@
 'use client'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useParams } from 'next/navigation'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { getAuthStore } from '@/lib/store'
@@ -7,7 +7,7 @@ import { api } from '@/lib/api'
 import { QrScanner } from './QrScanner'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { PassPreview } from './PassPreview'
-import { normalizeMxPhone, MAX_STAMPS, DEFAULT_STAMP_COLORS, STAMP_ICONS, DEFAULT_STAMP_ICON } from '@storehub/schemas'
+import { normalizeMxPhone, MAX_STAMPS, DEFAULT_STAMP_COLORS, STAMP_ICONS, DEFAULT_STAMP_ICON, getStampIcon } from '@storehub/schemas'
 
 type Tab = 'program' | 'cards' | 'scanner' | 'campaigns'
 
@@ -27,7 +27,7 @@ export default function LoyaltyAdminPage() {
   ]
 
   return (
-    <div className="max-w-3xl">
+    <div className={tab === 'program' ? 'max-w-5xl' : 'max-w-3xl'}>
       <h1 className="text-2xl font-bold text-gray-800 mb-1">Lealtad</h1>
       <p className="text-gray-500 mb-6">Programa de tarjetas en Apple Wallet y Google Wallet.</p>
 
@@ -401,24 +401,59 @@ function statusStyle(s: string) {
 }
 
 // ─── Program tab ─────────────────────────────────────────────────────────────
-/** Grid of stamp icons (same SVG data the pass uses). */
-function StampIconPicker({ value, onChange, color, circle }: { value: string; onChange: (id: string) => void; color: string; circle: string }) {
+function StampIconGlyph({ id, color, className = 'h-5 w-5' }: { id: string; color: string; className?: string }) {
+  const icon = getStampIcon(id)
   return (
-    <div role="radiogroup" aria-label="Ícono de los sellos" className="grid grid-cols-6 sm:grid-cols-8 gap-1.5">
-      {STAMP_ICONS.map((icon) => {
-        const selected = (value || DEFAULT_STAMP_ICON) === icon.id
-        return (
-          <button key={icon.id} type="button" role="radio" aria-checked={selected} title={icon.label} aria-label={icon.label}
-            onClick={() => onChange(icon.id)}
-            className={`aspect-square rounded-lg flex items-center justify-center border-2 transition-colors ${selected ? 'border-gray-900' : 'border-transparent hover:border-gray-300'}`}>
-            <span className="h-9 w-9 rounded-full flex items-center justify-center" style={{ background: circle }}>
-              <svg viewBox={`0 0 ${icon.viewBox} ${icon.viewBox}`} className="h-5 w-5" aria-hidden="true"
-                {...(icon.stroke ? { fill: 'none', stroke: color, strokeWidth: 2.4, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const } : { fill: color })}
-                dangerouslySetInnerHTML={{ __html: icon.body }} />
-            </span>
-          </button>
-        )
-      })}
+    <svg viewBox={`0 0 ${icon.viewBox} ${icon.viewBox}`} className={className} aria-hidden="true"
+      {...(icon.stroke ? { fill: 'none', stroke: color, strokeWidth: 2.4, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const } : { fill: color })}
+      dangerouslySetInnerHTML={{ __html: icon.body }} />
+  )
+}
+
+/**
+ * Compact stamp-icon chooser: a button with the current icon; the full grid opens in a
+ * popover (closes on pick, outside click or Esc). Same SVG data the pass uses.
+ */
+function StampIconPicker({ value, onChange, color, circle }: { value: string; onChange: (id: string) => void; color: string; circle: string }) {
+  const [open, setOpen] = useState(false)
+  const ref = useRef<HTMLDivElement>(null)
+  const currentId = value || DEFAULT_STAMP_ICON
+  useEffect(() => {
+    if (!open) return
+    const onDown = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false) }
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false) }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey) }
+  }, [open])
+  return (
+    <div ref={ref} className="relative">
+      <button type="button" onClick={() => setOpen((o) => !o)} aria-haspopup="dialog" aria-expanded={open}
+        className="w-full flex items-center gap-2 border border-gray-300 rounded-lg px-2.5 py-1.5 bg-white hover:border-gray-400 text-sm">
+        <span className="h-7 w-7 rounded-full flex items-center justify-center shrink-0" style={{ background: circle }}>
+          <StampIconGlyph id={currentId} color={color} className="h-4 w-4" />
+        </span>
+        <span className="flex-1 text-left truncate">{getStampIcon(currentId).label}</span>
+        <span className="text-gray-400 text-xs" aria-hidden="true">▾</span>
+      </button>
+      {open && (
+        <div role="dialog" aria-label="Elegir ícono" className="absolute z-30 mt-1 left-0 w-[19rem] max-w-[calc(100vw-3rem)] bg-white border border-gray-200 rounded-xl shadow-lg p-2">
+          <div role="radiogroup" aria-label="Ícono de los sellos" className="grid grid-cols-7 gap-1">
+            {STAMP_ICONS.map((icon) => {
+              const selected = currentId === icon.id
+              return (
+                <button key={icon.id} type="button" role="radio" aria-checked={selected} title={icon.label} aria-label={icon.label}
+                  onClick={() => { onChange(icon.id); setOpen(false) }}
+                  className={`aspect-square rounded-lg flex items-center justify-center border-2 ${selected ? 'border-gray-900' : 'border-transparent hover:bg-gray-50'}`}>
+                  <span className="h-8 w-8 rounded-full flex items-center justify-center" style={{ background: circle }}>
+                    <StampIconGlyph id={icon.id} color={color} className="h-4 w-4" />
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      )}
     </div>
   )
 }
@@ -570,108 +605,110 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
     onSuccess: onDone,
   })
 
-  return (
-    <div className="grid lg:grid-cols-[32rem_300px] gap-6 items-start">
-    <div className="bg-white rounded-xl border border-gray-100 p-5 space-y-4 max-w-lg">
-      <div className="flex items-center justify-between">
-        <h3 className="font-bold text-gray-800">{program ? 'Editar programa' : 'Nuevo programa'}</h3>
-        <button onClick={onCancel} className="text-sm text-gray-500 hover:text-gray-700">← Volver</button>
-      </div>
-      <div>
-        <label className="block text-sm font-medium text-gray-700 mb-1">Nombre del programa</label>
-        <input type="text" value={current.name} onChange={(e) => set({ name: e.target.value })}
-          placeholder="Ej. Puntos del Café"
-          className="w-full border border-gray-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-gray-400" />
-      </div>
-      <div>
-        <label className="block text-sm font-medium text-gray-700 mb-1">Puntos por visita</label>
-        <input type="number" min={1} value={current.pointsPerVisit} onChange={(e) => set({ pointsPerVisit: e.target.value })}
-          className="w-full border border-gray-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-gray-400" />
-      </div>
-      <div>
-        <label className="block text-sm font-medium text-gray-700 mb-1">Puntos de bienvenida</label>
-        <input type="number" min={0} value={current.welcomePoints} onChange={(e) => set({ welcomePoints: e.target.value })}
-          className="w-full border border-gray-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-gray-400" />
-        <p className="text-xs text-gray-400 mt-1">Puntos al registrarse. Pon 1 para que la tarjeta empiece con su primera visita, o 0 para empezar vacía.</p>
-      </div>
-      <div>
-        <label className="block text-sm font-medium text-gray-700 mb-1">Máx. escaneos por día</label>
-        <input type="number" min={0} value={current.maxScansPerDay} onChange={(e) => set({ maxScansPerDay: e.target.value })}
-          className="w-full border border-gray-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-gray-400" />
-        <p className="text-xs text-gray-400 mt-1">Cuántas visitas cuentan por día para la misma tarjeta. 1 = una vez al día (evita abuso), 0 = sin límite (cada escaneo suma).</p>
-      </div>
-      <div className="grid grid-cols-2 gap-3">
-        <div>
-          <label className="block text-sm font-medium text-gray-700 mb-1">Meta de recompensa (pts)</label>
-          <input type="number" min={1} value={current.rewardThreshold} onChange={(e) => set({ rewardThreshold: e.target.value })}
-            placeholder="Ej. 10"
-            className="w-full border border-gray-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-gray-400" />
-        </div>
-        <div>
-          <label className="block text-sm font-medium text-gray-700 mb-1">Recompensa</label>
-          <input type="text" value={current.rewardDescription} onChange={(e) => set({ rewardDescription: e.target.value })}
-            placeholder="Ej. Café gratis"
-            className="w-full border border-gray-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-gray-400" />
-        </div>
-      </div>
-      <label className="flex items-center gap-2 text-sm text-gray-700">
-        <input type="checkbox" checked={current.active} onChange={(e) => set({ active: e.target.checked })} />
-        Programa activo
-      </label>
-
-      <div className="border-t border-gray-100 pt-4">
-        <p className="text-sm font-medium text-gray-700 mb-1">Colores de la tarjeta (opcional)</p>
-        <p className="text-xs text-gray-400 mb-3">Si los dejas vacíos, la tarjeta hereda los colores de tu marca (los de tu tienda).</p>
-        <div className="grid grid-cols-3 gap-3">
-          <ColorField label="Fondo" value={current.branding?.bgColor ?? ''} onChange={(v: string) => set({ branding: { ...current.branding, bgColor: v || undefined } })} />
-          <ColorField label="Texto" value={current.branding?.fgColor ?? ''} onChange={(v: string) => set({ branding: { ...current.branding, fgColor: v || undefined } })} />
-          <ColorField label="Etiquetas" value={current.branding?.labelColor ?? ''} onChange={(v: string) => set({ branding: { ...current.branding, labelColor: v || undefined } })} />
-        </div>
-      </div>
-
-      <div className="border-t border-gray-100 pt-4">
-        <p className="text-sm font-medium text-gray-700 mb-1">Contador de sellos</p>
-        {(current.rewardThreshold === '' ? 0 : Number(current.rewardThreshold) || 0) >= 1 && (current.rewardThreshold === '' ? 0 : Number(current.rewardThreshold) || 0) <= MAX_STAMPS ? (
-          <>
-            <p className="text-xs text-gray-400 mb-3">
-              La tarjeta muestra {(current.rewardThreshold === '' ? 0 : Number(current.rewardThreshold) || 0)} sellos; cada punto enciende uno. Al completarlos, la recompensa
-              queda lista y el contador vuelve a empezar.
-            </p>
-            <p className="block text-xs font-medium text-gray-600 mb-1.5">Ícono</p>
-            <StampIconPicker value={current.branding?.stampIcon ?? ''}
-              color={current.branding?.stampFilledColor || DEFAULT_STAMP_COLORS.filled}
-              circle={current.branding?.stampCircleColor || DEFAULT_STAMP_COLORS.circle}
-              onChange={(id) => set({ branding: { ...current.branding, stampIcon: id === DEFAULT_STAMP_ICON ? undefined : id } })} />
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-4">
-              <ColorField label="Fondo" emptyText="el de la tarjeta" placeholder={current.branding?.bgColor}
-                value={current.branding?.stampBgColor ?? ''} onChange={(v: string) => set({ branding: { ...current.branding, stampBgColor: v || undefined } })} />
-              <ColorField label="Círculos" emptyText="crema" placeholder={DEFAULT_STAMP_COLORS.circle}
-                value={current.branding?.stampCircleColor ?? ''} onChange={(v: string) => set({ branding: { ...current.branding, stampCircleColor: v || undefined } })} />
-              <ColorField label="Sello ganado" emptyText="dorado" placeholder={DEFAULT_STAMP_COLORS.filled}
-                value={current.branding?.stampFilledColor ?? ''} onChange={(v: string) => set({ branding: { ...current.branding, stampFilledColor: v || undefined } })} />
-              <ColorField label="Sello pendiente" emptyText="arena" placeholder={DEFAULT_STAMP_COLORS.empty}
-                value={current.branding?.stampEmptyColor ?? ''} onChange={(v: string) => set({ branding: { ...current.branding, stampEmptyColor: v || undefined } })} />
-            </div>
-          </>
-        ) : (
-          <p className="text-xs text-gray-400">
-            Se muestra cuando la meta de recompensa es de 1 a {MAX_STAMPS} puntos. Con otra meta, o sin meta, la tarjeta muestra solo el número de puntos.
-          </p>
-        )}
-      </div>
-
-      <div className="lg:hidden border-t border-gray-100 pt-4">{preview}</div>
-
-      <div className="flex items-center gap-3 pt-2">
-        <button onClick={() => save.mutate()} disabled={save.isPending || !current.name.trim()}
-          className="bg-gray-900 text-white rounded-lg px-5 py-2 text-sm font-medium hover:bg-gray-800 disabled:opacity-50">
-          {save.isPending ? 'Guardando…' : 'Guardar'}
-        </button>
-        {save.isError && <span className="text-sm text-red-600">{(save.error as Error).message}</span>}
-      </div>
+  const thr = current.rewardThreshold === '' ? 0 : Number(current.rewardThreshold) || 0
+  const showStamps = thr >= 1 && thr <= MAX_STAMPS
+  const brand = (patch: Record<string, string | undefined>) => set({ branding: { ...current.branding, ...patch } })
+  const input = 'w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gray-400'
+  const Field = ({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) => (
+    <div>
+      <label className="block text-sm font-medium text-gray-700 mb-1">{label}</label>
+      {children}
+      {hint && <p className="text-xs text-gray-400 mt-1">{hint}</p>}
     </div>
+  )
 
-    <div className="hidden lg:block sticky top-4 bg-white rounded-xl border border-gray-100 p-5">{preview}</div>
+  return (
+    <div className="grid lg:grid-cols-[minmax(0,1fr)_320px] gap-6 items-start">
+      <div className="space-y-4 min-w-0">
+        <div className="flex items-center justify-between">
+          <h3 className="font-bold text-gray-800">{program ? 'Editar programa' : 'Nuevo programa'}</h3>
+          <button onClick={onCancel} className="text-sm text-gray-500 hover:text-gray-700">← Volver</button>
+        </div>
+
+        {/* Rules */}
+        <section className="bg-white rounded-xl border border-gray-100 p-5 space-y-4">
+          <h4 className="text-xs font-semibold uppercase tracking-wide text-gray-400">Reglas</h4>
+          <Field label="Nombre del programa">
+            <input type="text" value={current.name} onChange={(e) => set({ name: e.target.value })} placeholder="Ej. Puntos del Café" className={input} />
+          </Field>
+          <div className="grid sm:grid-cols-2 gap-4">
+            <Field label="Meta de premio (puntos)" hint={showStamps ? `Se muestran ${thr} sellos en la tarjeta.` : `De 1 a ${MAX_STAMPS} se muestran sellos; más, solo el número.`}>
+              <input type="number" min={1} value={current.rewardThreshold} onChange={(e) => set({ rewardThreshold: e.target.value })} placeholder="Ej. 10" className={input} />
+            </Field>
+            <Field label="Premio">
+              <input type="text" value={current.rewardDescription} onChange={(e) => set({ rewardDescription: e.target.value })} placeholder="Ej. Café gratis" className={input} />
+            </Field>
+            <Field label="Puntos por visita">
+              <input type="number" min={1} value={current.pointsPerVisit} onChange={(e) => set({ pointsPerVisit: e.target.value })} className={input} />
+            </Field>
+            <Field label="Puntos de bienvenida" hint="Al registrarse. 1 = empieza con su primera visita.">
+              <input type="number" min={0} value={current.welcomePoints} onChange={(e) => set({ welcomePoints: e.target.value })} className={input} />
+            </Field>
+            <Field label="Máx. escaneos por día" hint="1 = una vez al día (evita abuso), 0 = sin límite.">
+              <input type="number" min={0} value={current.maxScansPerDay} onChange={(e) => set({ maxScansPerDay: e.target.value })} className={input} />
+            </Field>
+            <label className="flex items-center gap-2 text-sm text-gray-700 sm:pt-7">
+              <input type="checkbox" checked={current.active} onChange={(e) => set({ active: e.target.checked })} />
+              Programa activo
+            </label>
+          </div>
+        </section>
+
+        {/* Appearance */}
+        <section className="bg-white rounded-xl border border-gray-100 p-5 space-y-4">
+          <div>
+            <h4 className="text-xs font-semibold uppercase tracking-wide text-gray-400">Apariencia</h4>
+            <p className="text-xs text-gray-400 mt-1">Lo que dejes vacío se hereda de los colores de tu tienda.</p>
+          </div>
+          <div>
+            <p className="text-sm font-medium text-gray-700 mb-2">Tarjeta</p>
+            <div className="grid grid-cols-3 gap-3">
+              <ColorField label="Fondo" value={current.branding?.bgColor ?? ''} onChange={(v) => brand({ bgColor: v || undefined })} />
+              <ColorField label="Texto" value={current.branding?.fgColor ?? ''} onChange={(v) => brand({ fgColor: v || undefined })} />
+              <ColorField label="Etiquetas" value={current.branding?.labelColor ?? ''} onChange={(v) => brand({ labelColor: v || undefined })} />
+            </div>
+          </div>
+          <div className="border-t border-gray-100 pt-4">
+            <p className="text-sm font-medium text-gray-700 mb-1">Sellos</p>
+            {showStamps ? (
+              <div className="grid sm:grid-cols-[12rem_1fr] gap-4 items-start">
+                <div>
+                  <label className="block text-xs font-medium text-gray-600 mb-1">Ícono</label>
+                  <StampIconPicker value={current.branding?.stampIcon ?? ''}
+                    color={current.branding?.stampFilledColor || DEFAULT_STAMP_COLORS.filled}
+                    circle={current.branding?.stampCircleColor || DEFAULT_STAMP_COLORS.circle}
+                    onChange={(id) => brand({ stampIcon: id === DEFAULT_STAMP_ICON ? undefined : id })} />
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <ColorField label="Fondo" emptyText="tarjeta" placeholder={current.branding?.bgColor}
+                    value={current.branding?.stampBgColor ?? ''} onChange={(v) => brand({ stampBgColor: v || undefined })} />
+                  <ColorField label="Círculos" emptyText="crema" placeholder={DEFAULT_STAMP_COLORS.circle}
+                    value={current.branding?.stampCircleColor ?? ''} onChange={(v) => brand({ stampCircleColor: v || undefined })} />
+                  <ColorField label="Ganado" emptyText="dorado" placeholder={DEFAULT_STAMP_COLORS.filled}
+                    value={current.branding?.stampFilledColor ?? ''} onChange={(v) => brand({ stampFilledColor: v || undefined })} />
+                  <ColorField label="Pendiente" emptyText="arena" placeholder={DEFAULT_STAMP_COLORS.empty}
+                    value={current.branding?.stampEmptyColor ?? ''} onChange={(v) => brand({ stampEmptyColor: v || undefined })} />
+                </div>
+              </div>
+            ) : (
+              <p className="text-xs text-gray-400">Pon una meta de 1 a {MAX_STAMPS} puntos para mostrar sellos en la tarjeta.</p>
+            )}
+          </div>
+        </section>
+
+        <div className="lg:hidden bg-white rounded-xl border border-gray-100 p-5">{preview}</div>
+
+        <div className="flex items-center gap-3">
+          <button onClick={() => save.mutate()} disabled={save.isPending || !current.name.trim()}
+            className="bg-gray-900 text-white rounded-lg px-5 py-2 text-sm font-medium hover:bg-gray-800 disabled:opacity-50">
+            {save.isPending ? 'Guardando…' : 'Guardar'}
+          </button>
+          {save.isError && <span className="text-sm text-red-600">{(save.error as Error).message}</span>}
+        </div>
+      </div>
+
+      {/* Always visible while scrolling the form (needs no overflow on the admin <main>). */}
+      <div className="hidden lg:block sticky top-6 bg-white rounded-xl border border-gray-100 p-5">{preview}</div>
     </div>
   )
 }
