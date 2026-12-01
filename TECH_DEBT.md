@@ -635,5 +635,12 @@ Pendientes a resolver en siguientes iteraciones.
   el código (normaliza minúsculas, guiones, O/I/L) o el UUID de pases anteriores.
 - Cambiar nombre, meta, recompensa o colores del programa re-emite las tarjetas activas (`refreshProgramCards`,
   misma pausa que campañas). Tras desplegar, las tarjetas existentes se re-emitieron a mano en staging (5).
+- Frente de la tarjeta (2026-11-30, 598ff28), una sola regla para todas: contador hacia el próximo premio
+  ("SELLOS x de N" o "PUNTOS x de N" si la meta es >10) + "PREMIOS" acumulados (`rewardProgress`). Sin meta: solo
+  PUNTOS. Premio y nombre del cliente van al reverso (iPhone) / detalles (Google, campos nativos loyaltyPoints y
+  secondaryLoyaltyPoints). Avisos: iPhone según el último movimiento (`PassData.lastMovement`): "¡Ganaste un premio!"
+  al cruzar la meta, "Llevas x sellos" en escaneos normales, nada en canjes/ajustes; Android: mensaje de Google con
+  aviso solo desde el escaneo que cruza la meta (`prizeEarned`). Probado en staging con una tarjeta de prueba
+  (registro, ajuste, escaneo que cruza, canje) y el objeto real de Google.
 - Pendiente al promover: re-emitir las 6 tarjetas activas de prod (Xalli bebida, meta 10 → verán 3-4 de 10 sellos).
 - No verificado: aspecto real en un Android con nuestra tarjeta (la doc de Google confirma posición y tamaño).
