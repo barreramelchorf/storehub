@@ -1,4 +1,5 @@
 'use client'
+import { useState } from 'react'
 import { stampState, rewardProgress, resolveStampColors, buildStampsSvg } from '@storehub/schemas'
 
 // Same neutral defaults the real pass generator uses (apps/api .../pass-data.ts DEFAULT_BRANDING).
@@ -48,7 +49,16 @@ function Stamps({ svg, label }: { svg: string; label: string }) {
  * it mirrors the same color/logo resolution (program -> tenant -> defaults/text),
  * the same fields and the same stamp picture, so the admin can judge colors and layout.
  */
+// Brand marks from Phosphor Icons (MIT), fill weight, viewBox 0 0 256 256.
+const APPLE_LOGO = 'M128.23,30A40,40,0,0,1,167,0h1a8,8,0,0,1,0,16h-1a24,24,0,0,0-23.24,18,8,8,0,1,1-15.5-4ZM223.3,169.59a8.07,8.07,0,0,0-2.8-3.4C203.53,154.53,200,134.64,200,120c0-17.67,13.47-33.06,21.5-40.67a8,8,0,0,0,0-11.62C208.82,55.74,187.82,48,168,48a72.23,72.23,0,0,0-40,12.13,71.56,71.56,0,0,0-90.71,9.09A74.63,74.63,0,0,0,16,123.4a127,127,0,0,0,40.14,89.73A39.8,39.8,0,0,0,83.59,224h87.68a39.84,39.84,0,0,0,29.12-12.57,125,125,0,0,0,17.82-24.6C225.23,174,224.33,172,223.3,169.59Z'
+const ANDROID_LOGO = 'M207.06,80.67c-.74-.74-1.49-1.46-2.24-2.17l24.84-24.84a8,8,0,0,0-11.32-11.32l-26,26a111.43,111.43,0,0,0-128.55.19L37.66,42.34A8,8,0,0,0,26.34,53.66L51.4,78.72A113.38,113.38,0,0,0,16,161.13V184a16,16,0,0,0,16,16H224a16,16,0,0,0,16-16V160A111.25,111.25,0,0,0,207.06,80.67ZM92,160a12,12,0,1,1,12-12A12,12,0,0,1,92,160Zm72,0a12,12,0,1,1,12-12A12,12,0,0,1,164,160Z'
+
+function PlatformIcon({ d }: { d: string }) {
+  return <svg viewBox="0 0 256 256" className="h-4 w-4" fill="currentColor" aria-hidden="true"><path d={d} /></svg>
+}
+
 export function PassPreview(p: PassPreviewProps) {
+  const [platform, setPlatform] = useState<'apple' | 'google'>('apple')
   const bg = p.programBranding.bgColor || p.tenantBranding.primaryColor || DEFAULTS.bg
   const fg = p.programBranding.fgColor || DEFAULTS.fg
   const label = p.programBranding.labelColor || p.tenantBranding.secondaryColor || DEFAULTS.label
@@ -79,11 +89,22 @@ export function PassPreview(p: PassPreviewProps) {
 
   return (
     <div className="space-y-5">
-      <p className="text-sm font-medium text-gray-700">Vista previa</p>
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-sm font-medium text-gray-700">Vista previa</p>
+        <div role="radiogroup" aria-label="Plataforma de la vista previa" className="inline-flex rounded-lg border border-gray-200 p-0.5 bg-gray-50">
+          {([['apple', 'Apple Wallet', APPLE_LOGO], ['google', 'Google Wallet', ANDROID_LOGO]] as const).map(([key, title, d]) => (
+            <button key={key} type="button" role="radio" aria-checked={platform === key} title={title} aria-label={title}
+              onClick={() => setPlatform(key)}
+              className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${platform === key ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}>
+              <PlatformIcon d={d} />{key === 'apple' ? 'Apple' : 'Android'}
+            </button>
+          ))}
+        </div>
+      </div>
 
       {/* Apple Wallet */}
+      {platform === 'apple' && (
       <div>
-        <p className="text-xs text-gray-400 mb-1.5 text-center">Apple Wallet</p>
         <div className="rounded-2xl shadow-md w-full max-w-[280px] mx-auto overflow-hidden" style={{ background: bg, color: fg }}>
           <div className="flex items-center gap-2 px-4 pt-4 mb-3">
             <Logo size={26} />
@@ -118,9 +139,11 @@ export function PassPreview(p: PassPreviewProps) {
         </div>
       </div>
 
+      )}
+
       {/* Google Wallet */}
+      {platform === 'google' && (
       <div>
-        <p className="text-xs text-gray-400 mb-1.5 text-center">Google Wallet</p>
         <div className="rounded-2xl shadow-md w-full max-w-[280px] mx-auto overflow-hidden" style={{ background: bg, color: '#ffffff' }}>
           <div className="p-4 text-center">
             <div className="flex items-center justify-center gap-2 mb-2">
@@ -146,11 +169,12 @@ export function PassPreview(p: PassPreviewProps) {
           ) : null}
         </div>
       </div>
+      )}
 
       <p className="text-xs text-gray-400 text-center">
-        Vista aproximada con los puntos de bienvenida. En iPhone el premio y el nombre del cliente
-        van al reverso de la tarjeta. En Google solo se aplica el color de fondo; el color del texto lo
-        decide Google. En iPhone no hay texto bajo el QR; en Android aparece el código de la tarjeta.
+        {platform === 'apple'
+          ? 'Vista aproximada con los puntos de bienvenida. El premio y el nombre del cliente van al reverso. Bajo el QR no hay texto.'
+          : 'Vista aproximada con los puntos de bienvenida. Google solo aplica el color de fondo; el color del texto lo decide Google. Bajo el QR aparece el código de la tarjeta.'}
       </p>
     </div>
   )
