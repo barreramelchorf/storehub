@@ -28,6 +28,19 @@ proyecto, para retomar sin perder contexto. Para el arranque rápido ver
 
 ## ESTADO AL 2026-12-01 (leer primero)
 
+- **Incidente 2026-12-02 (datos de clientes en el repo):**
+  - Exportaciones de WonCards (`woncards_*.json/csv/xlsx`) se colaron en `fbed291` y `228c112` por un `git add -A`
+    del agente.
+  - Se reescribió el historial desde `fbed291` (force push de `main` y del tag v0.44.1; la corrida del tag se
+    canceló).
+  - **El repo ahora es privado.** Las imágenes de ghcr.io quedaron privadas; el cluster las baja con `ghcr-secret`
+    (comprobado en prod y staging).
+  - Pendiente: solicitud a GitHub Support para purgar los hashes viejos (la hace el dueño).
+  - Respaldo previo a la reescritura (contiene los datos): `~/storehub-backups/repo-pre-rewrite-20261202-1343.bundle`,
+    borrarlo al confirmar.
+  - **Regla:** nunca `git add -A`; agregar archivos por nombre. `.gitignore` ignora `woncards*`, `*.xlsx` y CSV en la
+    raíz.
+
 - **Prod v0.44.0** (2026-12-02, tag sobre `454754c`). Respaldo previo en `~/storehub-backups/20261202-1214-prod-pre-v0.44.0/`
   (también en el VPS). Incluye:
   - Notificaciones con el nombre del negocio.
