@@ -27,6 +27,11 @@ proyecto, para retomar sin perder contexto. Para el arranque rápido ver
 ---
 
 ## ESTADO AL 2026-12-01 (leer primero)
+
+- **Prod v0.43.0** (2026-12-01): tira de Apple 375x144 pt. Respaldo previo en `~/storehub-backups/20261201-2341-prod-pre-v0.43.0/`. 7 tarjetas re-emitidas.
+- **Staging (sin promover):** notificaciones de iPhone con `organizationName` = nombre del negocio y, sin logo,
+  `icon.png` dibujado con el icono de sellos (`buildPassIconSvg`, `renderAppleIcons`). La subida de logo (B5)
+  sigue pendiente y, cuando exista, el logo reemplaza este icono.
 - Prod: **v0.42.0**. Staging: prod + sellos más grandes y tira de Apple a 375x144 pt (los iPhone actuales recortaban
   los lados de la de 375x123; `STAMP_LAYOUT_VERSION = 3`). Ver TECH_DEBT "Lealtad — contador de sellos".
 - PENDIENTE INMEDIATO: el usuario revisa su tarjeta en staging; si la aprueba ("promueve a prod"): tag `v0.43.0`
