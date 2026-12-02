@@ -575,7 +575,7 @@ export default function POSPage() {
           {cart.length > 0 && (
             <>
               <span className="text-xs text-[var(--color-text)] bg-[var(--color-surface)] px-2 py-1 rounded-full">{itemCount}</span>
-              {(tenantConfig?.config?.payments?.pointTerminalId || mockEnabled) && (
+              {(tenantConfig?.config?.payments?.pointEnabled || mockEnabled) && (
                 <button
                   disabled={printingBill}
                   onClick={async () => {
@@ -741,7 +741,7 @@ export default function POSPage() {
               className="flex-1 py-2.5 rounded-lg bg-[var(--color-primary)] text-white font-medium text-sm hover:opacity-90 transition-opacity disabled:opacity-50">
               {saleMutation.isPending ? '...' : 'Cobrar'}
             </button>
-            {(tenantConfig?.config?.payments?.pointTerminalId || mockEnabled) && (
+            {(tenantConfig?.config?.payments?.pointEnabled || mockEnabled) && (
               <button onClick={async () => {
                 if (tipReminderEnabled && tip === 0) { setTipReminderAction('point'); setTipReminderAmount(''); return }
                 try {

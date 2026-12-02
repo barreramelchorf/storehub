@@ -119,7 +119,7 @@ export function StoreClient({ products, categories, info }: { products: Product[
     setCart([])
   }
 
-  const hasMercadoPago = !!info.config?.payments?.mercadoPagoAccessToken
+  const hasMercadoPago = !!info.config?.payments?.mercadoPagoEnabled
   const [checkoutLoading, setCheckoutLoading] = useState(false)
 
   const handleMercadoPago = async () => {
