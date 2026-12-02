@@ -7,7 +7,7 @@ const stored = new Map<string, Buffer>()
 let puts = 0
 beforeEach(() => {
   stored.clear(); puts = 0
-  setAssetStoreForTests({ exists: async (k) => stored.has(k), put: async (k, b) => { puts++; stored.set(k, b) } })
+  setAssetStoreForTests({ exists: async (k) => stored.has(k), put: async (k, b) => { puts++; stored.set(k, b) }, list: async () => [], remove: async () => {} })
 })
 
 describe('imágenes para Google con nombre por contenido (wallet-assets)', () => {

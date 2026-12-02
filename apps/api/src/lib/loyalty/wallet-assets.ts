@@ -24,6 +24,9 @@ export const WALLET_ASSETS_PREFIX = 'loyalty-assets'
 export interface AssetStore {
   exists(key: string): Promise<boolean>
   put(key: string, body: Buffer, contentType: string): Promise<void>
+  /** Objects under a prefix, with their upload time (cleanup only). */
+  list(prefix: string): Promise<Array<{ key: string; lastModified: Date }>>
+  remove(key: string): Promise<void>
 }
 
 async function defaultStore(): Promise<AssetStore> {
@@ -35,12 +38,23 @@ async function defaultStore(): Promise<AssetStore> {
     async put(key, body, contentType) {
       await storageClient.putObject(BUCKET, key, body, body.length, { 'Content-Type': contentType })
     },
+    async list(prefix) {
+      const out: Array<{ key: string; lastModified: Date }> = []
+      for await (const o of storageClient.listObjectsV2(BUCKET, prefix, true)) {
+        if (o.name) out.push({ key: o.name, lastModified: o.lastModified })
+      }
+      return out
+    },
+    async remove(key) { await storageClient.removeObject(BUCKET, key) },
   }
 }
 
 let storeOverride: AssetStore | null = null
 /** Tests only: replace the object store. */
 export function setAssetStoreForTests(store: AssetStore | null) { storeOverride = store; urlCache.clear() }
+
+/** The store in use (tests can override it). */
+export async function getAssetStore(): Promise<AssetStore> { return storeOverride ?? await defaultStore() }
 
 /** Storage key of a PNG: its SHA-256 (first 32 hex chars, 128 bits). */
 export function assetKey(png: Buffer): string {
@@ -50,7 +64,7 @@ export function assetKey(png: Buffer): string {
 /** Upload the PNG if it is not there yet; return its public absolute URL. */
 export async function publishPng(png: Buffer): Promise<string> {
   const key = assetKey(png)
-  const store = storeOverride ?? await defaultStore()
+  const store = await getAssetStore()
   if (!(await store.exists(key))) await store.put(key, png, 'image/png')
   return `${getWebServiceBaseUrl()}/api/public/storage/${key}`
 }

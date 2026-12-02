@@ -97,7 +97,7 @@ describe('Loyalty — Google Wallet payloads', () => {
   beforeEach(async () => {
     stored.clear()
     const { setAssetStoreForTests } = await import('../lib/loyalty/wallet-assets.js')
-    setAssetStoreForTests({ exists: async (k) => stored.has(k), put: async (k, b) => { stored.set(k, b) } })
+    setAssetStoreForTests({ exists: async (k) => stored.has(k), put: async (k, b) => { stored.set(k, b) }, list: async () => [], remove: async () => {} })
   })
   const ASSET = /\/api\/public\/storage\/loyalty-assets\/[0-9a-f]{32}\.png$/
   const cls = async (d: any) => {

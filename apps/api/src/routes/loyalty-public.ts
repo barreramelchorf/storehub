@@ -15,10 +15,8 @@ import { duplicateAction, welcomePointsFor, shouldSendRecovery } from '../lib/lo
 import { buildApplePass } from '../lib/loyalty/apple-pass.js'
 import { PLACEHOLDER_PNG } from '../lib/loyalty/apple-pass.js'
 import { buildGoogleSaveUrl } from '../lib/loyalty/google-pass.js'
-import { buildPassData, loadProgramPassData, type CardRow } from '../lib/loyalty/pass-builder.js'
-import { generateMemberCode, renderStampsPng, GOOGLE_HERO } from '../lib/loyalty/card-visuals.js'
-import { stampState, resolveStampColors } from '@storehub/schemas'
-import { DEFAULT_BRANDING } from '../lib/loyalty/pass-data.js'
+import { buildPassData, type CardRow } from '../lib/loyalty/pass-builder.js'
+import { generateMemberCode } from '../lib/loyalty/card-visuals.js'
 import { isAppleConfigured, isGoogleConfigured, getWebServiceBaseUrl } from '../lib/loyalty/config.js'
 import { sendLoyaltyRecoveryEmail } from '../lib/email.js'
 
@@ -373,28 +371,6 @@ export async function loyaltyPassRoutes(app: FastifyInstance) {
   // Default logo for Google classes of programs without a logo (Google requires one)
   // Stamp grid for Google Wallet's per-card hero image (Google downloads it by URL).
   // Rendered from the program's current colors/threshold; `?v=` in the URL only busts caches.
-  // LEGACY: stamp images rendered on request. Google objects saved before the content-addressed
-  // assets (wallet-assets.ts) still point here; remove once every card has been re-issued.
-  app.get('/api/public/loyalty/stamps/:programId/:file', async (request, reply) => {
-    const { programId, file } = request.params as { programId: string; file: string }
-    const m = /^(\d{1,2})\.png$/.exec(file)
-    if (!m || !/^[0-9a-f-]{36}$/i.test(programId)) return reply.code(404).send()
-    const program = await db.query.loyaltyPrograms.findFirst({
-      where: (p, { eq }) => eq(p.id, programId),
-      columns: { rewardThreshold: true },
-    })
-    const passData = program ? await loadProgramPassData(programId) : null
-    const state = program ? stampState(0, program.rewardThreshold) : null
-    if (!passData || !state || state.mode !== 'stamps') return reply.code(404).send()
-    const filled = Number(m[1])
-    if (filled > state.total) return reply.code(404).send()
-    const png = await renderStampsPng({
-      filled, total: state.total, ...GOOGLE_HERO, padY: 0.12,
-      colors: resolveStampColors(passData.branding, passData.branding.bgColor ?? DEFAULT_BRANDING.bgColor),
-    })
-    return reply.header('Content-Type', 'image/png').header('Cache-Control', 'public, max-age=86400').send(png)
-  })
-
   app.get('/api/public/loyalty/default-logo.png', async (_request, reply) => {
     return reply.header('Content-Type', 'image/png').header('Cache-Control', 'public, max-age=86400').send(PLACEHOLDER_PNG)
   })

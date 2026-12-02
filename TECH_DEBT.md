@@ -382,10 +382,14 @@ Pendientes a resolver en siguientes iteraciones.
     a Google (`/api/public/storage/...`, ruta que tienen todas las versiones).
   - Mismo dibujo = misma URL.
   - Reintentos (5 s, 30 s, 2 min) solo para fallas pasajeras de Google (5xx/429/red), al arrancar.
-- **Pendiente:**
-  - Borrar de Garage los archivos que ya no use ninguna clase ni tarjeta (pocos KB cada uno).
-  - Quitar la ruta vieja `/api/public/loyalty/stamps/:programId/:n.png` cuando todas las tarjetas de Google
-    hayan sido re-emitidas (las de prod la usan hasta entonces).
+- **Limpieza de archivos sin uso:** `apps/api/src/scripts/cleanup-wallet-assets.ts`, se corre a mano dentro de
+  un pod del API.
+  - Borra solo lo que no usa ninguna clase ni tarjeta activa y tiene 7+ días (`MIN_AGE_DAYS`). El periodo de
+    gracia es porque Google puede tener todavía una URL anterior.
+  - Por omisión es prueba en seco; `DRY_RUN=false` borra.
+  - Pendiente opcional: correrla como CronJob mensual.
+- **Ruta vieja `/api/public/loyalty/stamps/...` eliminada** (2026-12-02). Antes se consultó a Google cada tarjeta:
+  prod 0 objetos guardados, staging 2 ya con archivos nuevos o sin imagen.
 
 ### Lealtad — avisos programados: cumpleaños y última visita  ⚠️ NO FUNCIONAN (pendiente, 2026-12-02)
 - **Qué hay:** en el programa, sección "Notificaciones" (columna `loyalty_programs.notifications`, migración
