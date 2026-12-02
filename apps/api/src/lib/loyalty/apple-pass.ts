@@ -30,6 +30,19 @@ export const PLACEHOLDER_PNG = Buffer.from(
 )
 
 /**
+ * "Último aviso" back field: the last visit notice saved on the card at scan time
+ * (push-dispatcher). A change of its value is what makes iOS show the program's text
+ * (changeMessage '%@'); re-issues keep the value, so they stay silent.
+ * Omitted while the card has no notice: a placeholder value appearing on a re-issue made iOS
+ * notify it (a "—" reached a real iPhone, 2026-12-02). The field then first appears WITH the
+ * notice of the first visit, which is the notification we want.
+ */
+export function noticeBackField(lastNotice: string | null | undefined) {
+  if (!lastNotice || lastNotice.trim().length === 0) return null
+  return { key: 'notice', label: 'Último aviso', value: lastNotice, changeMessage: '%@' }
+}
+
+/**
  * Build a signed .pkpass buffer for a loyalty card.
  * Throws if Apple is not configured — callers should check isAppleConfigured().
  */
@@ -125,14 +138,8 @@ export async function buildApplePass(data: PassData): Promise<Buffer> {
     value: data.offer && data.offer.length > 0 ? data.offer : '—',
     changeMessage: '%@',
   })
-  // Last visit notice, saved on the card at scan time (push-dispatcher). Its value change is
-  // what makes iOS show the program's text; re-issues keep the value, so they stay silent.
-  pass.backFields.push({
-    key: 'notice',
-    label: 'Último aviso',
-    value: data.lastNotice && data.lastNotice.length > 0 ? data.lastNotice : '—',
-    changeMessage: '%@',
-  })
+  const notice = noticeBackField(data.lastNotice)
+  if (notice) pass.backFields.push(notice)
   if (data.rewardThreshold && data.rewardThreshold > 0) {
     const unit = state.mode === 'stamps' ? (data.rewardThreshold === 1 ? 'sello' : 'sellos') : 'puntos'
     pass.backFields.push({
