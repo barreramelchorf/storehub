@@ -204,6 +204,13 @@
       "when": 1791001200000,
       "tag": "0028_add_loyalty_member_code",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1796200000000,
+      "tag": "0029_add_loyalty_program_notifications",
+      "breakpoints": true
     }
   ]
 }

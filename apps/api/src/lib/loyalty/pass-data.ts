@@ -49,6 +49,11 @@ export interface PassData {
    * 'other' = redemption/adjustment/none (no notification for the counters).
    */
   lastMovement?: 'prize' | 'earn' | 'other'
+  /**
+   * Rendered notification texts from the program settings; null = that notice is off.
+   * earn = each counted visit, prize = the visit that reaches the reward.
+   */
+  notices?: { earn: string | null; prize: string | null }
   /** When true, the pass is voided/revoked (Apple voided:true, Google EXPIRED). */
   voided?: boolean
   branding: PassBranding

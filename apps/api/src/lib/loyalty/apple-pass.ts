@@ -95,13 +95,18 @@ export async function buildApplePass(data: PassData): Promise<Buffer> {
   // to the field that matters for the last movement: a scan that earned a prize announces
   // the prize; a normal scan announces the counter; a redemption/adjustment stays silent.
   const progress = rewardProgress(data.points, data.rewardThreshold)
-  const notifyCounter = data.lastMovement === 'earn'
-  const notifyPrize = data.lastMovement === 'prize'
+  // The texts come from the program settings (null = notice off). The message is rendered
+  // here, so it carries no %@; a literal % must be escaped for the format string.
+  const fmt = (m: string) => m.replace(/%/g, '%%')
+  const earnText = data.notices ? data.notices.earn : (state.mode === 'stamps' ? 'Llevas %@ sellos' : 'Llevas %@ puntos')
+  const prizeText = data.notices ? data.notices.prize : '¡Ganaste un premio! Ya tienes %@'
+  const notifyCounter = data.lastMovement === 'earn' && !!earnText
+  const notifyPrize = data.lastMovement === 'prize' && !!prizeText
   const counterField = {
     key: 'points',
     label: state.mode === 'stamps' ? 'SELLOS' : 'PUNTOS',
     value: progress ? `${progress.current} de ${progress.threshold}` : data.points,
-    ...(notifyCounter ? { changeMessage: state.mode === 'stamps' ? 'Llevas %@ sellos' : 'Llevas %@ puntos' } : {}),
+    ...(notifyCounter ? { changeMessage: data.notices ? fmt(earnText as string) : (earnText as string) } : {}),
   }
   if (state.mode === 'stamps') {
     // The strip shows the stamps; primary fields would be drawn on top of it, so the
@@ -115,7 +120,7 @@ export async function buildApplePass(data: PassData): Promise<Buffer> {
       key: 'prizes',
       label: 'PREMIOS',
       value: progress.prizes,
-      ...(notifyPrize ? { changeMessage: '¡Ganaste un premio! Ya tienes %@' } : {}),
+      ...(notifyPrize ? { changeMessage: data.notices ? fmt(prizeText as string) : (prizeText as string) } : {}),
     })
   }
 

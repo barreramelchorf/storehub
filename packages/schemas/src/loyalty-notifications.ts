@@ -1,0 +1,84 @@
+/**
+ * Per-program notification settings (admin "Notificaciones" section) and message rendering.
+ * Shared by the API (what the passes send) and the admin panel (prefilled text + example).
+ *
+ * Sent today: `earn` (each counted visit) and `prize` (the visit that reaches the reward).
+ * `birthday` and `inactive` are saved but NOT sent yet: they need the scheduled worker
+ * (see TECH_DEBT "Lealtad — avisos programados").
+ */
+import { z } from 'zod'
+import { rewardProgress, stampState } from './loyalty-stamps'
+
+export const NOTIFICATION_MESSAGE_MAX = 150
+
+const message = z.string().trim().max(NOTIFICATION_MESSAGE_MAX, `Máximo ${NOTIFICATION_MESSAGE_MAX} caracteres`)
+const item = z.object({ enabled: z.boolean(), message })
+
+export const loyaltyNotificationsSchema = z.object({
+  earn: item.optional(),
+  prize: item.optional(),
+  birthday: item.optional(),
+  inactive: item.extend({ days: z.number().int().min(7).max(365) }).optional(),
+})
+export type LoyaltyNotificationsInput = z.infer<typeof loyaltyNotificationsSchema>
+
+export interface NotificationSetting { enabled: boolean; message: string }
+export interface LoyaltyNotifications {
+  earn: NotificationSetting
+  prize: NotificationSetting
+  birthday: NotificationSetting
+  inactive: NotificationSetting & { days: number }
+}
+
+export const DEFAULT_NOTIFICATIONS: LoyaltyNotifications = {
+  earn: { enabled: true, message: '¡Gracias por tu visita! Llevas {progreso}.' },
+  prize: { enabled: true, message: '¡Ganaste {premio}! Muestra tu tarjeta en caja para canjearlo.' },
+  birthday: { enabled: false, message: '¡Feliz cumpleaños, {nombre}! En {negocio} te esperamos para celebrarte.' },
+  inactive: { enabled: false, days: 30, message: '{nombre}, ¡te extrañamos! Te faltan {faltan} para {premio}.' },
+}
+
+/** Variables the admin can use in a message (shown as help in the panel). */
+export const NOTIFICATION_VARIABLES = [
+  { key: '{nombre}', help: 'nombre del cliente' },
+  { key: '{negocio}', help: 'nombre de tu negocio' },
+  { key: '{progreso}', help: 'ej. "3 de 10 sellos"' },
+  { key: '{faltan}', help: 'ej. "7 sellos"' },
+  { key: '{premio}', help: 'el premio del programa' },
+] as const
+
+/** Stored value (possibly partial/old/empty) → full settings; an empty message uses the default. */
+export function resolveNotifications(raw: unknown): LoyaltyNotifications {
+  const parsed = loyaltyNotificationsSchema.safeParse(raw ?? {})
+  const v = parsed.success ? parsed.data : {}
+  const pick = <K extends keyof LoyaltyNotifications>(k: K): LoyaltyNotifications[K] => {
+    const d = DEFAULT_NOTIFICATIONS[k]
+    const s = v[k] as Partial<LoyaltyNotifications[K]> | undefined
+    return { ...d, ...(s ?? {}), message: s?.message?.trim() ? s.message.trim() : d.message }
+  }
+  return { earn: pick('earn'), prize: pick('prize'), birthday: pick('birthday'), inactive: pick('inactive') }
+}
+
+export interface NotificationContext {
+  customerName: string
+  businessName: string
+  points: number
+  rewardThreshold?: number | null
+  rewardDescription?: string | null
+}
+
+/** Replace the {variables} of a message with the card's data. Unknown {words} stay as typed. */
+export function renderNotification(template: string, ctx: NotificationContext): string {
+  const state = stampState(ctx.points, ctx.rewardThreshold)
+  const progress = rewardProgress(ctx.points, ctx.rewardThreshold)
+  const stamps = state.mode === 'stamps'
+  const unit = (n: number) => (stamps ? (n === 1 ? 'sello' : 'sellos') : (n === 1 ? 'punto' : 'puntos'))
+  const left = progress ? progress.threshold - progress.current : 0
+  const values: Record<string, string> = {
+    nombre: ctx.customerName.trim().split(/\s+/)[0] || ctx.customerName.trim(),
+    negocio: ctx.businessName,
+    progreso: progress ? `${progress.current} de ${progress.threshold} ${unit(progress.threshold)}` : `${ctx.points} ${unit(ctx.points)}`,
+    faltan: progress ? `${left} ${unit(left)}` : '',
+    premio: ctx.rewardDescription?.trim() || 'tu premio',
+  }
+  return template.replace(/\{(\w+)\}/g, (m, k: string) => (k in values ? values[k] : m)).replace(/\s{2,}/g, ' ').trim()
+}

@@ -16,7 +16,7 @@ import { buildApplePass } from '../lib/loyalty/apple-pass.js'
 import { PLACEHOLDER_PNG } from '../lib/loyalty/apple-pass.js'
 import { buildGoogleSaveUrl } from '../lib/loyalty/google-pass.js'
 import { buildPassData, loadProgramPassData, type CardRow } from '../lib/loyalty/pass-builder.js'
-import { generateMemberCode, renderStampsPng, GOOGLE_HERO } from '../lib/loyalty/card-visuals.js'
+import { generateMemberCode, renderStampsPng, renderGoogleLogoPng, GOOGLE_HERO } from '../lib/loyalty/card-visuals.js'
 import { stampState, resolveStampColors } from '@storehub/schemas'
 import { DEFAULT_BRANDING } from '../lib/loyalty/pass-data.js'
 import { isAppleConfigured, isGoogleConfigured, getWebServiceBaseUrl } from '../lib/loyalty/config.js'
@@ -390,6 +390,18 @@ export async function loyaltyPassRoutes(app: FastifyInstance) {
       filled, total: state.total, ...GOOGLE_HERO, padY: 0.12,
       colors: resolveStampColors(passData.branding, passData.branding.bgColor ?? DEFAULT_BRANDING.bgColor),
     })
+    return reply.header('Content-Type', 'image/png').header('Cache-Control', 'public, max-age=86400').send(png)
+  })
+
+  // Fallback program logo for Google (programLogo is required): one pending stamp on the stamp
+  // background, 660x660 (Google's recommended logo size; it is shown inside a circle).
+  app.get('/api/public/loyalty/logo/:file', async (request, reply) => {
+    const { file } = request.params as { file: string }
+    const m = /^([0-9a-f-]{36})\.png$/i.exec(file)
+    const passData = m ? await loadProgramPassData(m[1]) : null
+    if (!passData) return reply.code(404).send()
+    const colors = resolveStampColors(passData.branding, passData.branding.bgColor ?? DEFAULT_BRANDING.bgColor)
+    const png = await renderGoogleLogoPng(colors)
     return reply.header('Content-Type', 'image/png').header('Cache-Control', 'public, max-age=86400').send(png)
   })
 

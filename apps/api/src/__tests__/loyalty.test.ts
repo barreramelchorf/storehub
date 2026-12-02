@@ -98,7 +98,8 @@ describe('Loyalty — Google Wallet payloads', () => {
     expect(c.id).toBe('ISS.program_p1')
     expect(c.programLogo.sourceUri.uri).toMatch(/^https?:\/\/.+\/api\/public\/storage\/logo\.png$/)
     const noLogo = buildClassPayload({ ...data, branding: {} } as any, 'ISS', 'p1')
-    expect(noLogo.programLogo.sourceUri.uri).toMatch(/default-logo\.png$/)
+    // Without a logo: the program's pending stamp, versioned by colors/icon.
+    expect(noLogo.programLogo.sourceUri.uri).toMatch(/\/api\/public\/loyalty\/logo\/p1\.png\?v=[a-z0-9]+$/)
   })
   it('class PATCH: siempre manda reviewStatus UNDER_REVIEW (Google rechaza el PATCH de una clase aprobada sin él)', async () => {
     const { buildClassPayload, buildClassPatch } = await import('../lib/loyalty/google-pass.js')

@@ -83,8 +83,11 @@ export function buildClassPayload(data: ClassData, issuerId: string, programId: 
     programName: data.programName,
     reviewStatus: 'UNDER_REVIEW',
     hexBackgroundColor: data.branding.bgColor ?? DEFAULT_BRANDING.bgColor,
-    // programLogo is REQUIRED by Google; fall back to a default logo.
-    programLogo: { sourceUri: { uri: absoluteImageUrl(data.branding.logoUrl) } },
+    // programLogo is REQUIRED by Google. Without a logo: one pending stamp of the program
+    // (same fallback as the Apple pass), versioned so Google refetches when colors change.
+    programLogo: { sourceUri: { uri: data.branding.logoUrl
+      ? absoluteImageUrl(data.branding.logoUrl)
+      : programLogoUrl(programId, resolveStampColors(data.branding, data.branding.bgColor ?? DEFAULT_BRANDING.bgColor)) } },
   }
 }
 
@@ -137,6 +140,11 @@ export function buildObjectPayload(
     ...(textModulesData.length > 0 ? { textModulesData } : {}),
     ...(messages.length > 0 ? { messages } : {}),
   }
+}
+
+/** Public PNG of the fallback program logo (one pending stamp; served by loyalty-public). */
+export function programLogoUrl(programId: string, colors: StampColors): string {
+  return `${getWebServiceBaseUrl()}/api/public/loyalty/logo/${programId}.png?v=${stampImageVersion(1, colors)}`
 }
 
 /** Public PNG of the stamp grid for a program (served by loyalty-public). */
@@ -314,7 +322,7 @@ export async function buildGoogleSaveUrl(data: PassData, programId: string): Pro
 export async function updateGoogleObject(
   data: PassData,
   programId: string,
-  opts: { notify?: boolean; prizeEarned?: boolean } = {},
+  opts: { notify?: boolean; prizeEarned?: boolean; earned?: boolean } = {},
 ): Promise<boolean> {
   const cfg = getGoogleConfig()
   if (!cfg) return false
@@ -331,12 +339,11 @@ export async function updateGoogleObject(
     return false
   }
   if (notify) await addOfferMessage(obj.id, data.offer as string, token)
-  // Prize just earned (only sent from the scan that crossed the threshold, never on a
-  // re-issue): a Google message with notification, like campaigns.
-  if (opts.prizeEarned) {
-    const reward = data.rewardDescription ? `: ${data.rewardDescription}` : ''
-    await addOfferMessage(obj.id, `¡Ganaste un premio${reward}! Muéstralo en caja para canjearlo.`, token)
-  }
+  // Visit notices (only from a real scan, never on a re-issue), with the program's texts:
+  // the visit that reaches the reward sends the prize notice, other visits the visit notice.
+  // Google allows 3 notifying messages per pass per 24h (addOfferMessage degrades to TEXT).
+  const visitNotice = opts.prizeEarned ? data.notices?.prize : opts.earned ? data.notices?.earn : null
+  if (visitNotice) await addOfferMessage(obj.id, visitNotice, token)
   return true
 }
 

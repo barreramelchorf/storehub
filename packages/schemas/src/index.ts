@@ -1,5 +1,7 @@
 export * from './loyalty-stamps'
 export * from './stamp-icons'
+export * from './loyalty-notifications'
+import { loyaltyNotificationsSchema } from './loyalty-notifications'
 import { STAMP_ICON_IDS } from './stamp-icons'
 import { normalizeMemberCode } from './loyalty-stamps'
 import { z } from 'zod'
@@ -212,6 +214,8 @@ export const loyaltyProgramSchema = z.object({
     stampEmptyColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
     stampIcon: z.enum(STAMP_ICON_IDS).optional(),
   }).default({}),
+  // Which notifications the cards send and their text (see loyalty-notifications.ts).
+  notifications: loyaltyNotificationsSchema.default({}),
 })
 
 // Scan a card (cajero). The QR payload is the short member code (new passes) or the card

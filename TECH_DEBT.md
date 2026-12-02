@@ -372,6 +372,32 @@ Pendientes a resolver en siguientes iteraciones.
   confía en el del cliente) y configurar `trustProxy` en consecuencia. Mientras tanto no se
   deben agregar límites por IP en rutas nuevas.
 
+### Lealtad — avisos programados: cumpleaños y última visita  ⚠️ NO FUNCIONAN (pendiente, 2026-12-02)
+- **Qué hay:** en el programa, sección "Notificaciones" (columna `loyalty_programs.notifications`, migración
+  0029). Cada aviso se puede encender o apagar y tiene un mensaje prellenado editable con variables
+  (`{nombre}`, `{negocio}`, `{progreso}`, `{faltan}`, `{premio}`). Lógica en `packages/schemas/src/loyalty-notifications.ts`.
+- **Funcionan:** "Al comprar" (`earn`) y "Al alcanzar la recompensa" (`prize`). Se mandan desde el escaneo:
+  en Apple como `changeMessage` del contador o de PREMIOS; en Google con `addMessage` (TEXT_AND_NOTIFY,
+  máximo 3 por pase cada 24 h; si se pasa, queda como mensaje sin aviso).
+- **No funcionan:** "Cumpleaños" (`birthday`) y "Recordatorio de última visita" (`inactive`, con `days`).
+  Se guardan, pero **nada los envía**. El panel los marca "Aún no se envía".
+- **Falta:**
+  - Un proceso programado (CronJob de k8s diario, o el worker de ARCH-1) que busque las tarjetas
+    activas con `birth_date` = hoy (zona horaria de la tienda), o con `last_scan_at` más viejo que
+    `days`, y mande el aviso.
+  - Un registro de envíos (tabla) para no repetir el aviso: una vez por año en cumpleaños y una vez
+    por periodo de inactividad.
+  - El mecanismo de envío en Apple: un campo con `changeMessage: '%@'` (como "Oferta"). El valor
+    tiene que cambiar para que haya aviso.
+  - En Google: la cuota de 3 avisos por día.
+- **Decisiones pendientes:**
+  - Hora de envío.
+  - Tarjetas sin `birth_date`: hoy la fecha es opcional al registrarse.
+  - Qué hacer el 29 de febrero.
+  - ¿El recordatorio se repite si sigue sin venir?
+- **Por verificar en un iPhone real:** que el `changeMessage` sin `%@` (texto ya armado por el servidor)
+  muestre la notificación. Apple documenta que debe llevar `%@`.
+
 ### Lección: pruebas de endpoints reales y fechas en SQL crudo
 - Un `Date` dentro de ``sql`...` `` de Drizzle (postgres.js) no se serializa y rompe con HTTP 500.
   Pasó en el conteo de escaneos del día (lote `maxScansPerDay`, en staging desde 2026-11-08; no

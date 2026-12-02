@@ -79,3 +79,9 @@ export async function renderAppleLogos(colors: StampColors) {
   const [x1, x2, x3] = await Promise.all([make(1), make(2), make(3)])
   return { 'logo.png': x1, 'logo@2x.png': x2, 'logo@3x.png': x3 }
 }
+
+/** Google programLogo fallback: 660x660 (Google's recommendation; shown inside a circle). */
+export const GOOGLE_LOGO_PX = 660
+export async function renderGoogleLogoPng(colors: StampColors) {
+  return sharp(Buffer.from(buildPassIconSvg(colors, GOOGLE_LOGO_PX))).png({ compressionLevel: 9 }).toBuffer()
+}

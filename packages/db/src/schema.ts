@@ -274,6 +274,9 @@ export const loyaltyPrograms = pgTable('loyalty_programs', {
   rewardDescription: text('reward_description'),
   // branding jsonb: { logoUrl, bgColor, fgColor, labelColor }
   branding: jsonb('branding').notNull().default({}),
+  // notifications jsonb: { earn, prize, birthday, inactive } → { enabled, message[, days] }.
+  // Missing keys use the defaults in @storehub/schemas (resolveNotifications).
+  notifications: jsonb('notifications').notNull().default({}),
   createdAt: timestamp('created_at').notNull().defaultNow(),
 }, (t) => [
   index('loyalty_programs_tenant_idx').on(t.tenantId),

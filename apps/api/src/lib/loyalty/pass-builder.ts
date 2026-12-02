@@ -4,7 +4,7 @@
  */
 import { db } from '@storehub/db'
 import type { PassData, PassBranding } from './pass-data.js'
-import { earnedPrizeNow } from '@storehub/schemas'
+import { earnedPrizeNow, resolveNotifications, renderNotification } from '@storehub/schemas'
 
 export interface CardRow {
   id: string
@@ -108,6 +108,17 @@ export async function buildPassData(card: CardRow, offer?: string | null): Promi
     ? 'other'
     : earnedPrizeNow(lastTx.balanceAfter - lastTx.points, lastTx.balanceAfter, program.rewardThreshold) ? 'prize' : 'earn'
 
+  // Notification texts (program settings, with the card's data filled in).
+  const settings = resolveNotifications(program.notifications)
+  const ctx = {
+    customerName: card.customerName, businessName, points: card.points,
+    rewardThreshold: program.rewardThreshold, rewardDescription: program.rewardDescription,
+  }
+  const notices = {
+    earn: settings.earn.enabled ? renderNotification(settings.earn.message, ctx) : null,
+    prize: settings.prize.enabled ? renderNotification(settings.prize.message, ctx) : null,
+  }
+
   return {
     cardId: card.id,
     memberCode: card.memberCode,
@@ -122,6 +133,7 @@ export async function buildPassData(card: CardRow, offer?: string | null): Promi
     customerName: card.customerName,
     voided: fullCard?.status === 'voided' || fullCard?.status === 'blocked',
     lastMovement,
+    notices,
     branding,
   }
 }

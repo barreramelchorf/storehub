@@ -7,7 +7,9 @@ import { api } from '@/lib/api'
 import { QrScanner } from './QrScanner'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { PassPreview } from './PassPreview'
-import { normalizeMxPhone, MAX_STAMPS, DEFAULT_STAMP_COLORS, STAMP_ICONS, DEFAULT_STAMP_ICON, getStampIcon } from '@storehub/schemas'
+import { normalizeMxPhone, MAX_STAMPS, DEFAULT_STAMP_COLORS, STAMP_ICONS, DEFAULT_STAMP_ICON, getStampIcon,
+  resolveNotifications, renderNotification, DEFAULT_NOTIFICATIONS, NOTIFICATION_VARIABLES, NOTIFICATION_MESSAGE_MAX,
+  type LoyaltyNotifications, type NotificationContext } from '@storehub/schemas'
 
 type Tab = 'program' | 'cards' | 'scanner' | 'campaigns'
 
@@ -557,6 +559,73 @@ function ProgramTab({ token }: { token: string }) {
   )
 }
 
+type NotifKey = keyof LoyaltyNotifications
+const NOTIFICATION_ROWS: { key: NotifKey; title: string; when: string; pending?: boolean }[] = [
+  { key: 'earn', title: 'Al comprar', when: 'Cada visita que suma puntos.' },
+  { key: 'prize', title: 'Al alcanzar la recompensa', when: 'La visita con la que llega a la meta.' },
+  { key: 'birthday', title: 'Cumpleaños', when: 'El día de su cumpleaños (si lo dio al registrarse).', pending: true },
+  { key: 'inactive', title: 'Recordatorio de última visita', when: 'Cuando no viene en cierto número de días.', pending: true },
+]
+
+/** On/off + editable (prefilled) message per notice, with a live example of the final text. */
+function NotificationsSection({ value, onChange, example }: {
+  value: LoyaltyNotifications
+  onChange: (v: LoyaltyNotifications) => void
+  example: NotificationContext
+}) {
+  const input = 'w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gray-400'
+  const patch = (key: NotifKey, p: Record<string, unknown>) => onChange({ ...value, [key]: { ...value[key], ...p } })
+  return (
+    <section className="bg-white rounded-xl border border-gray-100 p-5 space-y-4">
+      <div>
+        <h4 className="text-xs font-semibold uppercase tracking-wide text-gray-400">Notificaciones</h4>
+        <p className="text-xs text-gray-400 mt-1">
+          Llegan a la pantalla del celular con el nombre de tu negocio. Puedes usar{' '}
+          {NOTIFICATION_VARIABLES.map((v, i) => (
+            <span key={v.key} title={v.help}><code className="text-gray-600">{v.key}</code>{i < NOTIFICATION_VARIABLES.length - 1 ? ', ' : '.'}</span>
+          ))}
+        </p>
+      </div>
+      {NOTIFICATION_ROWS.map(({ key, title, when, pending }) => {
+        const item = value[key]
+        const text = item.message.trim() ? item.message : DEFAULT_NOTIFICATIONS[key].message
+        return (
+          <div key={key} className="border-t border-gray-100 pt-4 space-y-2">
+            <label className="flex items-start gap-2">
+              <input type="checkbox" className="mt-1" checked={item.enabled} onChange={(e) => patch(key, { enabled: e.target.checked })} />
+              <span>
+                <span className="text-sm font-medium text-gray-700">{title}</span>
+                {pending && <span className="ml-2 rounded bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-700">Aún no se envía</span>}
+                <span className="block text-xs text-gray-400">{when}</span>
+              </span>
+            </label>
+            {item.enabled && (
+              <div className="pl-6 space-y-2">
+                {key === 'inactive' && (
+                  <label className="flex items-center gap-2 text-sm text-gray-700">
+                    Si no viene en
+                    <input type="number" min={7} max={365} value={value.inactive.days}
+                      onChange={(e) => patch('inactive', { days: Number(e.target.value) || 30 })}
+                      className="w-20 border border-gray-300 rounded-lg px-2 py-1 text-sm" />
+                    días
+                  </label>
+                )}
+                <textarea rows={2} maxLength={NOTIFICATION_MESSAGE_MAX} value={item.message}
+                  onChange={(e) => patch(key, { message: e.target.value })} className={input} />
+                <div className="flex items-start justify-between gap-3 text-xs text-gray-400">
+                  <span>Ejemplo: <span className="text-gray-600">{renderNotification(text, example)}</span></span>
+                  <button type="button" onClick={() => patch(key, { message: DEFAULT_NOTIFICATIONS[key].message })}
+                    className="shrink-0 hover:text-gray-600">Restablecer</button>
+                </div>
+              </div>
+            )}
+          </div>
+        )
+      })}
+    </section>
+  )
+}
+
 /**
  * Labeled form field. Must live at module level: defined inside ProgramForm, React saw a new
  * component type on every render and remounted the input, losing focus on every keystroke.
@@ -578,7 +647,9 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
     maxScansPerDay: program.maxScansPerDay ?? 1,
     rewardThreshold: program.rewardThreshold ?? '', rewardDescription: program.rewardDescription ?? '',
     branding: program.branding ?? {},
-  } : { name: '', active: true, pointsPerVisit: 1, welcomePoints: 1, maxScansPerDay: 1, rewardThreshold: '', rewardDescription: '', branding: {} })
+    notifications: resolveNotifications(program.notifications),
+  } : { name: '', active: true, pointsPerVisit: 1, welcomePoints: 1, maxScansPerDay: 1, rewardThreshold: '', rewardDescription: '', branding: {},
+    notifications: resolveNotifications({}) })
   const set = (patch: any) => setCurrent({ ...current, ...patch })
 
   // Store branding (for color inheritance in the preview). Same query key as the
@@ -613,6 +684,7 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
           rewardThreshold: current.rewardThreshold === '' ? null : Number(current.rewardThreshold),
           rewardDescription: current.rewardDescription === '' ? null : current.rewardDescription,
           branding: current.branding ?? {},
+          notifications: current.notifications,
         }),
       },
     ),
@@ -702,6 +774,19 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
             )}
           </div>
         </section>
+
+        {/* Notifications */}
+        <NotificationsSection
+          value={current.notifications}
+          onChange={(notifications) => set({ notifications })}
+          example={{
+            customerName: 'Ana López',
+            businessName: info?.config?.meta?.title || info?.name || 'Tu negocio',
+            points: Math.max(0, Math.min(thr || 3, 3)),
+            rewardThreshold: thr || null,
+            rewardDescription: current.rewardDescription || null,
+          }}
+        />
 
         <div className="lg:hidden bg-white rounded-xl border border-gray-100 p-5">{preview}</div>
 

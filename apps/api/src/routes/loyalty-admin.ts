@@ -76,6 +76,7 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
       rewardThreshold: data.rewardThreshold ?? null,
       rewardDescription: data.rewardDescription ?? null,
       branding: data.branding,
+      notifications: data.notifications,
     }).returning()
     void syncGoogleClassSafely(created.id, request.log)
     return reply.code(201).send(created)
@@ -101,6 +102,7 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
       rewardThreshold: data.rewardThreshold ?? null,
       rewardDescription: data.rewardDescription ?? null,
       branding: data.branding,
+      notifications: data.notifications,
     }).where(and(eq(loyaltyPrograms.id, id), eq(loyaltyPrograms.tenantId, request.tenant.id))).returning()
     if (!updated) return reply.code(404).send({ error: 'Programa no encontrado' })
     void syncGoogleClassSafely(updated.id, request.log)
@@ -140,6 +142,7 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
         rewardThreshold: data.rewardThreshold ?? null,
         rewardDescription: data.rewardDescription ?? null,
         branding: data.branding,
+        notifications: data.notifications,
       }).where(eq(loyaltyPrograms.id, existing.id)).returning()
       void syncGoogleClassSafely(updated.id, request.log)
       if (passLookChanged(existing, updated)) pushDispatcher.refreshProgram(updated.id)
@@ -155,6 +158,7 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
       rewardThreshold: data.rewardThreshold ?? null,
       rewardDescription: data.rewardDescription ?? null,
       branding: data.branding,
+      notifications: data.notifications,
     }).returning()
     void syncGoogleClassSafely(created.id, request.log)
     return reply.code(201).send(created)
@@ -375,9 +379,9 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
       note: parsed.data.via === 'phone' ? 'Visita por teléfono' : null,
     })
 
-    // Immediate pass update (background, non-blocking). Crossing the threshold also sends
-    // the "¡Ganaste un premio!" notice to Android (Apple reads it from the last movement).
-    pushDispatcher.updateCard(card.id, undefined, { prizeEarned: earnedPrizeNow(card.points, newPoints, program.rewardThreshold) })
+    // Immediate pass update (background, non-blocking). Android gets the "visit" or "prize"
+    // notice (if enabled in the program); Apple reads it from the last movement.
+    pushDispatcher.updateCard(card.id, undefined, { prizeEarned: earnedPrizeNow(card.points, newPoints, program.rewardThreshold), earned: true })
 
     return reply.send({
       card: updated,

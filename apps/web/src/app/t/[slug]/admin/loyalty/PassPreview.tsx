@@ -82,13 +82,15 @@ export function PassPreview(p: PassPreviewProps) {
   const counterValue = progress ? `${progress.current} de ${progress.threshold}` : String(p.samplePoints)
 
   // Apple without logo: the real pass uses one pending stamp as logo (see renderAppleLogos).
+  // Google without logo: the same stamp on the stamp background, shown inside a circle.
   const stampLogo = `data:image/svg+xml;utf8,${encodeURIComponent(buildPassIconSvg(colors, 34, { transparent: true }))}`
-  const Logo = ({ size, round, stampFallback }: { size: number; round?: boolean; stampFallback?: boolean }) =>
+  const stampLogoRound = `data:image/svg+xml;utf8,${encodeURIComponent(buildPassIconSvg(colors, 66))}`
+  const Logo = ({ size, round }: { size: number; round?: boolean }) =>
     logo
       // eslint-disable-next-line @next/next/no-img-element
       ? <img src={logo} alt="" style={{ height: size, width: size }} className={`object-contain ${round ? 'rounded-full bg-white' : 'rounded'}`} />
       // eslint-disable-next-line @next/next/no-img-element
-      : stampFallback ? <img src={stampLogo} alt="" style={{ height: size, width: size }} /> : null
+      : <img src={round ? stampLogoRound : stampLogo} alt="" style={{ height: size, width: size }} className={round ? 'rounded-full' : ''} />
 
   return (
     <div className="space-y-5">
@@ -110,7 +112,7 @@ export function PassPreview(p: PassPreviewProps) {
       <div>
         <div className="rounded-2xl shadow-md w-full max-w-[280px] mx-auto overflow-hidden" style={{ background: bg, color: fg }}>
           <div className="flex items-center gap-2 px-4 pt-4 mb-3">
-            <Logo size={26} stampFallback />
+            <Logo size={26} />
             <span className="text-sm font-semibold truncate">{name}</span>
           </div>
           {state.mode === 'stamps' && <Stamps svg={appleStrip} label={stampsLabel} />}
