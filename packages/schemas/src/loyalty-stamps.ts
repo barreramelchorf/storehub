@@ -121,23 +121,24 @@ export function buildStampsSvg(opts: {
   const filled = Math.max(0, Math.min(total, Math.floor(opts.filled)))
   const { rows, cols } = stampGrid(total)
   const icon = getStampIcon(colors.icon)
-  const padY = H * (opts.padY ?? 0.08)
-  const padX = W * 0.04
-  const cell = Math.min((W - 2 * padX) / cols, (H - 2 * padY) / rows)
-  const radius = cell * 0.42
-  const gridW = cell * cols
-  const gridH = cell * rows
-  const x0 = (W - gridW) / 2
-  const y0 = (H - gridH) / 2
+  // Columns spread over the full width and rows over the full height (independently), like a
+  // paper stamp card: with 2 rows the circles stay big instead of shrinking to square cells.
+  const padY = H * (opts.padY ?? 0.04)
+  const padX = W * 0.03
+  const cellW = (W - 2 * padX) / cols
+  const cellH = (H - 2 * padY) / rows
+  const radius = Math.min(cellW, cellH) * 0.47
+  const x0 = padX
+  const y0 = padY
   const parts: string[] = []
   for (let i = 0; i < total; i++) {
     const row = Math.floor(i / cols)
     const col = i % cols
     // Center a shorter last row (e.g. 7 stamps = 4 + 3).
     const inRow = row === rows - 1 ? total - cols * (rows - 1) : cols
-    const rowOffset = ((cols - inRow) * cell) / 2
-    const cx = x0 + rowOffset + col * cell + cell / 2
-    const cy = y0 + row * cell + cell / 2
+    const rowOffset = ((cols - inRow) * cellW) / 2
+    const cx = x0 + rowOffset + col * cellW + cellW / 2
+    const cy = y0 + row * cellH + cellH / 2
     parts.push(`<circle cx="${cx.toFixed(2)}" cy="${cy.toFixed(2)}" r="${radius.toFixed(2)}" fill="${colors.circle}"/>`)
     const tone = i < filled ? colors.filled : colors.empty
     const size = radius * 1.25
@@ -151,9 +152,16 @@ export function buildStampsSvg(opts: {
     `<rect width="${W}" height="${H}" fill="${colors.background}"/>${parts.join('')}</svg>`
 }
 
+/**
+ * Bump when buildStampsSvg's geometry changes: the image URL changes, so Google Wallet
+ * downloads the new picture instead of serving its cached copy.
+ * v2 (2026-12-01): columns/rows spread over the full width/height (bigger circles).
+ */
+export const STAMP_LAYOUT_VERSION = 2
+
 /** Short stable hash of the inputs that change the picture (for cache-busting URLs). */
 export function stampImageVersion(total: number, colors: StampColors): string {
-  const s = `${total}|${colors.background}|${colors.circle}|${colors.filled}|${colors.empty}|${colors.icon ?? ''}`.toLowerCase()
+  const s = `L${STAMP_LAYOUT_VERSION}|${total}|${colors.background}|${colors.circle}|${colors.filled}|${colors.empty}|${colors.icon ?? ''}`.toLowerCase()
   let h = 2166136261
   for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) }
   return (h >>> 0).toString(36)

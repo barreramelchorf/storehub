@@ -47,7 +47,7 @@ export async function renderStampsPng(opts: {
 /** The three strip sizes Apple expects in the pass bundle. */
 export async function renderAppleStrips(filled: number, total: number, colors: StampColors) {
   const make = (k: number) => renderStampsPng({
-    filled, total, colors, width: APPLE_STRIP.width * k, height: APPLE_STRIP.height * k, padY: 0.1,
+    filled, total, colors, width: APPLE_STRIP.width * k, height: APPLE_STRIP.height * k, padY: 0.04,
   })
   const [x1, x2, x3] = await Promise.all([make(1), make(2), make(3)])
   return { 'strip.png': x1, 'strip@2x.png': x2, 'strip@3x.png': x3 }

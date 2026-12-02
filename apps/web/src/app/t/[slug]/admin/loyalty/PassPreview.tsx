@@ -71,7 +71,7 @@ export function PassPreview(p: PassPreviewProps) {
   const colors = resolveStampColors({ ...p.programBranding, bgColor: bg }, bg)
   const stampsLabel = state.mode === 'stamps' ? `${state.filled} de ${state.total} sellos` : ''
   const appleStrip = state.mode === 'stamps'
-    ? buildStampsSvg({ filled: state.filled, total: state.total, colors, width: 375, height: 123, padY: 0.1 })
+    ? buildStampsSvg({ filled: state.filled, total: state.total, colors, width: 375, height: 123, padY: 0.04 })
     : ''
   const googleHero = state.mode === 'stamps'
     ? buildStampsSvg({ filled: state.filled, total: state.total, colors, width: 1032, height: 516, padY: 0.12 })
