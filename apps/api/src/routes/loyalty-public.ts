@@ -9,7 +9,7 @@ import type { FastifyInstance } from 'fastify'
 import crypto from 'node:crypto'
 import { db, loyaltyCards, loyaltyRecoveryTokens, loyaltyTransactions } from '@storehub/db'
 import { eq, and, gt, desc, isNull } from 'drizzle-orm'
-import { loyaltyEnrollSchema, loyaltyRecoverRequestSchema } from '@storehub/schemas'
+import { loyaltyEnrollSchema, loyaltyRecoverRequestSchema, loyaltyRecoverCompleteSchema, missingCardData } from '@storehub/schemas'
 import { ENROLL_IP_LIMIT, RECOVER_IP_LIMIT } from '../lib/rate-limits.js'
 import { duplicateAction, welcomePointsFor, shouldSendRecovery } from '../lib/loyalty/enroll-logic.js'
 import { buildApplePass } from '../lib/loyalty/apple-pass.js'
@@ -309,8 +309,15 @@ export async function loyaltyPublicRoutes(app: FastifyInstance) {
     if (!card) return reply.code(404).send({ error: 'Tarjeta no encontrada' })
     if (card.status !== 'active') return reply.code(410).send({ error: 'Esta tarjeta ya no está disponible. Regístrate de nuevo o contacta al negocio.' })
 
-    // Only the first name: enough for a greeting, nothing sensitive.
-    return reply.send({ customerName: card.customerName.split(' ')[0] })
+    // Only the first name (a greeting) and what the card is missing: imported cards may lack
+    // the phone or the birth year, asked for before handing out the pass.
+    const missing = missingCardData(card)
+    return reply.send({
+      customerName: card.customerName.split(' ')[0],
+      missing,
+      // Known month/day of a birthday without year, so the page can say which date we have.
+      ...(missing.birthDate && card.birthDate ? { birthMonthDay: String(card.birthDate).slice(5, 10) } : {}),
+    })
   })
 
   // Spend the recovery link and return the EXISTING card's wallet links. The claim
@@ -330,11 +337,37 @@ export async function loyaltyPublicRoutes(app: FastifyInstance) {
     if (!card) return reply.code(404).send({ error: 'Tarjeta no encontrada' })
     if (card.status !== 'active') return reply.code(410).send({ error: 'Esta tarjeta ya no está disponible. Regístrate de nuevo o contacta al negocio.' })
 
+    // Missing data (imported cards): validated BEFORE spending the token, so a typo doesn't
+    // burn the link. Only possible here: the link proves the person owns the card's email.
+    const body = loyaltyRecoverCompleteSchema.safeParse(request.body ?? {})
+    if (!body.success) return reply.code(400).send({ error: body.error.errors[0]?.message ?? 'Datos inválidos' })
+    const missing = missingCardData(card)
+    const patch: Partial<typeof loyaltyCards.$inferInsert> = {}
+    if (missing.phone) {
+      if (!body.data.customerPhone) return reply.code(400).send({ error: 'Escribe tu celular', field: 'customerPhone' })
+      // One card per phone per program (same rule as enrollment; voided cards don't count).
+      const taken = await db.query.loyaltyCards.findFirst({
+        where: (c, { eq, ne, and, sql }) => and(
+          eq(c.programId, card.programId), ne(c.id, card.id), ne(c.status, 'voided'),
+          sql`right(regexp_replace(coalesce(${c.customerPhone}, ''), '[^0-9]', '', 'g'), 10) = ${body.data.customerPhone}`,
+        ),
+        columns: { id: true },
+      })
+      if (taken) return reply.code(409).send({ error: 'Ese celular ya está en otra tarjeta. Pide ayuda en el negocio.', field: 'customerPhone' })
+      patch.customerPhone = body.data.customerPhone
+    }
+    if (missing.birthDate) {
+      if (!body.data.birthDate) return reply.code(400).send({ error: 'Escribe tu fecha de nacimiento completa', field: 'birthDate' })
+      patch.birthDate = body.data.birthDate
+      patch.birthYearUnknown = false
+    }
+
     const [claimed] = await db.update(loyaltyRecoveryTokens)
       .set({ usedAt: new Date() })
       .where(and(eq(loyaltyRecoveryTokens.id, row.id), isNull(loyaltyRecoveryTokens.usedAt), gt(loyaltyRecoveryTokens.expiresAt, new Date())))
       .returning({ id: loyaltyRecoveryTokens.id })
     if (!claimed) return reply.code(410).send({ error: 'Este enlace ya fue usado o expiró' })
+    if (Object.keys(patch).length > 0) await db.update(loyaltyCards).set(patch).where(eq(loyaltyCards.id, card.id))
 
     const base = getWebServiceBaseUrl()
     return reply.send({

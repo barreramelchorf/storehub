@@ -216,6 +216,12 @@
       "version": "7",
       "when": 1796290000000,
       "tag": "0030_add_loyalty_card_last_notice",
+      "breakpoints": true    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1796300000000,
+      "tag": "0031_add_loyalty_card_birth_year_unknown",
       "breakpoints": true
     }
   ]

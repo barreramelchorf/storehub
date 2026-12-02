@@ -3,6 +3,20 @@ import { useEffect, useState } from 'react'
 import { api } from '@/lib/api'
 import { WalletButtons } from '@/components/WalletButtons'
 
+interface RecoverInfo {
+  customerName: string
+  /** Data the card lacks (cards imported from other systems); asked before the pass. */
+  missing?: { phone: boolean; birthDate: boolean }
+  /** "MM-DD" of a birthday whose year we don't know. */
+  birthMonthDay?: string
+}
+
+const MONTHS = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre']
+function monthDayText(md: string): string {
+  const [m, d] = md.split('-').map(Number)
+  return m >= 1 && m <= 12 && d ? `${d} de ${MONTHS[m - 1]}` : ''
+}
+
 interface RecoverResult {
   customerName: string
   points: number
@@ -21,15 +35,23 @@ export function LoyaltyRecoverClient({ slug, token }: { slug: string; token: str
   const [error, setError] = useState<string | null>(null)
   const [claiming, setClaiming] = useState(false)
   const [result, setResult] = useState<RecoverResult | null>(null)
+  const [missing, setMissing] = useState<{ phone: boolean; birthDate: boolean }>({ phone: false, birthDate: false })
+  const [birthMonthDay, setBirthMonthDay] = useState('')
+  const [phone, setPhone] = useState('')
+  const [birthDate, setBirthDate] = useState('')
 
   useEffect(() => {
     let cancelled = false
     ;(async () => {
       try {
-        const res = await api<{ customerName: string }>(`/api/public/loyalty/recover/${token}`, {
+        const res = await api<RecoverInfo>(`/api/public/loyalty/recover/${token}`, {
           headers: { 'x-tenant-slug': slug },
         })
-        if (!cancelled) setFirstName(res.customerName)
+        if (!cancelled) {
+          setFirstName(res.customerName)
+          if (res.missing) setMissing(res.missing)
+          if (res.birthMonthDay) setBirthMonthDay(res.birthMonthDay)
+        }
       } catch (err: any) {
         if (!cancelled) setError(err.message ?? 'No se pudo validar el enlace')
       } finally {
@@ -46,6 +68,10 @@ export function LoyaltyRecoverClient({ slug, token }: { slug: string; token: str
       const res = await api<RecoverResult>(`/api/public/loyalty/recover/${token}`, {
         method: 'POST',
         headers: { 'x-tenant-slug': slug },
+        body: JSON.stringify({
+          ...(missing.phone ? { customerPhone: phone } : {}),
+          ...(missing.birthDate ? { birthDate } : {}),
+        }),
       })
       setResult(res)
     } catch (err: any) {
@@ -63,8 +89,11 @@ export function LoyaltyRecoverClient({ slug, token }: { slug: string; token: str
     )
   }
 
-  // Invalid/expired/used link, or a failed claim.
-  if (error && !result) {
+  const needsData = missing.phone || missing.birthDate
+  const dataReady = (!missing.phone || phone.replace(/\D/g, '').length >= 10) && (!missing.birthDate || birthDate !== '')
+
+  // Invalid/expired/used link (a data error keeps the form, shown below the fields).
+  if (error && !result && !(needsData && firstName)) {
     return (
       <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6 text-center">
         <div className="text-4xl mb-3">⚠️</div>
@@ -83,9 +112,37 @@ export function LoyaltyRecoverClient({ slug, token }: { slug: string; token: str
       <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6 text-center">
         <div className="text-4xl mb-3">👋</div>
         <h2 className="text-xl font-bold text-gray-800">¡Hola de nuevo, {firstName}!</h2>
-        <p className="text-gray-500 mt-1 mb-6">Toca el botón para recuperar tu tarjeta con tus puntos intactos.</p>
+        <p className="text-gray-500 mt-1 mb-6">
+          {needsData
+            ? 'Antes de darte tu tarjeta nueva, completa estos datos.'
+            : 'Toca el botón para recuperar tu tarjeta con tus puntos intactos.'}
+        </p>
+        {needsData && (
+          <div className="space-y-4 text-left mb-6">
+            {missing.phone && (
+              <label className="block">
+                <span className="block text-sm font-medium text-gray-700 mb-1">Celular</span>
+                <input type="tel" inputMode="numeric" autoComplete="tel" value={phone} onChange={(e) => setPhone(e.target.value)}
+                  placeholder="10 dígitos" className="w-full border border-gray-300 rounded-xl px-4 py-3 text-base" />
+              </label>
+            )}
+            {missing.birthDate && (
+              <label className="block">
+                <span className="block text-sm font-medium text-gray-700 mb-1">Fecha de nacimiento</span>
+                <input type="date" value={birthDate} onChange={(e) => setBirthDate(e.target.value)}
+                  className="w-full border border-gray-300 rounded-xl px-4 py-3 text-base" />
+                <span className="block text-xs text-gray-400 mt-1">
+                  {birthMonthDay && monthDayText(birthMonthDay)
+                    ? `Tenemos tu cumpleaños el ${monthDayText(birthMonthDay)}, pero nos falta el año. Escribe tu fecha completa.`
+                    : 'Escribe tu fecha completa.'}
+                </span>
+              </label>
+            )}
+            {error && <p className="text-sm text-red-600">{error}</p>}
+          </div>
+        )}
         <button
-          onClick={claim} disabled={claiming}
+          onClick={claim} disabled={claiming || !dataReady}
           className="w-full bg-gray-900 text-white rounded-xl py-3 font-medium hover:bg-gray-800 transition-colors disabled:opacity-50"
         >
           {claiming ? 'Recuperando…' : 'Recuperar mi tarjeta'}
