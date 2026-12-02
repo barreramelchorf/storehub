@@ -193,6 +193,38 @@ export const loyaltyRecoverRequestSchema = z.object({
   programId: z.string().uuid().optional(),
 }).refine((d) => !!d.email || !!d.phone, { message: 'Escribe tu correo o tu celular' })
 
+// Recovery link: data the card is missing, completed by the customer before getting the pass
+// (cards imported from other systems have no phone, or a birthday without the year).
+export const loyaltyRecoverCompleteSchema = z.object({
+  customerPhone: z.string().optional().transform((v, ctx) => {
+    if (v === undefined || v.trim() === '') return undefined
+    const n = normalizeMxPhone(v)
+    if (!n) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'El celular debe tener 10 dígitos' })
+      return z.NEVER
+    }
+    return n
+  }),
+  birthDate: z.string().optional().refine((v) => v === undefined || v === '' || isPlausibleBirthDate(v), {
+    message: 'Fecha de nacimiento inválida',
+  }),
+}).default({})
+
+/** YYYY-MM-DD, a real calendar date, year 1900 or later and not in the future. */
+export function isPlausibleBirthDate(v: string, today: Date = new Date()): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v)
+  if (!m) return false
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])]
+  const date = new Date(Date.UTC(y, mo - 1, d))
+  if (date.getUTCFullYear() !== y || date.getUTCMonth() !== mo - 1 || date.getUTCDate() !== d) return false
+  return y >= 1900 && date.getTime() <= today.getTime()
+}
+
+/** What a card must complete on the recovery page. */
+export function missingCardData(card: { customerPhone: string | null; birthYearUnknown: boolean }) {
+  return { phone: !card.customerPhone || card.customerPhone.trim() === '', birthDate: card.birthYearUnknown }
+}
+
 // Program config (admin)
 export const loyaltyProgramSchema = z.object({
   name: z.string().min(1).max(100),

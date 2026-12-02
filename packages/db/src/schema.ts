@@ -291,6 +291,10 @@ export const loyaltyCards = pgTable('loyalty_cards', {
   customerEmail: text('customer_email'),
   customerPhone: text('customer_phone'),
   birthDate: date('birth_date'),
+  // true = only month/day are known (cards imported from systems without the year): birth_date
+  // holds a placeholder year, the birthday notice uses month/day only, and the recovery page
+  // asks the customer for the full date.
+  birthYearUnknown: boolean('birth_year_unknown').notNull().default(false),
   points: integer('points').notNull().default(0),
   totalVisits: integer('total_visits').notNull().default(0),
   serialNumber: text('serial_number').notNull().unique(),
