@@ -32,6 +32,11 @@ proyecto, para retomar sin perder contexto. Para el arranque rápido ver
 - **Staging (sin promover):** notificaciones de iPhone con `organizationName` = nombre del negocio y, sin logo,
   `icon.png` dibujado con el icono de sellos (`buildPassIconSvg`, `renderAppleIcons`). La subida de logo (B5)
   sigue pendiente y, cuando exista, el logo reemplaza este icono.
+  Sin logo, `logo.png` también es el sello pendiente (transparente): iOS usa el logo en la notificación, así que
+  con el PNG transparente salía un cuadro negro. Confirmado por el usuario en su iPhone (2026-12-02).
+- **Staging también arregla un bug que ya está en prod desde v0.42.0:** el formulario de programa perdía el foco en
+  cada tecla (`Field` definido dentro de `ProgramForm`). Probado en staging con Chrome. Siguiente tag: v0.44.0.
+- Google: `programLogo` sin logo sigue siendo el PNG transparente (`/api/public/loyalty/default-logo.png`). Pendiente decidir.
 - Prod: **v0.42.0**. Staging: prod + sellos más grandes y tira de Apple a 375x144 pt (los iPhone actuales recortaban
   los lados de la de 375x123; `STAMP_LAYOUT_VERSION = 3`). Ver TECH_DEBT "Lealtad — contador de sellos".
 - PENDIENTE INMEDIATO: el usuario revisa su tarjeta en staging; si la aprueba ("promueve a prod"): tag `v0.43.0`
