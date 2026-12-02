@@ -4,7 +4,8 @@ import {
   stampState, stampGrid, buildStampsSvg, resolveStampColors, stampImageVersion, DEFAULT_STAMP_COLORS,
   normalizeMemberCode, MEMBER_CODE_ALPHABET, loyaltyScanSchema, rewardProgress, earnedPrizeNow,
 } from '@storehub/schemas'
-import { generateMemberCode, renderAppleStrips, renderStampsPng, GOOGLE_HERO } from '../lib/loyalty/card-visuals.js'
+import { generateMemberCode, renderAppleStrips, renderAppleIcons, renderStampsPng, GOOGLE_HERO } from '../lib/loyalty/card-visuals.js'
+import { buildPassIconSvg } from '@storehub/schemas'
 
 const colors = { background: '#E6A9A9', ...DEFAULT_STAMP_COLORS }
 
@@ -127,5 +128,21 @@ describe('ícono de los sellos', () => {
     const base = { name: 'P', pointsPerVisit: 1 }
     expect(loyaltyProgramSchema.safeParse({ ...base, branding: { stampIcon: 'coffee' } }).success).toBe(true)
     expect(loyaltyProgramSchema.safeParse({ ...base, branding: { stampIcon: '<svg onload=x>' } }).success).toBe(false)
+  })
+})
+
+describe('icono del pase (notificaciones) cuando no hay logo', () => {
+  const colors = resolveStampColors({ stampIcon: 'coffee-bean', stampCircleColor: '#A87A00', stampFilledColor: '#553A00' }, '#96D35F')
+  it('usa el icono de sellos sobre el color del círculo', () => {
+    const svg = buildPassIconSvg(colors, 38)
+    expect(svg).toContain('fill="#A87A00"')
+    expect(svg).toContain('fill="#553A00"')
+  })
+  it('Apple: icon 1x/2x/3x a 38x38 pt', async () => {
+    const icons = await renderAppleIcons(colors)
+    for (const [name, k] of [['icon.png', 1], ['icon@2x.png', 2], ['icon@3x.png', 3]] as const) {
+      const m = await sharp(icons[name]).metadata()
+      expect([m.format, m.width, m.height]).toEqual(['png', 38 * k, 38 * k])
+    }
   })
 })

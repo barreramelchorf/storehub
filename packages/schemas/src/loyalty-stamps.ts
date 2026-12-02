@@ -155,6 +155,24 @@ export function buildStampsSvg(opts: {
 }
 
 /**
+ * Square app-style icon from the program's stamp icon: circle color as the background and the
+ * icon in the "filled" color. Used as the pass icon (lock-screen notifications) when the
+ * program has no logo. iOS rounds the corners itself, so the square is filled edge to edge.
+ */
+export function buildPassIconSvg(colors: StampColors, size: number): string {
+  const icon = getStampIcon(colors.icon)
+  const inner = size * 0.62
+  const k = inner / icon.viewBox
+  const off = ((size - inner) / 2).toFixed(2)
+  const paint = icon.stroke
+    ? `fill="none" stroke="${colors.filled}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"`
+    : `fill="${colors.filled}"`
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">` +
+    `<rect width="${size}" height="${size}" fill="${colors.circle}"/>` +
+    `<g transform="translate(${off} ${off}) scale(${k.toFixed(5)})" ${paint}>${icon.body}</g></svg>`
+}
+
+/**
  * Bump when buildStampsSvg's geometry changes: the image URL changes, so Google Wallet
  * downloads the new picture instead of serving its cached copy.
  * v2 (2026-12-01): columns/rows spread over the full width/height (bigger circles).

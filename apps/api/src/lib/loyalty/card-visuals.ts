@@ -7,7 +7,7 @@
 import crypto from 'node:crypto'
 import sharp from 'sharp'
 import {
-  MEMBER_CODE_ALPHABET, MEMBER_CODE_LENGTH, buildStampsSvg, type StampColors,
+  MEMBER_CODE_ALPHABET, MEMBER_CODE_LENGTH, buildStampsSvg, buildPassIconSvg, type StampColors,
 } from '@storehub/schemas'
 
 /** Random member code (8 chars of Crockford base32 → 32^8 ≈ 1.1e12 combinations). */
@@ -54,4 +54,15 @@ export async function renderAppleStrips(filled: number, total: number, colors: S
   })
   const [x1, x2, x3] = await Promise.all([make(1), make(2), make(3)])
   return { 'strip.png': x1, 'strip@2x.png': x2, 'strip@3x.png': x3 }
+}
+
+/**
+ * Pass icon (shown in lock-screen notifications) when the program has no logo: the stamp icon
+ * on a square of the circle color. Apple: icon 38x38 pt, provided at 1x/2x/3x.
+ */
+export const APPLE_ICON_PT = 38
+export async function renderAppleIcons(colors: StampColors) {
+  const make = (k: number) => sharp(Buffer.from(buildPassIconSvg(colors, APPLE_ICON_PT * k))).png({ compressionLevel: 9 }).toBuffer()
+  const [x1, x2, x3] = await Promise.all([make(1), make(2), make(3)])
+  return { 'icon.png': x1, 'icon@2x.png': x2, 'icon@3x.png': x3 }
 }
