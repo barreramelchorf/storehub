@@ -28,6 +28,21 @@ proyecto, para retomar sin perder contexto. Para el arranque rápido ver
 
 ## ESTADO AL 2026-12-01 (leer primero)
 
+- **Prod v0.44.0** (2026-12-02, tag sobre `454754c`). Respaldo previo en `~/storehub-backups/20261202-1214-prod-pre-v0.44.0/`
+  (también en el VPS). Incluye:
+  - Notificaciones con el nombre del negocio.
+  - Sello pendiente como icono y logo de respaldo (Apple y Google).
+  - Arreglo del foco del formulario.
+  - Sección Notificaciones (migración 0029).
+  - Imágenes de Google con nombre por contenido.
+  - Limpieza de imágenes sin uso; se quitó la ruta vieja de sellos.
+- Verificado en prod:
+  - Durante el rollout convivieron 1 pod v0.44.0 con 2 v0.43.0, y la clase de Google quedó con el logo
+    `loyalty-assets/...` y en `approved`, sin errores.
+  - 7 tarjetas re-emitidas (9 iPhone).
+  - Las sincronizaciones exitosas no aparecen en los registros: prod usa `LOG_LEVEL=warn`.
+  - La HPA del API subió a 6 por el CPU de arranque de `tsx` (TECH_DEBT "Pre-compilar TypeScript del API").
+
 - **Prod v0.43.0** (2026-12-01): tira de Apple 375x144 pt. Respaldo previo en `~/storehub-backups/20261201-2341-prod-pre-v0.43.0/`. 7 tarjetas re-emitidas.
 - **Staging (sin promover):** notificaciones de iPhone con `organizationName` = nombre del negocio y, sin logo,
   `icon.png` dibujado con el icono de sellos (`buildPassIconSvg`, `renderAppleIcons`). La subida de logo (B5)
