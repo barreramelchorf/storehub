@@ -5,3 +5,10 @@ dist/
 .next/
 .turbo/
 *.log
+
+# Customer data exports (e.g. WonCards migration) must never enter the repo (it is public).
+# Keep them outside the repo, e.g. ~/Documents/woncards_migracion/.
+woncards*
+*.xlsx
+~$*
+/*.csv
