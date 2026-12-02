@@ -13,8 +13,10 @@ vi.mock('../lib/loyalty/pass-builder.js', () => ({
   loadProgramPassData: vi.fn(async (id: string) => (id === 'missing' ? null : programData)),
 }))
 vi.mock('@storehub/db', () => ({ db: {} }))
+const LOGO = 'https://storehub.test/api/public/storage/loyalty-assets/0123456789abcdef0123456789abcdef.png'
+vi.mock('../lib/loyalty/wallet-assets.js', () => ({ googleFallbackLogoUrl: async () => LOGO, googleHeroUrl: async () => null }))
 
-const { syncGoogleClass, syncGoogleClassSafely, classFieldsDiffer, buildClassPayload, buildGoogleSaveUrl, updateGoogleObject } =
+const { syncGoogleClass, syncGoogleClassSafely, isTransientGoogleError, classFieldsDiffer, buildClassPayload, buildGoogleSaveUrl, updateGoogleObject } =
   await import('../lib/loyalty/google-pass.js')
 const { resolveProgramPassData } = await vi.importActual<typeof import('../lib/loyalty/pass-builder.js')>('../lib/loyalty/pass-builder.js')
 
@@ -47,7 +49,7 @@ beforeAll(async () => {
 })
 afterEach(() => vi.unstubAllGlobals())
 
-const desired = () => buildClassPayload(programData as any, 'ISS', 'p1')
+const desired = () => buildClassPayload(programData as any, 'ISS', 'p1', { logoUri: LOGO })
 const approvedInSync = () => ({ ...desired(), reviewStatus: 'APPROVED' })
 
 describe('classFieldsDiffer', () => {
@@ -142,5 +144,23 @@ describe('updateGoogleObject: avisos de visita con los textos del programa', () 
     expect(messages()).toEqual([])
     fakeGoogle(null); await updateGoogleObject(card as any, 'p1')
     expect(messages()).toEqual([])
+  })
+})
+
+describe('reintentos de la sincronización (solo fallas pasajeras)', () => {
+  const log = { info: vi.fn(), error: vi.fn() }
+  it('clasifica: 5xx/429/red se reintentan; 4xx no', () => {
+    expect(isTransientGoogleError(new Error('Google Wallet: actualizar clase falló (503) x'))).toBe(true)
+    expect(isTransientGoogleError(new Error('Google Wallet: actualizar clase falló (429) x'))).toBe(true)
+    expect(isTransientGoogleError(new Error('fetch failed'))).toBe(true)
+    expect(isTransientGoogleError(new Error('Google Wallet: actualizar clase falló (400) Image cannot be loaded'))).toBe(false)
+  })
+  it('un 503 se reintenta hasta lograrlo; un 400 no se reintenta', async () => {
+    fakeGoogle({ ...approvedInSync(), issuerName: 'Viejo' }, { patchStatus: 503 })
+    await syncGoogleClassSafely('p1', log, [0, 0])
+    expect(classCalls('PATCH').length).toBe(3)
+    fakeGoogle({ ...approvedInSync(), issuerName: 'Viejo' }, { patchStatus: 400 })
+    await syncGoogleClassSafely('p1', log, [0, 0])
+    expect(classCalls('PATCH').length).toBe(1)
   })
 })

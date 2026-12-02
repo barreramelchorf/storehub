@@ -36,11 +36,9 @@ proyecto, para retomar sin perder contexto. Para el arranque rápido ver
   con el PNG transparente salía un cuadro negro. Confirmado por el usuario en su iPhone (2026-12-02).
 - **Staging también arregla un bug que ya está en prod desde v0.42.0:** el formulario de programa perdía el foco en
   cada tecla (`Field` definido dentro de `ProgramForm`). Probado en staging con Chrome. Siguiente tag: v0.44.0.
-- Google: sin logo, `programLogo` = sello pendiente (`/api/public/loyalty/logo/:programId.png?v=`); la clase se
-  re-sincroniza (pasa a UNDER_REVIEW) al arrancar el API. **Ojo al promover:** la sincronización del arranque
-  falla con "Image cannot be loaded", porque Google pide el logo mientras el tráfico todavía va a los pods
-  viejos, que no tienen la ruta (pasó en staging). Después del rollout, correr `syncGoogleClass` por programa
-  dentro del pod. En staging eso dejó `updated` en las 3 clases.
+- Google: sin logo, `programLogo` = sello pendiente. Las imágenes de Google (logo de respaldo y sellos)
+  ahora son archivos con nombre por contenido en Garage (`wallet-assets.ts`, TECH_DEBT "imágenes de Google con
+  nombre por contenido"): no dependen de qué pod atienda durante un despliegue. Ya no hace falta sincronizar a mano.
 - Programa → sección **Notificaciones** (migración 0029 `loyalty_programs.notifications`). Compra y premio funcionan
   con texto editable. Cumpleaños y última visita se guardan pero **no se envían** (TECH_DEBT "avisos programados").
 - Prod: **v0.42.0**. Staging: prod + sellos más grandes y tira de Apple a 375x144 pt (los iPhone actuales recortaban

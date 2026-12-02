@@ -16,8 +16,9 @@
 import { SignJWT, importPKCS8 } from 'jose'
 import { getGoogleConfig, getWebServiceBaseUrl } from './config.js'
 import { type PassData, DEFAULT_BRANDING } from './pass-data.js'
-import { stampState, rewardProgress, resolveStampColors, stampImageVersion, type StampColors } from '@storehub/schemas'
+import { stampState, rewardProgress } from '@storehub/schemas'
 import type { ProgramPassData } from './pass-builder.js'
+import { googleFallbackLogoUrl, googleHeroUrl } from './wallet-assets.js'
 
 /** What the class needs: program-level content only (no card). */
 type ClassData = Pick<ProgramPassData, 'programName' | 'businessName' | 'branding'>
@@ -76,7 +77,21 @@ export function absoluteImageUrl(url: string | undefined | null): string {
   return `${base}${url.startsWith('/') ? '' : '/'}${url}`
 }
 
-export function buildClassPayload(data: ClassData, issuerId: string, programId: string) {
+/**
+ * Image URLs Google will download, resolved (and, for generated images, already uploaded to
+ * storage) BEFORE the payload is sent. See wallet-assets.ts for why.
+ */
+export interface ClassImages { logoUri: string }
+export interface ObjectImages { heroUri: string | null }
+
+export async function resolveClassImages(data: ClassData): Promise<ClassImages> {
+  return { logoUri: data.branding.logoUrl ? absoluteImageUrl(data.branding.logoUrl) : await googleFallbackLogoUrl(data.branding) }
+}
+export async function resolveObjectImages(data: PassData): Promise<ObjectImages> {
+  return { heroUri: await googleHeroUrl(data.points, data.rewardThreshold, data.branding) }
+}
+
+export function buildClassPayload(data: ClassData, issuerId: string, programId: string, images: ClassImages) {
   return {
     id: classId(issuerId, programId),
     issuerName: data.businessName,
@@ -84,10 +99,8 @@ export function buildClassPayload(data: ClassData, issuerId: string, programId: 
     reviewStatus: 'UNDER_REVIEW',
     hexBackgroundColor: data.branding.bgColor ?? DEFAULT_BRANDING.bgColor,
     // programLogo is REQUIRED by Google. Without a logo: one pending stamp of the program
-    // (same fallback as the Apple pass), versioned so Google refetches when colors change.
-    programLogo: { sourceUri: { uri: data.branding.logoUrl
-      ? absoluteImageUrl(data.branding.logoUrl)
-      : programLogoUrl(programId, resolveStampColors(data.branding, data.branding.bgColor ?? DEFAULT_BRANDING.bgColor)) } },
+    // (same fallback as the Apple pass), a content-addressed file (see resolveClassImages).
+    programLogo: { sourceUri: { uri: images.logoUri } },
   }
 }
 
@@ -95,6 +108,7 @@ export function buildObjectPayload(
   data: PassData,
   issuerId: string,
   programId: string,
+  images: ObjectImages,
   opts: { omitMessages?: boolean } = {},
 ) {
   // Same rule as Apple: progress toward the next prize + prizes waiting (Google's native
@@ -118,10 +132,10 @@ export function buildObjectPayload(
     })
   }
   // Per-card hero image with the stamp grid (Google shows object.heroImage, else the
-  // class one). The URL changes with the stamp count and the colors, so Google fetches
-  // the new picture instead of reusing a cached one.
-  const heroImage = state.mode === 'stamps'
-    ? { sourceUri: { uri: stampsImageUrl(programId, state.filled, state.total, resolveStampColors(data.branding, data.branding.bgColor ?? DEFAULT_BRANDING.bgColor)) },
+  // class one). Content-addressed URL: a different drawing is a different URL, so Google
+  // fetches the new picture instead of reusing a cached one.
+  const heroImage = state.mode === 'stamps' && images.heroUri
+    ? { sourceUri: { uri: images.heroUri },
         contentDescription: { defaultValue: { language: 'es', value: `${state.filled} de ${state.total} sellos` } } }
     : undefined
   return {
@@ -142,15 +156,6 @@ export function buildObjectPayload(
   }
 }
 
-/** Public PNG of the fallback program logo (one pending stamp; served by loyalty-public). */
-export function programLogoUrl(programId: string, colors: StampColors): string {
-  return `${getWebServiceBaseUrl()}/api/public/loyalty/logo/${programId}.png?v=${stampImageVersion(1, colors)}`
-}
-
-/** Public PNG of the stamp grid for a program (served by loyalty-public). */
-export function stampsImageUrl(programId: string, filled: number, total: number, colors: StampColors): string {
-  return `${getWebServiceBaseUrl()}/api/public/loyalty/stamps/${programId}/${filled}.png?v=${stampImageVersion(total, colors)}`
-}
 
 async function apiRequest(method: string, path: string, token: string, body?: unknown) {
   return fetch(`${WALLET_API}${path}`, {
@@ -176,7 +181,7 @@ async function failIfNotOk(res: Response, what: string) {
  * syncGoogleClass, run when a program is saved and at API startup.
  */
 async function ensureClassExists(data: ClassData, issuerId: string, programId: string, token: string) {
-  const payload = buildClassPayload(data, issuerId, programId)
+  const payload = buildClassPayload(data, issuerId, programId, await resolveClassImages(data))
   const getRes = await apiRequest('GET', `/loyaltyClass/${payload.id}`, token)
   if (getRes.status === 404) {
     await failIfNotOk(await apiRequest('POST', '/loyaltyClass', token, payload), 'crear clase')
@@ -229,7 +234,7 @@ export async function syncGoogleClass(programId: string): Promise<ClassSyncResul
   const token = await getAccessToken()
   if (!token) throw new Error('Google Wallet: no se pudo obtener access token (revisar service account)')
 
-  const desired = buildClassPayload(data, cfg.issuerId, programId)
+  const desired = buildClassPayload(data, cfg.issuerId, programId, await resolveClassImages(data))
   const getRes = await apiRequest('GET', `/loyaltyClass/${desired.id}`, token)
   if (getRes.status === 404) {
     await failIfNotOk(await apiRequest('POST', '/loyaltyClass', token, desired), 'crear clase')
@@ -244,17 +249,44 @@ export async function syncGoogleClass(programId: string): Promise<ClassSyncResul
 
 type Logger = { info: (obj: object, msg: string) => void; error: (obj: object, msg: string) => void }
 
-/** Sync one program's class, logging the outcome. Never throws (program save must not fail). */
-export async function syncGoogleClassSafely(programId: string, log: Logger): Promise<void> {
-  try {
-    const result = await syncGoogleClass(programId)
-    if (result.status !== 'skipped' && result.status !== 'unchanged') {
-      log.info({ programId, ...result }, 'google wallet: clase sincronizada')
+/**
+ * Transient = worth retrying: Google 5xx/429, or no HTTP answer at all (network, storage).
+ * A 4xx means the request itself is wrong; retrying would fail the same way.
+ */
+export function isTransientGoogleError(err: unknown): boolean {
+  const m = /falló \((\d{3})\)/.exec(err instanceof Error ? err.message : String(err))
+  if (!m) return true
+  const status = Number(m[1])
+  return status >= 500 || status === 429
+}
+
+/**
+ * Sync one program's class, logging the outcome. Never throws (program save must not fail).
+ * `retryDelaysMs`: waits before each retry of a transient failure (startup uses it; a
+ * program save does not, the admin can save again).
+ */
+export async function syncGoogleClassSafely(programId: string, log: Logger, retryDelaysMs: number[] = []): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const result = await syncGoogleClass(programId)
+      if (result.status !== 'skipped' && result.status !== 'unchanged') {
+        log.info({ programId, attempt, ...result }, 'google wallet: clase sincronizada')
+      }
+      return
+    } catch (err) {
+      const delay = retryDelaysMs[attempt]
+      if (delay === undefined || !isTransientGoogleError(err)) {
+        log.error({ err, programId, attempt }, 'google wallet: no se pudo sincronizar la clase')
+        return
+      }
+      log.info({ programId, attempt, delay }, 'google wallet: falla pasajera al sincronizar la clase, se reintenta')
+      await new Promise((r) => setTimeout(r, delay))
     }
-  } catch (err) {
-    log.error({ err, programId }, 'google wallet: no se pudo sincronizar la clase')
   }
 }
+
+/** Startup retries for transient failures: 5 s, 30 s, 2 min. */
+export const STARTUP_SYNC_RETRY_MS = [5_000, 30_000, 120_000]
 
 /**
  * Sync the classes of every program of tenants with the loyalty add-on on. Run once at
@@ -269,7 +301,7 @@ export async function syncAllGoogleClasses(log: Logger): Promise<void> {
   if (enabled.size === 0) return
   const programs = await db.query.loyaltyPrograms.findMany({ columns: { id: true, tenantId: true } })
   for (const p of programs) {
-    if (enabled.has(p.tenantId)) await syncGoogleClassSafely(p.id, log)
+    if (enabled.has(p.tenantId)) await syncGoogleClassSafely(p.id, log, STARTUP_SYNC_RETRY_MS)
   }
 }
 
@@ -284,7 +316,7 @@ export async function buildGoogleSaveUrl(data: PassData, programId: string): Pro
   const token = await getAccessToken()
   if (!token) throw new Error('Google Wallet: no se pudo obtener access token (revisar service account)')
   await ensureClassExists(data, cfg.issuerId, programId, token)
-  const obj = buildObjectPayload(data, cfg.issuerId, programId)
+  const obj = buildObjectPayload(data, cfg.issuerId, programId, await resolveObjectImages(data))
   const getRes = await apiRequest('GET', `/loyaltyObject/${obj.id}`, token)
   if (getRes.status === 404) {
     await failIfNotOk(await apiRequest('POST', '/loyaltyObject', token, obj), 'crear objeto')
@@ -329,7 +361,7 @@ export async function updateGoogleObject(
   const token = await getAccessToken()
   if (!token) return false
   const notify = !!opts.notify && !!data.offer && data.offer.length > 0
-  const obj = buildObjectPayload(data, cfg.issuerId, programId, { omitMessages: notify })
+  const obj = buildObjectPayload(data, cfg.issuerId, programId, await resolveObjectImages(data), { omitMessages: notify })
   const res = await apiRequest('PATCH', `/loyaltyObject/${obj.id}`, token, obj)
   // 404 = the customer never saved the pass to Google Wallet; not an error.
   if (!res.ok) {

@@ -372,6 +372,21 @@ Pendientes a resolver en siguientes iteraciones.
   confía en el del cliente) y configurar `trustProxy` en consecuencia. Mientras tanto no se
   deben agregar límites por IP en rutas nuevas.
 
+### Lealtad — imágenes de Google con nombre por contenido (2026-12-02)
+- **Problema que resuelve ("version skew").** Google descarga el logo y los sellos de Android de nosotros. En un
+  despliegue gradual, la descarga puede caer en un pod viejo:
+  - Si la ruta no existe en el pod viejo, Google rechaza el cambio ("Image cannot be loaded"). Pasó en staging.
+  - Si la ruta existe pero el dibujo cambió, Google guarda la imagen vieja bajo la URL nueva, sin error.
+- **Solución.** `lib/loyalty/wallet-assets.ts`:
+  - Se dibuja el PNG, se sube a Garage como `loyalty-assets/<sha256>.png` y solo después se le pasa la URL
+    a Google (`/api/public/storage/...`, ruta que tienen todas las versiones).
+  - Mismo dibujo = misma URL.
+  - Reintentos (5 s, 30 s, 2 min) solo para fallas pasajeras de Google (5xx/429/red), al arrancar.
+- **Pendiente:**
+  - Borrar de Garage los archivos que ya no use ninguna clase ni tarjeta (pocos KB cada uno).
+  - Quitar la ruta vieja `/api/public/loyalty/stamps/:programId/:n.png` cuando todas las tarjetas de Google
+    hayan sido re-emitidas (las de prod la usan hasta entonces).
+
 ### Lealtad — avisos programados: cumpleaños y última visita  ⚠️ NO FUNCIONAN (pendiente, 2026-12-02)
 - **Qué hay:** en el programa, sección "Notificaciones" (columna `loyalty_programs.notifications`, migración
   0029). Cada aviso se puede encender o apagar y tiene un mensaje prellenado editable con variables

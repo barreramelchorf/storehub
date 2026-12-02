@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, beforeEach } from 'vitest'
 import {
   businessDate,
   canEarnToday,
@@ -92,51 +92,67 @@ describe('Loyalty — Google Wallet payloads', () => {
     points: 3, rewardThreshold: 10, rewardDescription: 'Café gratis', offer: null,
     customerName: 'Ana', branding: { logoUrl: '/api/public/storage/logo.png', bgColor: '#112233' },
   }
+  // Generated images go to a fake object store (wallet-assets.ts): content-addressed URLs.
+  const stored = new Map<string, Buffer>()
+  beforeEach(async () => {
+    stored.clear()
+    const { setAssetStoreForTests } = await import('../lib/loyalty/wallet-assets.js')
+    setAssetStoreForTests({ exists: async (k) => stored.has(k), put: async (k, b) => { stored.set(k, b) } })
+  })
+  const ASSET = /\/api\/public\/storage\/loyalty-assets\/[0-9a-f]{32}\.png$/
+  const cls = async (d: any) => {
+    const { buildClassPayload, resolveClassImages } = await import('../lib/loyalty/google-pass.js')
+    return buildClassPayload(d, 'ISS', 'p1', await resolveClassImages(d))
+  }
+  const obj = async (d: any, opts?: { omitMessages?: boolean }) => {
+    const { buildObjectPayload, resolveObjectImages } = await import('../lib/loyalty/google-pass.js')
+    return buildObjectPayload(d, 'ISS', 'p1', await resolveObjectImages(d), opts) as any
+  }
   it('class: logo relativo se vuelve absoluto y siempre hay programLogo', async () => {
-    const { buildClassPayload } = await import('../lib/loyalty/google-pass.js')
-    const c = buildClassPayload(data as any, 'ISS', 'p1')
+    const c = await cls(data)
     expect(c.id).toBe('ISS.program_p1')
     expect(c.programLogo.sourceUri.uri).toMatch(/^https?:\/\/.+\/api\/public\/storage\/logo\.png$/)
-    const noLogo = buildClassPayload({ ...data, branding: {} } as any, 'ISS', 'p1')
-    // Without a logo: the program's pending stamp, versioned by colors/icon.
-    expect(noLogo.programLogo.sourceUri.uri).toMatch(/\/api\/public\/loyalty\/logo\/p1\.png\?v=[a-z0-9]+$/)
+    expect(stored.size).toBe(0) // the store's own logo is used as is
+    const noLogo = await cls({ ...data, branding: {} })
+    // Without a logo: the program's pending stamp, uploaded BEFORE the URL is returned.
+    expect(noLogo.programLogo.sourceUri.uri).toMatch(ASSET)
+    expect(stored.has(noLogo.programLogo.sourceUri.uri.split('/storage/')[1])).toBe(true)
   })
   it('class PATCH: siempre manda reviewStatus UNDER_REVIEW (Google rechaza el PATCH de una clase aprobada sin él)', async () => {
-    const { buildClassPayload, buildClassPatch } = await import('../lib/loyalty/google-pass.js')
-    const patch = buildClassPatch(buildClassPayload(data as any, 'ISS', 'p1'))
+    const { buildClassPatch } = await import('../lib/loyalty/google-pass.js')
+    const patch = buildClassPatch(await cls(data))
     expect(patch.reviewStatus).toBe('UNDER_REVIEW')
     expect(patch.id).toBe('ISS.program_p1')
     expect(patch.programLogo.sourceUri.uri).toBeTruthy()
   })
   it('object: meta de hasta 10 = Sellos x de N + Premios + imagen por tarjeta + código corto', async () => {
-    const { buildObjectPayload } = await import('../lib/loyalty/google-pass.js')
-    const o = buildObjectPayload({ ...data, memberCode: 'XA7K9Q2M', offer: '2x1' } as any, 'ISS', 'p1') as any
+    const o = await obj({ ...data, memberCode: 'XA7K9Q2M', offer: '2x1' })
     expect(o.id).toBe('ISS.card_c1')
     expect(o.loyaltyPoints).toEqual({ label: 'Sellos', balance: { string: '3 de 10' } })
     expect(o.secondaryLoyaltyPoints).toEqual({ label: 'Premios', balance: { int: 0 } })
-    expect(o.heroImage.sourceUri.uri).toMatch(/\/api\/public\/loyalty\/stamps\/p1\/3\.png\?v=[0-9a-z]+$/)
+    expect(o.heroImage.sourceUri.uri).toMatch(ASSET)
     expect(o.barcode).toEqual({ type: 'QR_CODE', value: 'XA7K9Q2M', alternateText: 'XA7K9Q2M' })
     expect(o.accountId).toBe('XA7K9Q2M')
     expect(o.textModulesData[0]).toEqual({ id: 'reward', header: 'Premio', body: 'Café gratis (10 sellos)' })
     expect(o.messages[0].body).toBe('2x1')
-    const silent = buildObjectPayload({ ...data, memberCode: 'XA7K9Q2M', offer: '2x1' } as any, 'ISS', 'p1', { omitMessages: true }) as any
+    const silent = await obj({ ...data, memberCode: 'XA7K9Q2M', offer: '2x1' }, { omitMessages: true })
     expect(silent.messages).toBeUndefined()
   })
   it('object: al completar la meta suma un premio y el contador reinicia', async () => {
-    const { buildObjectPayload } = await import('../lib/loyalty/google-pass.js')
-    const o = buildObjectPayload({ ...data, memberCode: 'XA7K9Q2M', points: 12 } as any, 'ISS', 'p1') as any
+    const o = await obj({ ...data, memberCode: 'XA7K9Q2M', points: 12 })
     expect(o.loyaltyPoints.balance.string).toBe('2 de 10')
     expect(o.secondaryLoyaltyPoints.balance.int).toBe(1)
-    expect(o.heroImage.sourceUri.uri).toContain('/stamps/p1/2.png')
+    // Same drawing as 2 points (2 of 10) → same file; 3 points → a different one.
+    expect(o.heroImage.sourceUri.uri).toBe((await obj({ ...data, memberCode: 'X', points: 2 })).heroImage.sourceUri.uri)
+    expect(o.heroImage.sourceUri.uri).not.toBe((await obj({ ...data, memberCode: 'X', points: 3 })).heroImage.sourceUri.uri)
   })
   it('object: meta mayor a 10 = misma lógica con Puntos y sin imagen; sin meta = solo Puntos', async () => {
-    const { buildObjectPayload } = await import('../lib/loyalty/google-pass.js')
-    const big = buildObjectPayload({ ...data, memberCode: 'XA7K9Q2M', points: 32, rewardThreshold: 20 } as any, 'ISS', 'p1') as any
+    const big = await obj({ ...data, memberCode: 'XA7K9Q2M', points: 32, rewardThreshold: 20 })
     expect(big.loyaltyPoints).toEqual({ label: 'Puntos', balance: { string: '12 de 20' } })
     expect(big.secondaryLoyaltyPoints.balance.int).toBe(1)
     expect(big.heroImage).toBeUndefined()
     expect(big.textModulesData[0].body).toBe('Café gratis (20 puntos)')
-    const none = buildObjectPayload({ ...data, memberCode: 'XA7K9Q2M', rewardThreshold: null } as any, 'ISS', 'p1') as any
+    const none = await obj({ ...data, memberCode: 'XA7K9Q2M', rewardThreshold: null })
     expect(none.loyaltyPoints).toEqual({ label: 'Puntos', balance: { int: 3 } })
     expect(none.secondaryLoyaltyPoints).toBeUndefined()
     expect(none.heroImage).toBeUndefined()
