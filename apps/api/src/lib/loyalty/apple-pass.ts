@@ -17,7 +17,7 @@ import { PKPass } from 'passkit-generator'
 import { getAppleConfig, getWebServiceBaseUrl } from './config.js'
 import { fetchLogoBuffer } from './logo-url.js'
 import { stampState, rewardProgress, resolveStampColors } from '@storehub/schemas'
-import { renderAppleStrips, renderAppleIcons } from './card-visuals.js'
+import { renderAppleStrips, renderAppleIcons, renderAppleLogos } from './card-visuals.js'
 import { type PassData, DEFAULT_BRANDING, hexToRgb } from './pass-data.js'
 
 /**
@@ -41,15 +41,13 @@ export async function buildApplePass(data: PassData): Promise<Buffer> {
   const fg = hexToRgb(data.branding.fgColor ?? DEFAULT_BRANDING.fgColor)
   const label = hexToRgb(data.branding.labelColor ?? DEFAULT_BRANDING.labelColor)
 
-  // Logo: program logo if available. The icon (lock-screen notifications) falls back to the
-  // program's stamp icon so a pass without logo never shows an empty square; logo.png stays
-  // transparent in that case (the card front shows the business name as logoText).
+  // Logo and icon: the program logo if available; otherwise one pending stamp of the program
+  // (lock-screen notifications use them: a transparent placeholder showed a black square).
   const uploaded = await fetchLogoBuffer(data.branding.logoUrl, { baseUrl: getWebServiceBaseUrl() })
-  const logo = uploaded ?? PLACEHOLDER_PNG
   const stampColors = resolveStampColors(data.branding, data.branding.bgColor ?? DEFAULT_BRANDING.bgColor)
-  const icons = uploaded
-    ? { 'icon.png': uploaded, 'icon@2x.png': uploaded }
-    : await renderAppleIcons(stampColors)
+  const [icons, logos] = uploaded
+    ? [{ 'icon.png': uploaded, 'icon@2x.png': uploaded }, { 'logo.png': uploaded, 'logo@2x.png': uploaded }]
+    : await Promise.all([renderAppleIcons(stampColors), renderAppleLogos(stampColors)])
 
   // Visual stamp counter (reward of 1..10 points): strip image behind the primary area.
   const state = stampState(data.points, data.rewardThreshold)
@@ -60,8 +58,7 @@ export async function buildApplePass(data: PassData): Promise<Buffer> {
   const pass = new PKPass(
     {
       ...icons,
-      'logo.png': logo,
-      'logo@2x.png': logo,
+      ...logos,
       ...strips,
     },
     {

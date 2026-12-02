@@ -1,6 +1,6 @@
 'use client'
 import { useState } from 'react'
-import { stampState, rewardProgress, resolveStampColors, buildStampsSvg } from '@storehub/schemas'
+import { stampState, rewardProgress, resolveStampColors, buildStampsSvg, buildPassIconSvg } from '@storehub/schemas'
 
 // Same neutral defaults the real pass generator uses (apps/api .../pass-data.ts DEFAULT_BRANDING).
 const DEFAULTS = { bg: '#1f2937', fg: '#ffffff', label: '#cbd5e1' }
@@ -81,11 +81,14 @@ export function PassPreview(p: PassPreviewProps) {
   const counterLabel = state.mode === 'stamps' ? 'SELLOS' : 'PUNTOS'
   const counterValue = progress ? `${progress.current} de ${progress.threshold}` : String(p.samplePoints)
 
-  const Logo = ({ size, round }: { size: number; round?: boolean }) =>
+  // Apple without logo: the real pass uses one pending stamp as logo (see renderAppleLogos).
+  const stampLogo = `data:image/svg+xml;utf8,${encodeURIComponent(buildPassIconSvg(colors, 34, { transparent: true }))}`
+  const Logo = ({ size, round, stampFallback }: { size: number; round?: boolean; stampFallback?: boolean }) =>
     logo
       // eslint-disable-next-line @next/next/no-img-element
       ? <img src={logo} alt="" style={{ height: size, width: size }} className={`object-contain ${round ? 'rounded-full bg-white' : 'rounded'}`} />
-      : null
+      // eslint-disable-next-line @next/next/no-img-element
+      : stampFallback ? <img src={stampLogo} alt="" style={{ height: size, width: size }} /> : null
 
   return (
     <div className="space-y-5">
@@ -107,7 +110,7 @@ export function PassPreview(p: PassPreviewProps) {
       <div>
         <div className="rounded-2xl shadow-md w-full max-w-[280px] mx-auto overflow-hidden" style={{ background: bg, color: fg }}>
           <div className="flex items-center gap-2 px-4 pt-4 mb-3">
-            <Logo size={26} />
+            <Logo size={26} stampFallback />
             <span className="text-sm font-semibold truncate">{name}</span>
           </div>
           {state.mode === 'stamps' && <Stamps svg={appleStrip} label={stampsLabel} />}

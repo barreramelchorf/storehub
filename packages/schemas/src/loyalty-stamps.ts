@@ -155,11 +155,11 @@ export function buildStampsSvg(opts: {
 }
 
 /**
- * Pass icon (lock-screen notifications) when the program has no logo: one pending stamp, i.e.
- * the stamp circle on the stamp background with the icon in the "empty" color. iOS rounds the
- * corners of the square itself.
+ * Fallback logo/icon when the program has no logo: one pending stamp, i.e. the stamp circle
+ * with the icon in the "empty" color. As the pass icon it sits on a square of the stamp
+ * background (iOS rounds the corners); as the card logo it has a transparent background.
  */
-export function buildPassIconSvg(colors: StampColors, size: number): string {
+export function buildPassIconSvg(colors: StampColors, size: number, opts: { transparent?: boolean } = {}): string {
   const icon = getStampIcon(colors.icon)
   const r = size * 0.44
   const inner = r * 1.25
@@ -170,7 +170,7 @@ export function buildPassIconSvg(colors: StampColors, size: number): string {
     ? `fill="none" stroke="${colors.empty}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"`
     : `fill="${colors.empty}"`
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">` +
-    `<rect width="${size}" height="${size}" fill="${colors.background}"/>` +
+    (opts.transparent ? '' : `<rect width="${size}" height="${size}" fill="${colors.background}"/>`) +
     `<circle cx="${c}" cy="${c}" r="${r.toFixed(2)}" fill="${colors.circle}"/>` +
     `<g transform="translate(${off} ${off}) scale(${k.toFixed(5)})" ${paint}>${icon.body}</g></svg>`
 }

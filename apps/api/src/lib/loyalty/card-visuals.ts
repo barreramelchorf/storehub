@@ -66,3 +66,16 @@ export async function renderAppleIcons(colors: StampColors) {
   const [x1, x2, x3] = await Promise.all([make(1), make(2), make(3)])
   return { 'icon.png': x1, 'icon@2x.png': x2, 'icon@3x.png': x3 }
 }
+
+/**
+ * Card logo (top left, next to the business name) when the program has no logo: the same
+ * pending stamp with a transparent background. iOS also uses the logo in lock-screen
+ * notifications: with a transparent 1x1 logo they showed a black square (seen 2026-12-02).
+ * Apple: logo up to 160x50 pt; a 34 pt square keeps it in proportion with the name.
+ */
+export const APPLE_LOGO_PT = 34
+export async function renderAppleLogos(colors: StampColors) {
+  const make = (k: number) => sharp(Buffer.from(buildPassIconSvg(colors, APPLE_LOGO_PT * k, { transparent: true }))).png({ compressionLevel: 9 }).toBuffer()
+  const [x1, x2, x3] = await Promise.all([make(1), make(2), make(3)])
+  return { 'logo.png': x1, 'logo@2x.png': x2, 'logo@3x.png': x3 }
+}
