@@ -66,6 +66,15 @@ export interface NotificationContext {
   rewardDescription?: string | null
 }
 
+/**
+ * Value to store as the card's last notice. iOS only notifies when the field VALUE changes, so a
+ * message identical to the previous one (e.g. "¡Gracias por tu compra!" without variables)
+ * gets an invisible zero-width space toggled at the end.
+ */
+export function nextNoticeValue(previous: string | null | undefined, text: string): string {
+  return previous === text ? `${text}\u200B` : text
+}
+
 /** Replace the {variables} of a message with the card's data. Unknown {words} stay as typed. */
 export function renderNotification(template: string, ctx: NotificationContext): string {
   const state = stampState(ctx.points, ctx.rewardThreshold)

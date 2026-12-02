@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { resolveNotifications, renderNotification, DEFAULT_NOTIFICATIONS, loyaltyProgramSchema } from '@storehub/schemas'
+import { resolveNotifications, renderNotification, nextNoticeValue, DEFAULT_NOTIFICATIONS, loyaltyProgramSchema } from '@storehub/schemas'
 
 const ctx = { customerName: 'Ana López', businessName: 'Café Demo', points: 3, rewardThreshold: 10, rewardDescription: 'Café gratis' }
 
@@ -28,5 +28,13 @@ describe('avisos de lealtad', () => {
     expect(loyaltyProgramSchema.safeParse({ ...base, notifications: { inactive: { enabled: true, days: 3, message: 'x' } } }).success).toBe(false)
     expect(loyaltyProgramSchema.safeParse({ ...base, notifications: { earn: { enabled: true, message: 'x'.repeat(151) } } }).success).toBe(false)
     expect(loyaltyProgramSchema.parse(base).notifications).toEqual({})
+  })
+  it('el valor guardado siempre cambia entre visitas (iOS solo avisa si el valor cambia)', () => {
+    expect(nextNoticeValue(null, 'Gracias')).toBe('Gracias')
+    const second = nextNoticeValue('Gracias', 'Gracias')
+    expect(second).not.toBe('Gracias')
+    expect(second.trim()).toBe('Gracias\u200B'.trim())
+    expect(nextNoticeValue(second, 'Gracias')).toBe('Gracias')
+    expect(nextNoticeValue('Llevas 3', 'Llevas 4')).toBe('Llevas 4')
   })
 })

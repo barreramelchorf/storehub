@@ -306,6 +306,9 @@ export const loyaltyCards = pgTable('loyalty_cards', {
   // Current offer message shown on the pass (set by campaigns, cleared on expiry).
   // Persisted so the device's pass pull includes it (not just the campaign run).
   currentOffer: text('current_offer'),
+  // Last visit notice shown on the Apple pass ("Último aviso", changeMessage '%@'). Saved at scan
+  // time so any later re-issue shows the same text (no repeated or spurious notification).
+  lastNotice: text('last_notice'),
   createdAt: timestamp('created_at').notNull().defaultNow(),
 }, (t) => [
   index('loyalty_cards_tenant_idx').on(t.tenantId),

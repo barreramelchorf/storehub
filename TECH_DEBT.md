@@ -396,7 +396,7 @@ Pendientes a resolver en siguientes iteraciones.
   0029). Cada aviso se puede encender o apagar y tiene un mensaje prellenado editable con variables
   (`{nombre}`, `{negocio}`, `{progreso}`, `{faltan}`, `{premio}`). Lógica en `packages/schemas/src/loyalty-notifications.ts`.
 - **Funcionan:** "Al comprar" (`earn`) y "Al alcanzar la recompensa" (`prize`). Se mandan desde el escaneo:
-  en Apple como `changeMessage` del contador o de PREMIOS; en Google con `addMessage` (TEXT_AND_NOTIFY,
+  en Apple como valor del campo "Último aviso" (`changeMessage: '%@'`); en Google con `addMessage` (TEXT_AND_NOTIFY,
   máximo 3 por pase cada 24 h; si se pasa, queda como mensaje sin aviso).
 - **No funcionan:** "Cumpleaños" (`birthday`) y "Recordatorio de última visita" (`inactive`, con `days`).
   Se guardan, pero **nada los envía**. El panel los marca "Aún no se envía".
@@ -414,8 +414,11 @@ Pendientes a resolver en siguientes iteraciones.
   - Tarjetas sin `birth_date`: hoy la fecha es opcional al registrarse.
   - Qué hacer el 29 de febrero.
   - ¿El recordatorio se repite si sigue sin venir?
-- **Por verificar en un iPhone real:** que el `changeMessage` sin `%@` (texto ya armado por el servidor)
-  muestre la notificación. Apple documenta que debe llevar `%@`.
+- **iPhone (comprobado 2026-12-02):** un `changeMessage` sin `%@` NO muestra el texto; iOS pone el genérico
+  "La tarjeta de tienda cambió".
+  - Por eso el aviso va en el campo de reverso "Último aviso" (`changeMessage: '%@'`). Su valor se guarda en
+    `loyalty_cards.last_notice` al escanear (migración 0030).
+  - Si el texto se repite, se alterna un espacio de ancho cero al final para que el valor cambie.
 
 ### Lección: pruebas de endpoints reales y fechas en SQL crudo
 - Un `Date` dentro de ``sql`...` `` de Drizzle (postgres.js) no se serializa y rompe con HTTP 500.

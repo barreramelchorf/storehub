@@ -88,7 +88,7 @@ export async function buildPassData(card: CardRow, offer?: string | null): Promi
   // status, to mark the pass as voided when the card was revoked.
   const fullCard = await db.query.loyaltyCards.findFirst({
     where: (c, { eq }) => eq(c.id, card.id),
-    columns: { currentOffer: true, status: true },
+    columns: { currentOffer: true, status: true, lastNotice: true },
   })
   const resolvedOffer = offer !== undefined ? offer : (fullCard?.currentOffer ?? null)
 
@@ -134,6 +134,7 @@ export async function buildPassData(card: CardRow, offer?: string | null): Promi
     voided: fullCard?.status === 'voided' || fullCard?.status === 'blocked',
     lastMovement,
     notices,
+    lastNotice: fullCard?.lastNotice ?? null,
     branding,
   }
 }
