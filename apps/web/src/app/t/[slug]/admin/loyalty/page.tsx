@@ -557,6 +557,20 @@ function ProgramTab({ token }: { token: string }) {
   )
 }
 
+/**
+ * Labeled form field. Must live at module level: defined inside ProgramForm, React saw a new
+ * component type on every render and remounted the input, losing focus on every keystroke.
+ */
+function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <label className="block text-sm font-medium text-gray-700 mb-1">{label}</label>
+      {children}
+      {hint && <p className="text-xs text-gray-400 mt-1">{hint}</p>}
+    </div>
+  )
+}
+
 function ProgramForm({ token, program, onDone, onCancel }: { token: string; program: any | null; onDone: () => void; onCancel: () => void }) {
   const [current, setCurrent] = useState<any>(program ? {
     name: program.name, active: program.active, pointsPerVisit: program.pointsPerVisit,
@@ -609,13 +623,6 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
   const showStamps = thr >= 1 && thr <= MAX_STAMPS
   const brand = (patch: Record<string, string | undefined>) => set({ branding: { ...current.branding, ...patch } })
   const input = 'w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gray-400'
-  const Field = ({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) => (
-    <div>
-      <label className="block text-sm font-medium text-gray-700 mb-1">{label}</label>
-      {children}
-      {hint && <p className="text-xs text-gray-400 mt-1">{hint}</p>}
-    </div>
-  )
 
   return (
     <div className="grid lg:grid-cols-[minmax(0,1fr)_320px] gap-6 items-start">
