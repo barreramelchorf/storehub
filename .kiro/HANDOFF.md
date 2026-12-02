@@ -28,6 +28,21 @@ proyecto, para retomar sin perder contexto. Para el arranque rápido ver
 
 ## ESTADO AL 2026-12-01 (leer primero)
 
+- **Prod v0.45.0 (2026-12-02)**: migración 0031 (`birth_year_unknown`), recuperación que pide datos faltantes (celular,
+  fecha completa) antes de entregar el pase, importador `apps/api/src/scripts/import-loyalty-cards.ts`.
+- **Migración WonCards hecha en prod (2026-12-02 14:41):**
+  - 298 tarjetas importadas en xalli / "Xalli bebida" (390 puntos), cada una con un movimiento
+    `adjust` "Migración WonCards".
+  - Todas sin celular; 75 con cumpleaños sin año (año 2000).
+  - 2 omitidas (trabajadores, conservan 4 puntos).
+  - Respaldo previo: `~/storehub-backups/20261202-1441-prod-pre-import-woncards/` (también en el VPS).
+  - El CSV vive solo en `~/Documents/woncards_migracion/` (nunca en el repo ni en los pods).
+  - Entrega self-service: el cliente se registra con su correo → recibe el enlace → completa los datos →
+    agrega la tarjeta.
+- Pendiente antes del aviso masivo en WonCards:
+  - Remitente "Xalli" y versión en texto plano de los correos (código).
+  - Registro DMARC en Hostinger (lo hace el dueño).
+
 - **Incidente 2026-12-02 (datos de clientes en el repo):**
   - Exportaciones de WonCards (`woncards_*.json/csv/xlsx`) se colaron en `fbed291` y `228c112` por un `git add -A`
     del agente.
