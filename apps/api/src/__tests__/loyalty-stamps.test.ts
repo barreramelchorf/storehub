@@ -54,11 +54,11 @@ describe('stampGrid y SVG', () => {
 })
 
 describe('render PNG (sharp)', () => {
-  it('Apple: strip 1x/2x/3x a 375x123 pt', async () => {
+  it('Apple: strip 1x/2x/3x a 375x144 pt', async () => {
     const s = await renderAppleStrips(4, 10, colors)
     for (const [name, k] of [['strip.png', 1], ['strip@2x.png', 2], ['strip@3x.png', 3]] as const) {
       const m = await sharp(s[name]).metadata()
-      expect([m.format, m.width, m.height]).toEqual(['png', 375 * k, 123 * k])
+      expect([m.format, m.width, m.height]).toEqual(['png', 375 * k, 144 * k])
     }
   })
   it('Google: imagen hero del tamaño definido', async () => {

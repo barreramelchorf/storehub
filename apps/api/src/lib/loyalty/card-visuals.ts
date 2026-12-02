@@ -19,11 +19,14 @@ export function generateMemberCode(): string {
 }
 
 /**
- * Apple storeCard strip: 375x123 pt (Apple PassKit guide, "Images Fill Their Allotted
- * Space"), rendered at 1x/2x/3x. The primary fields are drawn ON TOP of the strip, so
- * passes with stamps leave primaryFields empty.
+ * Apple storeCard strip, rendered at 1x/2x/3x. Apple's 2018 guide says 375x123 pt (iPhone 6),
+ * but current iPhones show the strip at ~375x144 pt (2.6:1): measured on a real device
+ * (2026-12-01) a 3:1 image was scaled to the height and cropped on both sides. Wallet scales
+ * to FILL and crops, so the image must match the real ratio; padX adds a safety margin.
+ * The primary fields are drawn ON TOP of the strip, so passes with stamps leave them empty.
  */
-export const APPLE_STRIP = { width: 375, height: 123 } as const
+export const APPLE_STRIP = { width: 375, height: 144 } as const
+export const APPLE_STRIP_PAD = { padX: 0.06, padY: 0.05 } as const
 
 /**
  * Google hero image: full width under the pass data. Google recommends ~5:4 (1032x812)
@@ -47,7 +50,7 @@ export async function renderStampsPng(opts: {
 /** The three strip sizes Apple expects in the pass bundle. */
 export async function renderAppleStrips(filled: number, total: number, colors: StampColors) {
   const make = (k: number) => renderStampsPng({
-    filled, total, colors, width: APPLE_STRIP.width * k, height: APPLE_STRIP.height * k, padY: 0.04,
+    filled, total, colors, width: APPLE_STRIP.width * k, height: APPLE_STRIP.height * k, ...APPLE_STRIP_PAD,
   })
   const [x1, x2, x3] = await Promise.all([make(1), make(2), make(3)])
   return { 'strip.png': x1, 'strip@2x.png': x2, 'strip@3x.png': x3 }

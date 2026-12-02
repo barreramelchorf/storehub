@@ -115,6 +115,8 @@ export function buildStampsSvg(opts: {
   colors: StampColors
   /** Vertical padding as a fraction of the height (Google asks for breathing room). */
   padY?: number
+  /** Horizontal padding as a fraction of the width (safety margin if the wallet crops the sides). */
+  padX?: number
 }): string {
   const { width: W, height: H, colors } = opts
   const total = Math.max(1, Math.min(MAX_STAMPS, Math.floor(opts.total)))
@@ -124,7 +126,7 @@ export function buildStampsSvg(opts: {
   // Columns spread over the full width and rows over the full height (independently), like a
   // paper stamp card: with 2 rows the circles stay big instead of shrinking to square cells.
   const padY = H * (opts.padY ?? 0.04)
-  const padX = W * 0.03
+  const padX = W * (opts.padX ?? 0.03)
   const cellW = (W - 2 * padX) / cols
   const cellH = (H - 2 * padY) / rows
   const radius = Math.min(cellW, cellH) * 0.47
@@ -156,8 +158,9 @@ export function buildStampsSvg(opts: {
  * Bump when buildStampsSvg's geometry changes: the image URL changes, so Google Wallet
  * downloads the new picture instead of serving its cached copy.
  * v2 (2026-12-01): columns/rows spread over the full width/height (bigger circles).
+ * v3 (2026-12-01): Apple strip 375x144 pt (what current iPhones show) + side margin.
  */
-export const STAMP_LAYOUT_VERSION = 2
+export const STAMP_LAYOUT_VERSION = 3
 
 /** Short stable hash of the inputs that change the picture (for cache-busting URLs). */
 export function stampImageVersion(total: number, colors: StampColors): string {
