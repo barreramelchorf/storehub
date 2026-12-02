@@ -210,6 +210,12 @@
       "version": "7",
       "when": 1796200000000,
       "tag": "0029_add_loyalty_program_notifications",
+      "breakpoints": true    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1796290000000,
+      "tag": "0030_add_loyalty_card_last_notice",
       "breakpoints": true
     }
   ]

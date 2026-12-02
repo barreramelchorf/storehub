@@ -20,6 +20,7 @@ import { getRateConfig } from './config.js'
 import { buildPassData, type CardRow } from './pass-builder.js'
 import { sendApplePushes } from './apns.js'
 import { updateGoogleObject } from './google-pass.js'
+import { nextNoticeValue } from '@storehub/schemas'
 
 // ─── Pure, reusable unit of work (future worker calls this unchanged) ────────
 
@@ -54,6 +55,17 @@ export async function sendCardUpdate(cardId: string, offer?: string | null, opts
       programId: card.programId,
     }
     const data = await buildPassData(cardRow, offer)
+
+    // A counted visit: save the notice text on the card BEFORE pushing, so the device's pass
+    // pull shows it in the "Último aviso" field (Apple notifies with it via changeMessage '%@').
+    if (opts.earned) {
+      const text = opts.prizeEarned ? data.notices?.prize : data.notices?.earn
+      if (text) {
+        const value = nextNoticeValue(card.lastNotice, text)
+        await db.update(loyaltyCards).set({ lastNotice: value }).where(eq(loyaltyCards.id, cardId))
+        data.lastNotice = value
+      }
+    }
 
     // Google: PATCH the object (safe no-op if unconfigured).
     // A non-empty offer comes from a campaign run -> notify Android via AddMessage.

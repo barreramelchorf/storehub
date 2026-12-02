@@ -95,18 +95,13 @@ export async function buildApplePass(data: PassData): Promise<Buffer> {
   // to the field that matters for the last movement: a scan that earned a prize announces
   // the prize; a normal scan announces the counter; a redemption/adjustment stays silent.
   const progress = rewardProgress(data.points, data.rewardThreshold)
-  // The texts come from the program settings (null = notice off). The message is rendered
-  // here, so it carries no %@; a literal % must be escaped for the format string.
-  const fmt = (m: string) => m.replace(/%/g, '%%')
-  const earnText = data.notices ? data.notices.earn : (state.mode === 'stamps' ? 'Llevas %@ sellos' : 'Llevas %@ puntos')
-  const prizeText = data.notices ? data.notices.prize : '¡Ganaste un premio! Ya tienes %@'
-  const notifyCounter = data.lastMovement === 'earn' && !!earnText
-  const notifyPrize = data.lastMovement === 'prize' && !!prizeText
+  // Visit notices ("Al comprar" / "Al alcanzar la recompensa") go through the "notice" back field
+  // below: iOS only shows a custom text via '%@' (a literal changeMessage shows the generic
+  // "the card changed", seen on a real iPhone 2026-12-02), so the counters carry none.
   const counterField = {
     key: 'points',
     label: state.mode === 'stamps' ? 'SELLOS' : 'PUNTOS',
     value: progress ? `${progress.current} de ${progress.threshold}` : data.points,
-    ...(notifyCounter ? { changeMessage: data.notices ? fmt(earnText as string) : (earnText as string) } : {}),
   }
   if (state.mode === 'stamps') {
     // The strip shows the stamps; primary fields would be drawn on top of it, so the
@@ -120,7 +115,6 @@ export async function buildApplePass(data: PassData): Promise<Buffer> {
       key: 'prizes',
       label: 'PREMIOS',
       value: progress.prizes,
-      ...(notifyPrize ? { changeMessage: data.notices ? fmt(prizeText as string) : (prizeText as string) } : {}),
     })
   }
 
@@ -129,6 +123,14 @@ export async function buildApplePass(data: PassData): Promise<Buffer> {
     key: 'offer',
     label: 'Oferta',
     value: data.offer && data.offer.length > 0 ? data.offer : '—',
+    changeMessage: '%@',
+  })
+  // Last visit notice, saved on the card at scan time (push-dispatcher). Its value change is
+  // what makes iOS show the program's text; re-issues keep the value, so they stay silent.
+  pass.backFields.push({
+    key: 'notice',
+    label: 'Último aviso',
+    value: data.lastNotice && data.lastNotice.length > 0 ? data.lastNotice : '—',
     changeMessage: '%@',
   })
   if (data.rewardThreshold && data.rewardThreshold > 0) {
