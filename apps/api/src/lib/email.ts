@@ -142,46 +142,81 @@ interface LoyaltyRecoveryEmailParams {
   recoveryUrl: string
 }
 
+/** "Name <address>" → address (falls back to the whole value). */
+function fromAddress(from: string): string {
+  const m = /<([^>]+)>/.exec(from)
+  return (m ? m[1] : from).trim()
+}
+
+/** Display name safe for a From header (no quotes, angle brackets or line breaks). */
+function displayName(name: string): string {
+  return name.replace(/[<>"\r\n]/g, '').trim() || 'StoreHub'
+}
+
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+}
+
+/**
+ * Card link email (lost card, or a card imported from another system). Sent in the store's
+ * name ("Xalli <notificaciones@...>"): the customer signed up with the store, not with StoreHub.
+ * Has a plain-text part too (some spam filters distrust HTML-only mail).
+ */
+export function buildLoyaltyCardEmail(params: LoyaltyRecoveryEmailParams, fromEmail = FROM_EMAIL) {
+  const { to, customerName, tenantName, recoveryUrl } = params
+  const first = customerName.trim().split(/\s+/)[0] || customerName
+  const store = displayName(tenantName)
+  const [h, n, url] = [escapeHtml(store), escapeHtml(first), escapeHtml(recoveryUrl)]
+  return {
+    from: `${store} <${fromAddress(fromEmail)}>`,
+    to,
+    subject: `Tu tarjeta de lealtad de ${store}`,
+    text: [
+      `Tu tarjeta de ${store}`,
+      '',
+      `Hola ${first}, aquí está tu tarjeta de ${store} con tus sellos.`,
+      'Abre este enlace para agregarla a tu teléfono:',
+      '',
+      recoveryUrl,
+      '',
+      'Este enlace es de un solo uso y expira en 30 minutos.',
+      'Si no lo pediste, ignora este correo.',
+      '',
+      `Enviado por ${store}.`,
+    ].join('\n'),
+    html: `
+        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 600px; margin: 0 auto; padding: 40px 20px;">
+          <h1 style="font-size: 24px; font-weight: bold; color: #0A2540; margin-bottom: 8px;">Tu tarjeta de ${h}</h1>
+          <p style="color: #425466; font-size: 16px; line-height: 1.5;">
+            Hola ${n}, aquí está tu tarjeta de ${h} con tus sellos. Toca el botón para agregarla a tu teléfono.
+          </p>
+
+          <a href="${url}" style="display: inline-block; background: #635BFF; color: white; padding: 12px 32px; border-radius: 8px; text-decoration: none; font-weight: 500; font-size: 16px; margin: 24px 0;">
+            Obtener mi tarjeta
+          </a>
+
+          <div style="background: #FFF8E1; border-radius: 8px; padding: 16px; margin: 24px 0; border-left: 4px solid #F59E0B;">
+            <p style="margin: 0; color: #92400E; font-size: 14px;">
+              Este enlace es de un solo uso y expira en 30 minutos. Si no lo pediste, ignora este correo.
+            </p>
+          </div>
+
+          <p style="color: #98A6B8; font-size: 12px; margin-top: 40px; border-top: 1px solid #E3E8EE; padding-top: 20px;">
+            Enviado por ${h}.
+          </p>
+        </div>
+      `,
+  }
+}
+
 export async function sendLoyaltyRecoveryEmail(params: LoyaltyRecoveryEmailParams) {
   if (!resend) {
     console.warn('[email] RESEND_API_KEY not set, skipping loyalty recovery email')
     return
   }
-
-  const { to, customerName, tenantName, recoveryUrl } = params
-
   try {
-    await resend.emails.send({
-      from: FROM_EMAIL,
-      to,
-      subject: `Recupera tu tarjeta de lealtad de ${tenantName}`,
-      html: `
-        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 600px; margin: 0 auto; padding: 40px 20px;">
-          <h1 style="font-size: 24px; font-weight: bold; color: #0A2540; margin-bottom: 8px;">Recupera tu tarjeta</h1>
-          <p style="color: #425466; font-size: 16px; line-height: 1.5;">
-            Hola ${customerName}, recibimos una solicitud para recuperar tu tarjeta de lealtad
-            de ${tenantName}. Tus puntos siguen intactos — usa el botón para volver a agregarla
-            a tu teléfono.
-          </p>
-
-          <a href="${recoveryUrl}" style="display: inline-block; background: #635BFF; color: white; padding: 12px 32px; border-radius: 8px; text-decoration: none; font-weight: 500; font-size: 16px; margin: 24px 0;">
-            Recuperar mi tarjeta
-          </a>
-
-          <div style="background: #FFF8E1; border-radius: 8px; padding: 16px; margin: 24px 0; border-left: 4px solid #F59E0B;">
-            <p style="margin: 0; color: #92400E; font-size: 14px;">
-              ⚠️ Este enlace es de un solo uso y expira en 30 minutos. Si no solicitaste esto,
-              ignora este correo.
-            </p>
-          </div>
-
-          <p style="color: #98A6B8; font-size: 12px; margin-top: 40px; border-top: 1px solid #E3E8EE; padding-top: 20px;">
-            Este correo fue enviado automáticamente por ${tenantName} a través de StoreHub.
-          </p>
-        </div>
-      `,
-    })
-    console.log(`[email] Loyalty recovery email sent to ${to}`)
+    await resend.emails.send(buildLoyaltyCardEmail(params))
+    console.log(`[email] Loyalty recovery email sent to ${params.to}`)
   } catch (error) {
     console.error('[email] Failed to send loyalty recovery email:', error)
   }
