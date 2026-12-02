@@ -2,6 +2,20 @@ import type { FastifyInstance } from 'fastify'
 import { db, productModifierGroups, categoryModifierGroups } from '@storehub/db'
 import { asc, sql } from 'drizzle-orm'
 
+/**
+ * Tenant config safe for the public: everything except payment credentials. `payments` holds
+ * secrets (Mercado Pago and Point access tokens, terminal id); the public site, the POS and the
+ * sales screen only need to know whether each method is set up. Admins edit the real values
+ * through /api/admin/settings (requires settings.manage).
+ */
+export function publicTenantConfig(config: unknown): Record<string, unknown> {
+  const c = (config && typeof config === 'object' ? config : {}) as Record<string, unknown>
+  const { payments, ...rest } = c
+  const p = (payments && typeof payments === 'object' ? payments : {}) as Record<string, unknown>
+  const set = (v: unknown) => typeof v === 'string' && v.trim().length > 0
+  return { ...rest, payments: { pointEnabled: set(p.pointTerminalId) && set(p.pointAccessToken), mercadoPagoEnabled: set(p.mercadoPagoAccessToken) } }
+}
+
 export async function publicRoutes(app: FastifyInstance) {
   app.get('/api/public/products', async (request) => {
     const { category, search, page = '1', pageSize = '200' } = request.query as Record<string, string>
@@ -47,7 +61,7 @@ export async function publicRoutes(app: FastifyInstance) {
 
   app.get('/api/public/info', async (request) => {
     const t = request.tenant
-    return { name: t.name, giro: t.giro, config: t.config }
+    return { name: t.name, giro: t.giro, config: publicTenantConfig(t.config) }
   })
 
   app.get('/api/public/categories', async (request) => {

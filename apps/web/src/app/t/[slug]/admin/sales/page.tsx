@@ -45,7 +45,7 @@ export default function SalesPage() {
   // Terminal availability for reprint (real terminal or staging simulator)
   const { data: tenantConfig } = useQuery({ queryKey: ['tenant-config'], queryFn: () => api('/api/public/info', { token }), enabled: !!token })
   const { data: pointMock } = useQuery({ queryKey: ['point-mock-status'], queryFn: () => api('/api/admin/point/mock-status', { token }), enabled: !!token })
-  const terminalAvailable = !!tenantConfig?.config?.payments?.pointTerminalId || (pointMock?.mockEnabled ?? false)
+  const terminalAvailable = !!tenantConfig?.config?.payments?.pointEnabled || (pointMock?.mockEnabled ?? false)
 
   // Cashiers list (for the edit "cajero" dropdown) — admin/manager only
   const { data: cashiers } = useQuery({ queryKey: ['cashiers'], queryFn: () => api('/api/admin/users/cashiers', { token }), enabled: !!token && isAdminOrManager })
