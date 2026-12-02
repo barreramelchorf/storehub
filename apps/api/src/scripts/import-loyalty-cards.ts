@@ -41,7 +41,7 @@ const existing = await db.query.loyaltyCards.findMany({
 const { create, skip } = planImport(rows, new Set(existing.map((c) => (c.customerEmail ?? '').toLowerCase()).filter(Boolean)))
 const dist = new Map<number, number>()
 for (const r of create) dist.set(r.points, (dist.get(r.points) ?? 0) + 1)
-console.log(`se crean: ${create.length} | se omiten (ya tienen tarjeta, conservan su saldo): ${skip.length}${skip.length ? ` → filas ${skip.map((r) => r.line).join(', ')}` : ''}`)
+console.log(`se crean: ${create.length} | se omiten (ya tienen tarjeta, conservan su saldo): ${skip.length}${skip.length ? ` → filas ${skip.slice(0, 20).map((r) => r.line).join(', ')}${skip.length > 20 ? ` y ${skip.length - 20} más` : ''}` : ''}`)
 console.log(`  cumpleaños sin año (año ${PLACEHOLDER_BIRTH_YEAR}, se pedirá al recuperar): ${create.filter((r) => r.birthYearUnknown).length} | sin cumpleaños: ${create.filter((r) => !r.birthDate).length}`)
 console.log(`  puntos: ${[...dist.entries()].sort((a, b) => a[0] - b[0]).map(([p, n]) => `${p}→${n}`).join(', ')} | total ${create.reduce((s, r) => s + r.points, 0)}`)
 if (dryRun || create.length === 0) process.exit(0)
