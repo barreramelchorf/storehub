@@ -170,25 +170,24 @@ export function buildLoyaltyCardEmail(params: LoyaltyRecoveryEmailParams, fromEm
   return {
     from: `${store} <${fromAddress(fromEmail)}>`,
     to,
-    subject: `Tu tarjeta de lealtad de ${store}`,
+    subject: `Tu enlace para obtener tu tarjeta de ${store}`,
     text: [
       `Tu tarjeta de ${store}`,
       '',
-      `Hola ${first}, aquí está tu tarjeta de ${store} con tus sellos.`,
-      'Abre este enlace para agregarla a tu teléfono:',
+      `Hola ${first}, recibimos tu solicitud de tu tarjeta de ${store}.`,
+      'Abre este enlace para agregarla a tu teléfono con tus sellos:',
       '',
       recoveryUrl,
       '',
       'Este enlace es de un solo uso y expira en 30 minutos.',
-      'Si no lo pediste, ignora este correo.',
       '',
-      `Enviado por ${store}.`,
+      `Recibes este correo porque pediste tu tarjeta en ${store}. Si no fuiste tú, ignóralo.`,
     ].join('\n'),
     html: `
         <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 600px; margin: 0 auto; padding: 40px 20px;">
           <h1 style="font-size: 24px; font-weight: bold; color: #0A2540; margin-bottom: 8px;">Tu tarjeta de ${h}</h1>
           <p style="color: #425466; font-size: 16px; line-height: 1.5;">
-            Hola ${n}, aquí está tu tarjeta de ${h} con tus sellos. Toca el botón para agregarla a tu teléfono.
+            Hola ${n}, recibimos tu solicitud de tu tarjeta de ${h}. Toca el botón para agregarla a tu teléfono con tus sellos.
           </p>
 
           <a href="${url}" style="display: inline-block; background: #635BFF; color: white; padding: 12px 32px; border-radius: 8px; text-decoration: none; font-weight: 500; font-size: 16px; margin: 24px 0;">
@@ -197,12 +196,12 @@ export function buildLoyaltyCardEmail(params: LoyaltyRecoveryEmailParams, fromEm
 
           <div style="background: #FFF8E1; border-radius: 8px; padding: 16px; margin: 24px 0; border-left: 4px solid #F59E0B;">
             <p style="margin: 0; color: #92400E; font-size: 14px;">
-              Este enlace es de un solo uso y expira en 30 minutos. Si no lo pediste, ignora este correo.
+              Este enlace es de un solo uso y expira en 30 minutos.
             </p>
           </div>
 
           <p style="color: #98A6B8; font-size: 12px; margin-top: 40px; border-top: 1px solid #E3E8EE; padding-top: 20px;">
-            Enviado por ${h}.
+            Recibes este correo porque pediste tu tarjeta en ${h}. Si no fuiste tú, ignóralo.
           </p>
         </div>
       `,

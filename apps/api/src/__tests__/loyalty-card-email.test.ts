@@ -7,12 +7,13 @@ describe('correo con el enlace de la tarjeta', () => {
   it('sale con el nombre del negocio y la dirección configurada', () => {
     const m = buildLoyaltyCardEmail(params, 'StoreHub <notificaciones@barreramelchorf.top>')
     expect(m.from).toBe('Xalli <notificaciones@barreramelchorf.top>')
-    expect(m.subject).toBe('Tu tarjeta de lealtad de Xalli')
+    expect(m.subject).toBe('Tu enlace para obtener tu tarjeta de Xalli')
     expect(buildLoyaltyCardEmail(params, 'notificaciones@x.top').from).toBe('Xalli <notificaciones@x.top>')
   })
   it('trae versión en texto plano con el enlace y el mismo mensaje', () => {
     const m = buildLoyaltyCardEmail(params, 'a@b.c')
-    expect(m.text).toContain('Hola Ana, aquí está tu tarjeta de Xalli con tus sellos.')
+    expect(m.text).toContain('Hola Ana, recibimos tu solicitud de tu tarjeta de Xalli.')
+    expect(m.text).toContain('Recibes este correo porque pediste tu tarjeta en Xalli.')
     expect(m.text).toContain(params.recoveryUrl)
     expect(m.html).toContain('Obtener mi tarjeta')
     expect(m.html).not.toContain('StoreHub')
