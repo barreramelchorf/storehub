@@ -35,7 +35,10 @@ proyecto, para retomar sin perder contexto. Para el arranque rápido ver
     canceló).
   - **El repo ahora es privado.** Las imágenes de ghcr.io quedaron privadas; el cluster las baja con `ghcr-secret`
     (comprobado en prod y staging).
-  - Pendiente: solicitud a GitHub Support para purgar los hashes viejos (la hace el dueño).
+  - **Ticket abierto en GitHub Support (2026-12-02)** para purgar `fbed291` (registrado por el bot) y `228c112`
+    (agregado como respuesta al mismo ticket). Revisarlo en support.github.com/tickets.
+    - Al cerrarse, comprobar con sesión que las URLs `/commit/<sha>` ya no abren y borrar el bundle de respaldo.
+    - Dejar el repo privado.
   - Respaldo previo a la reescritura (contiene los datos): `~/storehub-backups/repo-pre-rewrite-20261202-1343.bundle`,
     borrarlo al confirmar.
   - **Regla:** nunca `git add -A`; agregar archivos por nombre. `.gitignore` ignora `woncards*`, `*.xlsx` y CSV en la
