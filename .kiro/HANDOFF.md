@@ -27,10 +27,10 @@ proyecto, para retomar sin perder contexto. Para el arranque rápido ver
 ---
 
 ## ESTADO AL 2026-12-01 (leer primero)
-- Prod: **v0.42.0**. Staging: **2781383** = prod + "sellos más grandes" (la cuadrícula usa todo el ancho; círculos
-  de 41 a 53 pt con 10 sellos; `STAMP_LAYOUT_VERSION = 2` en la URL de la imagen de Google).
+- Prod: **v0.42.0**. Staging: prod + sellos más grandes y tira de Apple a 375x144 pt (los iPhone actuales recortaban
+  los lados de la de 375x123; `STAMP_LAYOUT_VERSION = 3`). Ver TECH_DEBT "Lealtad — contador de sellos".
 - PENDIENTE INMEDIATO: el usuario revisa su tarjeta en staging; si la aprueba ("promueve a prod"): tag `v0.43.0`
-  sobre 2781383, verificar pods/salud/pase real y re-emitir las 6 tarjetas de Xalli (`refreshProgramCards` por
+  sobre el último commit de código con CI verde, verificar pods/salud/pase real y re-emitir las 6 tarjetas de Xalli (`refreshProgramCards` por
   programa, ver TECH_DEBT "Lealtad — contador de sellos"). Sin migraciones nuevas.
 - Otros pendientes: contacto real en el flyer (`~/Desktop/flyer-lealtad/flyer-lealtad.html`, marcadores TU NÚMERO /
   TU CORREO); motor de campañas programadas (cumpleaños, que el flyer anuncia como "MUY PRONTO"); carga de logo
