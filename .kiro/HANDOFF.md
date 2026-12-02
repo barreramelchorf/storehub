@@ -26,6 +26,17 @@ proyecto, para retomar sin perder contexto. Para el arranque rápido ver
 
 ---
 
+## ESTADO AL 2026-12-01 (leer primero)
+- Prod: **v0.42.0**. Staging: **2781383** = prod + "sellos más grandes" (la cuadrícula usa todo el ancho; círculos
+  de 41 a 53 pt con 10 sellos; `STAMP_LAYOUT_VERSION = 2` en la URL de la imagen de Google).
+- PENDIENTE INMEDIATO: el usuario revisa su tarjeta en staging; si la aprueba ("promueve a prod"): tag `v0.43.0`
+  sobre 2781383, verificar pods/salud/pase real y re-emitir las 6 tarjetas de Xalli (`refreshProgramCards` por
+  programa, ver TECH_DEBT "Lealtad — contador de sellos"). Sin migraciones nuevas.
+- Otros pendientes: contacto real en el flyer (`~/Desktop/flyer-lealtad/flyer-lealtad.html`, marcadores TU NÚMERO /
+  TU CORREO); motor de campañas programadas (cumpleaños, que el flyer anuncia como "MUY PRONTO"); carga de logo
+  (B5); respaldos automáticos de Postgres (VPS-4); firewall de Contabo (VPS-3); Redis para límites (ARCH-3).
+- Cómo desplegar: `.kiro/steering/project-context.md` ("How deploys work"). Prod solo con "promueve a prod".
+
 ## ⚠️ REGLAS DE ORO (respetar siempre)
 
 1. **NUNCA promover a prod sin que el usuario lo indique explícitamente.** Staging
