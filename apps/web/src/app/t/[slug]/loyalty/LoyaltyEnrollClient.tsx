@@ -88,9 +88,9 @@ export function LoyaltyEnrollClient({ slug, programId }: { slug: string; program
         <h2 className="text-xl font-bold text-gray-800">Ya tienes una tarjeta</h2>
         <p className="text-gray-500 mt-2">
           {recoverySent === 'phone'
-            ? 'Ese celular ya tiene una tarjeta. Te enviamos un enlace al correo con el que se registró para recuperarla'
-            : 'Ese correo ya está registrado. Te enviamos un enlace para recuperar tu tarjeta'}
-          {' '}(con tus puntos intactos). Revisa tu bandeja de entrada — el enlace expira en 30 minutos.
+            ? 'Ese celular ya tiene una tarjeta. Te enviamos un correo, al que usaste para registrarte, con el enlace para obtenerla'
+            : 'Ese correo ya tiene una tarjeta. Te enviamos un correo con el enlace para obtenerla'}
+          {' '}con tus sellos. Revisa tu bandeja (y spam): el enlace expira en 30 minutos.
         </p>
       </div>
     )
