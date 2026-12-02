@@ -132,11 +132,13 @@ describe('ícono de los sellos', () => {
 })
 
 describe('icono del pase (notificaciones) cuando no hay logo', () => {
-  const colors = resolveStampColors({ stampIcon: 'coffee-bean', stampCircleColor: '#A87A00', stampFilledColor: '#553A00' }, '#96D35F')
-  it('usa el icono de sellos sobre el color del círculo', () => {
+  const colors = resolveStampColors({ stampIcon: 'coffee-bean', stampCircleColor: '#A87A00', stampFilledColor: '#553A00', stampEmptyColor: '#F2D9A8' }, '#96D35F')
+  it('dibuja un sello pendiente: fondo del sello, círculo y el icono en color pendiente', () => {
     const svg = buildPassIconSvg(colors, 38)
-    expect(svg).toContain('fill="#A87A00"')
-    expect(svg).toContain('fill="#553A00"')
+    expect(svg).toContain('<rect width="38" height="38" fill="#96D35F"/>')
+    expect(svg).toContain('fill="#A87A00"/>')
+    expect(svg).toContain('fill="#F2D9A8"')
+    expect(svg).not.toContain('#553A00')
   })
   it('Apple: icon 1x/2x/3x a 38x38 pt', async () => {
     const icons = await renderAppleIcons(colors)
