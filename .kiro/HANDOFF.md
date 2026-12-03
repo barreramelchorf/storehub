@@ -28,6 +28,19 @@ proyecto, para retomar sin perder contexto. Para el arranque rápido ver
 
 ## ESTADO AL 2026-12-01 (leer primero)
 
+- **Prod v0.46.0 (2026-12-03) — seguridad.** Hecho por otro agente, revisado y desplegado por este. Registro completo en `SECURITY.md`.
+  - SEC-003: aislamiento por tienda.
+  - SEC-021: precios y extras calculados en el servidor; extras repetibles ×N.
+  - SEC-001: `/api/public/info` sin credenciales.
+  - SEC-011: modificadores por tienda.
+  - SEC-007: `PLATFORM_API_KEY` en el Secret.
+  - SEC-004 y SEC-006: checkout en línea contenido; el webhook responde 200.
+  - Point sigue operando (SEC-005, riesgo aceptado).
+- Respaldo previo: `~/storehub-backups/20261203-0027-prod-pre-v0.46.0/` (también en el VPS).
+- **Pendiente del dueño:** rotar el token de Point de Xalli (ya se puede: prod no lo expone) y las credenciales de SEC-002.
+- Pendiente: el workflow Security (Gitleaks) falla por 7 falsos positivos (llaves de desarrollo y datos de prueba); se le pidió
+  una lista de permitidos al otro agente.
+
 - **Prod v0.45.0 (2026-12-02)**: migración 0031 (`birth_year_unknown`), recuperación que pide datos faltantes (celular,
   fecha completa) antes de entregar el pase, importador `apps/api/src/scripts/import-loyalty-cards.ts`.
 - **Migración WonCards hecha en prod (2026-12-02 14:41):**
