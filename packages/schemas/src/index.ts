@@ -87,7 +87,9 @@ export const saleItemSchema = z.object({
   quantity: z.number().int().positive(),
   unitPrice: z.number().positive(),
   overrideReason: z.string().max(500).nullable().optional(),
-  modifiers: z.array(z.object({ id: z.string(), name: z.string(), price: z.number() })).optional(),
+  // quantity is optional for backward compatibility with carts saved before
+  // repeatable extras existed; the server treats a missing quantity as 1.
+  modifiers: z.array(z.object({ id: z.string(), name: z.string(), price: z.number(), quantity: z.number().optional() })).optional(),
 })
 
 export const saleSchema = z.object({

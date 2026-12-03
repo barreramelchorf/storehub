@@ -327,17 +327,16 @@ Pendientes a resolver en siguientes iteraciones.
 ### B7 — Límites de peticiones detrás del proxy  ✅ MITIGADO (staging, 2026-11-15) / ✅ IP real recuperada en el cluster (2026-11-15)
 - ✅ INFRA HECHA (2026-11-15, 01:25 hora de México, afecta prod+staging, tráfico bajo): el Service de
   Traefik pasó de `externalTrafficPolicy=Cluster` a `Local` (kube-proxy dejó de hacer SNAT). Antes
-  de tocar Traefik se verificó con una prueba aislada (whoami en puertos 18080/18081, ya borrada):
-  Cluster -> 10.42.0.1, Local -> IP real. En vivo: 0 fallos en 36 comprobaciones de los 3 sitios;
+  de tocar Traefik se verificó con una prueba aislada ya retirada: con `Cluster` se observaba la IP
+  interna del proxy y con `Local`, la IP real. En vivo: 0 fallos en 36 comprobaciones de los 3 sitios;
   el pod `svclb` se recreó (sin interrupción visible) y Traefik no se reinició. Persistido con un
   `HelmChartConfig` (`infra/infrastructure/traefik/helmchartconfig.yaml`, aplicado con kubectl).
-  Rollback: `kubectl delete helmchartconfig traefik -n kube-system` y
-  `kubectl patch svc traefik -n kube-system --type merge -p '{"spec":{"externalTrafficPolicy":"Cluster"}}'`
-  (kubectl habla con :6443, no depende de Traefik). Traefik sigue sobrescribiendo
+  El procedimiento de rollback y los detalles de acceso administrativo están en el runbook privado;
+  no dependen de Traefik. Traefik sigue sobrescribiendo
   X-Forwarded-For/X-Real-IP falsificados. Aviso: ahora los logs/auditoría pueden contener IPs reales
   de clientes (dato personal); tratar según corresponda.
 - ✅ CÓDIGO HECHO en staging (2026-11-15, commit 4020b92; NO está en prod hasta promover):
-  `trustProxy` = `10.42.0.0/16` (env `TRUST_PROXY` para cambiarlo; nunca `true`), así `request.ip` es
+  `trustProxy` limitado a la red interna del cluster (env `TRUST_PROXY`; nunca `true`), así `request.ip` es
   la IP real y un X-Forwarded-For de un cliente externo se ignora. Límites por IP nuevos: login
   30/15 min por IP (además de 10/15 min por cuenta), registro público 60/h, solicitud de
   recuperación 30/h. Probado en staging con servidor Fastify real (tests) y en vivo: cortan
@@ -359,14 +358,14 @@ Pendientes a resolver en siguientes iteraciones.
   Apple 2000/min; mensaje 429 en español con el tiempo restante real. Probado en staging: contadores
   independientes por cuenta, 401×10 y 429 al 11º, y el admin real entra mientras otra cuenta está
   bloqueada.
-- Investigación previa (IP pública de mi laptop 189.203.27.249): antes del cambio el API recibía
-  `x-forwarded-for=10.42.0.1` en TODAS las peticiones; la IP real se perdía por el SNAT de kube-proxy.
+- Investigación previa (IP pública de la laptop [IP de oficina en runbook privado]): antes del cambio el API recibía
+  la IP interna del proxy en TODAS las peticiones; la IP real se perdía por el SNAT de kube-proxy.
 - Pendiente menor: los contadores viven en memoria de cada réplica (prod: 2 a 6); con Redis serían
   compartidos.
 - Texto original del hallazgo:
 - `@fastify/rate-limit` (100/min, `server.ts`) usa `request.ip`, y el API no tiene `trustProxy`:
-  todas las peticiones externas llegan con la IP del proxy (`10.42.0.224` en staging, la misma
-  para tus dispositivos y para mi laptop), así que el límite se cuenta entre TODOS los usuarios
+  todas las peticiones externas llegan con la misma IP interna del proxy, así que el límite se
+  cuenta entre TODOS los usuarios
   juntos. Hoy el volumen es bajo; con más tráfico habría 429 para clientes legítimos.
 - Antes de arreglarlo, verificar cómo reenvía Traefik `X-Forwarded-For` (si lo sobrescribe o
   confía en el del cliente) y configurar `trustProxy` en consecuencia. Mientras tanto no se
@@ -484,27 +483,16 @@ Pendientes a resolver en siguientes iteraciones.
 
 ## Notas para retomar
 
-- **Cluster**: k3s en `5.189.172.140` (contexto `default`)
-- **Pulumi stacks**: `cert-manager/support`, `storehub/prod`, `storehub/staging`
-- **Registry**: `ghcr.io/barreramelchorf/storehub-*`
-- **Prod**: `xalli.top` + `storehub.barreramelchorf.top` (v0.11.3)
-- **Staging**: `storehub-staging.barreramelchorf.top` (v0.12.3)
-- **Prod admin (Xalli)**: username `admin` / `Xalli2024!`
-- **Staging admin**: username `admin` / `password123` (tenant demo-cafe)
-- **Prod platform key**: `37959826a1b0bdb404fff0a5d08d270fc5531f7e617479a4`
-- **Staging platform key**: `0015b865c1f407686f34f72485e8952cb59631541f1e0e78`
-- **GitHub Actions**: build en push a main o tags `v*`
-- **Dominio Xalli**: `xalli.top` → `5.189.172.140`
+- **GitHub Actions**: build en push a main o tags `v*`.
+- Credenciales, claves de plataforma, IPs públicas, contextos de acceso, rutas de llaves y runbooks de recuperación se conservan únicamente en el gestor de secretos y la documentación privada de operaciones.
+- El seguimiento no sensible de hallazgos y remediaciones está en `SECURITY.md`.
 
 
 ## Seguridad e infraestructura del VPS (2026-11-22)
 
-### VPS-1 — Endurecimiento hecho (Contabo 5.189.172.140, Ubuntu 24.04, un solo nodo k3s)
-- SSH: entrada SOLO con llave. Llave en la Mac: `~/.ssh/storehub_contabo` (alias `ssh contabo`, sin
-  passphrase; HAY QUE RESPALDARLA: la llave anterior se perdió). `PasswordAuthentication no` y
-  `PermitRootLogin prohibit-password` en `/etc/ssh/sshd_config.d/00-hardening.conf` (el archivo
-  `50-cloud-init.conf` decía `yes`; el `00-` gana). Si se pierde la llave: consola VNC del panel de
-  Contabo, entrar con la contraseña de root y borrar ese archivo o agregar una llave nueva.
+### VPS-1 — Endurecimiento hecho (Ubuntu 24.04, un solo nodo k3s)
+- SSH está configurado para entrada solo con llave y sin contraseña. La ubicación de llaves, alias,
+  procedimientos de respaldo y recuperación de acceso están en el runbook privado de operaciones.
 - fail2ban 1.0.2 (jail sshd, nftables, 5 fallos en 10 min = baneo 1 h creciente hasta 1 semana; ignora
   la IP de la oficina). Antes: ~9,000 intentos fallidos/día desde ~258 IPs; ningún acceso ajeno en el
   historial (wtmp desde enero + auth.log).
@@ -516,35 +504,26 @@ Pendientes a resolver en siguientes iteraciones.
   cada push a staging; con el umbral nuevo el kubelet limpia solo.
 - No hay PHP ni servidores web en el host (PHP2Shell no aplica).
 
-- Acceso SSH desde otro dispositivo (la contraseña está desactivada a propósito): en el dispositivo nuevo
-  `ssh-keygen -t ed25519 -C "nombre-del-dispositivo"`; pasar SOLO el `.pub` a alguien con acceso y agregarlo
-  como una línea en `/root/.ssh/authorized_keys` (desde la Mac: `ssh contabo`). Una llave por dispositivo,
-  para poder revocar una sola borrando su línea. Sin acceso: consola VNC del panel de Contabo.
-- fail2ban ignora 189.203.27.249 y 177.245.177.73 (IPs de la oficina; son dinámicas). Si la IP cambia y se
-  falla 5 veces (p. ej. intentar sin la llave), se bloquea 1 h y SSH da "Connection refused". Desbloquear
-  sin SSH: `kubectl debug node/vmi3052253 --profile=sysadmin --image=busybox:1.36 -- chroot /host
-  fail2ban-client set sshd unbanip <IP>`.
+- Se usa una llave SSH por dispositivo para permitir revocación individual. El alta, la recuperación y el
+  desbloqueo de accesos se documentan en el runbook privado, sin IPs ni comandos privilegiados en el repo.
 
 ### VPS-2 — Reinicio por kernel/libc6  ✅ HECHO (2026-11-22 20:56 hora de México)
 - `kubectl drain` + reboot + `uncordon`. Kernel 6.8.0-147 -> 6.8.0-149, sin `reboot-required`. Caída medida
   por monitor cada 2 s: ~42 s por sitio (todos los pods listos a los ~30 s del uncordon). Después: 0 pods
   fallando, datos de prod intactos (5 tarjetas, 1 programa, 2 tenants, 28 migraciones), certificados
   válidos, Traefik sigue en `Local` e IP real llegando al API, fail2ban y SSH por llave activos, umbral GC
-  del kubelet 70/60 aplicado (verificado en configz). Respaldo previo en `/root/backups/pre-reboot-2026-11-22/`.
+  del kubelet 70/60 aplicado (verificado en configz). Respaldo previo registrado en el runbook privado.
 - Sigue pendiente (no urgente): 88 paquetes de noble-updates; k3s v1.34.3 -> v1.34.13.
 
 ### VPS-3 — Pendiente: firewall
-- No hay firewall en el host (`ufw` inactivo, INPUT ACCEPT). Desde Internet se ven 22, 80, 443, 6443,
-  10250 (kubelet, responde 401) y 32467 (health check de Traefik, creado por `externalTrafficPolicy=Local`).
-  Recomendado: firewall del panel de Contabo permitiendo solo 22, 80, 443 y 6443 (idealmente 22 y 6443
-  solo desde IPs conocidas). No usar `ufw` en el host sin reglas para las redes de pods (10.42.0.0/16,
-  10.43.0.0/16), puede romper el networking de k3s.
+- Revisar el estado actual del firewall del proveedor y restringir los puertos de administración a redes
+  autorizadas. Los puertos, IPs y reglas concretas pertenecen al runbook privado. No habilitar un firewall
+  en el host sin contemplar las redes de pods y servicios de k3s.
 
 ### VPS-4 — Pendiente: respaldos de Postgres
-- No hay ningún CronJob de respaldo. El 2026-11-22 se hizo un `pg_dump` manual previo al reinicio en
-  `/root/backups/pre-reboot-2026-11-22/` (prod y staging, solo en el mismo disco del VPS). Falta un
-  respaldo automático (CronJob `pg_dump` + copia FUERA del VPS) y una prueba de restauración. Encaja
-  con el motor de CronJobs planeado para campañas programadas.
+- No hay ningún CronJob de respaldo. Solo se han hecho copias manuales en el mismo VPS. Falta un respaldo
+  automático con copia cifrada FUERA del VPS y una prueba de restauración. Seguimiento en SEC-016 de
+  `SECURITY.md`; las ubicaciones reales se mantienen en el runbook privado.
 
 ### SEC-1 — Node 20 (EOL) -> Node 22 LTS (Node2Shell, CVE-2026-111497)  ✅ en staging (2026-11-22) / ⏳ falta prod
 - Hecho: `node:22-alpine` en los 3 Dockerfiles, CI `node-version: '22'`, `engines >=22.23.4`, docs. Pods
@@ -588,8 +567,7 @@ Pendientes a resolver en siguientes iteraciones.
 - Copia y verificación: `infra/applications/storehub/data-next/migrate-data.sh <ns> <legacy|v2> <legacy|v2> [--copy|--verify-only]`
   (pg_dump/psql de la v2 por red; rclone sync; huella = filas + md5 por tabla + secuencias, y rclone check). Frena si el
   origen está vacío. Sirve para la ida y el rollback.
-- Fase 0 ✅: respaldos 2026-11-29 11:46 en `~/storehub-backups/20261129-1146/` (Mac) y
-  `/root/backups/pre-migracion-20261129-1146/` (VPS), sha256 verificado. Ensayo con datos de prod en un namespace aislado
+- Fase 0 ✅: respaldos 2026-11-29 11:46 en Mac y VPS (ubicaciones en el runbook privado), sha256 verificado. Ensayo con datos de prod en un namespace aislado
   (ya borrado): prod -> v2 31 s, rollback v2 -> imágenes Bitnami 38 s, legacy -> v2 29 s, todo idéntico; pruebas negativas
   (fila alterada, archivo borrado + sobrante) detectadas; API v0.40.0 contra la copia = mismas respuestas que prod.
 - Fase 1 ✅ staging (aa8a9c6): v2 arriba, la app sigue en legacy (verificado: DATABASE_URL y MINIO_ENDPOINT apuntan a los
@@ -607,8 +585,8 @@ Pendientes a resolver en siguientes iteraciones.
 - Staging SIN Bitnami (2026-11-29 12:45): `storehub:legacyDataServices: false` + `pulumi up` local (27 recursos
   borrados en 11 s, app intacta) y PVC huérfanos `data-postgresql-0` / `redis-data-redis-master-0` borrados a mano
   (los de StatefulSet no se borran solos). Ya no hay rollback a legacy en staging; la reversa es restaurar respaldo.
-  Antes: esquema `public` de v2 dejado como el de fábrica y respaldo fresco de v2 en
-  `~/storehub-backups/20261129-1240-staging-v2/` (pg_dump + archivos planos del bucket, sha256).
+  Antes: esquema `public` de v2 dejado como el de fábrica y respaldo fresco de v2 en una ubicación
+  privada (pg_dump + archivos planos del bucket, sha256).
 - Siguiente (fase 2, ventana): API y web a 0 réplicas, base legacy en solo lectura, `migrate-data.sh ... legacy v2 --copy`,
   `dataBackend: v2`, desplegar, pruebas reales. Rollback: `migrate-data.sh ... v2 legacy --copy` + `dataBackend: legacy`.
   Retiro de los Bitnami (fase 5) solo con OK y tras 7 días en prod: ojo, sus PV tienen reclaimPolicy Delete.
@@ -642,12 +620,11 @@ Pendientes a resolver en siguientes iteraciones.
 - Hoy: a mano en `storehub:customDomains` del stack de Pulumi + despliegue. El spec preveía que la API
   creara el Ingress al registrar el dominio. Bajo volumen de tiendas: no urge.
 
-- Plan de prod (cambios solo de infra, con `pulumi up -s prod` local, sin tag; ver steering "Running Pulumi locally"):
-  (1) `pulumi up` crea v2 junto a Bitnami; (2) ensayo de copia; (3) ventana: app a 0, base en solo lectura,
-  `migrate-data.sh storehub-data-prod legacy v2 --copy`, `dataBackend: v2`, `pulumi up`, app a sus réplicas
-  (api 2, web 2), pruebas reales; (4) respaldo de v2 y `legacyDataServices: false` + borrar PVC huérfanos.
-- PROD migrado (2026-11-29 12:52-12:55, caída ≈3 min, todo con `pulumi up -s prod` local, sin tag):
-  respaldo previo `~/storehub-backups/20261129-1248-prod-pre-ventana/` (+ VPS `/root/backups/`): pg_dump, tar de MinIO y
+- Plan de prod: cambios solo de infra, ensayo de copia, ventana con app detenida y base en solo lectura,
+  migración verificada y pruebas reales. Los comandos, contextos y nombres de recursos están en el runbook
+  privado. El retiro de servicios antiguos requiere respaldo y confirmación del propietario.
+- PROD migrado (2026-11-29 12:52-12:55, caída ≈3 min):
+  respaldo previo en ubicaciones privadas de Mac y VPS: pg_dump, tar de MinIO y
   25 archivos planos. Fase 1 (9 recursos creados), ensayo (33 s idéntico), sin actividad (última venta 03:32, 0 cajas
   abiertas), app a 0, base en solo lectura, copia idéntica en 30 s, `dataBackend: v2`, app api=2 web=2.
   Pruebas por los dominios reales: info, 108 productos y 13 categorías (= antes), los 22 archivos referenciados en BD
@@ -655,7 +632,7 @@ Pendientes a resolver en siguientes iteraciones.
   Bitnami de prod APAGADO (réplicas 0), sus PVC siguen Bound. Falta: borrarlos (`legacyDataServices: false` +
   PVC huérfanos `data-postgresql-0`, `redis-data-redis-master-0`), con OK del usuario.
 - Bitnami de prod BORRADO (2026-11-29 13:02): respaldo de v2 con la venta de prueba del usuario en
-  `~/storehub-backups/20261129-1300-prod-v2/` (+ VPS), `legacyDataServices: false` + `pulumi up -s prod` local (27 borrados,
+  ubicaciones privadas de Mac y VPS, `legacyDataServices: false` + despliegue local (27 borrados,
   app intacta) y PVC huérfanos borrados. 0 imágenes bitnami en el cluster. El usuario verificó login, POS y una venta.
 - Limpieza ✅ (2026-11-29): borrados `helm/index.ts`, la opción `dataBackend`/`legacyDataServices`, los secretos
   `postgresPassword`/`redisPassword`/`minioRootPassword` de ambos stacks y `data-next/migrate-data.sh` (queda en git:
@@ -695,7 +672,7 @@ Pendientes a resolver en siguientes iteraciones.
   `scripts/generate-stamp-icons.mjs`. `branding.stampIcon` validado contra la lista (z.enum). Panel sin barras de
   desplazamiento y vista previa con selector Apple (por defecto) / Android.
 - ✅ En prod v0.42.0 (2026-11-30): migración 0028 (6/6 códigos únicos), 6 tarjetas re-emitidas (8 registros de iPhone
-  notificados; ninguna tarjeta de prod está guardada en Google Wallet todavía). Respaldo previo en
-  `~/storehub-backups/20261130-1956-prod-pre-v0.42.0/` (+ VPS).
+  notificados; ninguna tarjeta de prod está guardada en Google Wallet todavía). Respaldo previo en ubicaciones
+  privadas de Mac y VPS.
 - Layout del panel: `<main>` con `overflow-x-clip` (antes `overflow-auto` rompía `position: sticky` en todo el panel).
 - No verificado: aspecto real en un Android con nuestra tarjeta (la doc de Google confirma posición y tamaño).

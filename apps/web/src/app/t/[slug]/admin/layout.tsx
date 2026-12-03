@@ -1,8 +1,8 @@
 'use client'
 import { useHydrated, getAuthStore } from '@/lib/store'
 import { useRouter, usePathname, useParams } from 'next/navigation'
-import { useEffect, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useEffect, useRef, useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { startProactiveRefresh } from '@/lib/auth'
 import { setAuthCallbacks } from '@/lib/api'
 import { api } from '@/lib/api'
@@ -12,12 +12,29 @@ export default function TenantAdminLayout({ children }: { children: React.ReactN
   const params = useParams()
   const slug = params.slug as string
   const store = getAuthStore(slug)
+  const queryClient = useQueryClient()
   const token = store(s => s.token)
   const setToken = store(s => s.setToken)
   const router = useRouter()
   const pathname = usePathname()
   const hydrated = useHydrated()
   const [menuOpen, setMenuOpen] = useState(false)
+
+  const tokenUserId = (() => {
+    if (!token) return null
+    try {
+      const payload = token.split('.')[1]
+      const padded = payload + '='.repeat((4 - payload.length % 4) % 4)
+      return JSON.parse(atob(padded)).userId as string
+    } catch { return null }
+  })()
+  const cacheIdentity = token ? `${slug}:${tokenUserId ?? 'unknown'}` : null
+  const previousCacheIdentity = useRef<string | null>(cacheIdentity)
+
+  useEffect(() => {
+    if (previousCacheIdentity.current !== cacheIdentity) queryClient.clear()
+    previousCacheIdentity.current = cacheIdentity
+  }, [cacheIdentity, queryClient])
 
   // On custom domains, URLs are /admin/* not /t/:slug/admin/*
   const isCustomDomain = typeof window !== 'undefined' && !window.location.pathname.startsWith('/t/')
