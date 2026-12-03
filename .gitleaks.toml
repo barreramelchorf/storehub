@@ -1,0 +1,29 @@
+# Gitleaks config for the Security workflow (SEC-013).
+# Extends the default rule set; the allowlists below cover ONLY exact known
+# placeholder/dev values — never whole files or paths — so a real credential
+# added later to those same files is still reported.
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Local dev Garage access key (docker-compose / .env.example defaults)"
+regexes = ['''GK0123456789abcdef01234567''']
+
+[[allowlists]]
+description = "Local dev Garage secret key (docker-compose / .env.example defaults)"
+regexes = ['''0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef''']
+
+[[allowlists]]
+description = "Test fixture token in apps/api/src/__tests__/google-class-sync.test.ts"
+regexes = ['''tok-1234567890abcdef''']
+
+# Custom rules (the default set has no Mercado Pago coverage — SEC-001 leaked
+# exactly this credential type). Format: APP_USR-<userId>-<date>-<32 hex>-<id>,
+# or TEST-… for sandbox credentials. MP *public* keys use a UUID shape instead,
+# so they do not match.
+[[rules]]
+id = "mercado-pago-access-token"
+description = "Mercado Pago access token (APP_USR-/TEST-)"
+regex = '''(?:APP_USR|TEST)-\d{9,16}-\d{6}-[0-9a-f]{32}-\d{7,12}'''
+keywords = ["app_usr-", "test-"]

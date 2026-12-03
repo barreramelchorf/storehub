@@ -1,6 +1,6 @@
 # Seguridad — registro y remediación
 
-Última revisión: 2026-12-02.
+Última revisión: 2026-12-03.
 
 Este archivo registra hallazgos, mitigaciones y verificaciones sin incluir credenciales, tokens, contraseñas, direcciones IP públicas, rutas de llaves privadas ni instrucciones de acceso. Los runbooks sensibles y los valores reales deben permanecer en el gestor de secretos y la documentación privada de operaciones.
 
@@ -22,7 +22,7 @@ Estas acciones requieren acceso operativo y no se completan mediante cambios de 
 2. Inmediatamente después de ese despliegue —no antes— rotar el Access Token de Point en Mercado Pago, actualizarlo en Configuración y comprobar que el anterior ya no funciona.
 3. Después del despliegue, rotar las contraseñas de administrador y las claves de plataforma que estuvieron escritas en `TECH_DEBT.md`.
 4. Revisar logs de acceso, ventas, webhooks y movimientos de Mercado Pago durante el periodo de exposición.
-5. Limpiar las credenciales y los datos sensibles del historial de Git. Coordinar el rewrite y el push forzado; después, revocar clones o referencias públicas cuando corresponda.
+5. Opcional, solo después de completar todas las rotaciones: limpiar las credenciales y los datos sensibles del historial de Git. El repositorio es privado y, una vez rotadas las credenciales que estuvieron en `TECH_DEBT.md`, lo que permanece en el historial ya no es utilizable. Reescribir el historial cambia todos los hashes y tags (los YAML de Pulumi referencian versiones), así que se hará únicamente si el propietario lo decide; no es un paso requerido.
 6. Registrar aquí la fecha y el entorno de cada rotación, despliegue y verificación, sin copiar los valores nuevos.
 
 ## Registro de hallazgos
@@ -33,7 +33,7 @@ Estas acciones requieren acceso operativo y no se completan mediante cambios de 
 | SEC-002 | Crítica | Contraseñas administrativas y claves de plataforma escritas en un archivo versionado | Corregido en código; rotación e historial pendientes | Desplegar, rotar, limpiar historial y revisar accesos |
 | SEC-003 | Crítica | El middleware no comprobaba que el usuario autenticado perteneciera al tenant resuelto | Corregido en código; verificado localmente; despliegue pendiente | Desplegar y probar accesos cruzados con dos tenants reales |
 | SEC-004 | Crítica | Checkout en línea aceptaba nombres, cantidades y precios calculados por el navegador | Contenido; verificado localmente; despliegue pendiente | Reconstruir con pedido y precios server-side antes de reactivar |
-| SEC-005 | Crítica | Point permite registrar una venta aprobada con datos del navegador sin verificar la orden en Mercado Pago | Abierto — riesgo aceptado por el propietario hasta implementar verificación server-side | Verificar orden, tenant, estado e importe; hacer `register-sale` idempotente con constraint único |
+| SEC-005 | Crítica | Point permite registrar una venta aprobada con datos del navegador sin verificar la orden en Mercado Pago | Abierto — riesgo aceptado por el propietario hasta implementar verificación server-side; es la siguiente remediación | Verificar la orden en Mercado Pago (orden, tenant, estado e importe) con reintento breve ante «aún en proceso» —nunca rechazar un pago realmente aprobado—; idempotencia con columna nullable `point_order_id` e índice único, backfill desde `notes` tras comprobar que producción no tiene duplicados; desarrollar y probar contra el mock de Point en staging con el token ya rotado. Migraciones: SQL idempotente manual en `packages/db/migrations/`, registrado a mano en `meta/_journal.json` (sin drizzle-kit generate) |
 | SEC-006 | Alta | Webhook de pagos sin idempotencia por constraint y con un producto placeholder incompatible con la FK | Contenido; verificado localmente; despliegue pendiente | Reconciliar pagos existentes y rediseñar el flujo antes de reactivar |
 | SEC-007 | Alta | `PLATFORM_API_KEY` se distribuía mediante ConfigMap | Corregido en código; despliegue pendiente | Desplegar y comprobar Secret/ConfigMap en ambos entornos |
 | SEC-008 | Alta | Dependencias de producción con avisos críticos/altos; la auditoría inicial reportó 101 hallazgos | Abierto | Triaje de explotabilidad y actualización coordinada a versiones soportadas |
@@ -41,17 +41,17 @@ Estas acciones requieren acceso operativo y no se completan mediante cambios de 
 | SEC-010 | Alta | Aislamiento de tenants depende de filtros de aplicación; no hay RLS ni rol de aplicación sin privilegios | Abierto | Mantener guardas centrales, añadir pruebas y posteriormente rol restringido/RLS |
 | SEC-011 | Media | Consulta pública de modificadores no limitaba el producto al tenant resuelto | Corregido en código; verificado localmente; despliegue pendiente | Desplegar y comprobar acceso cruzado contra entornos reales |
 | SEC-012 | Media | Datos de conexión, acceso, red y recuperación incluidos en documentación versionada | Corregido en código; historial pendiente | Conservar runbooks en documentación privada y limpiar historial |
-| SEC-013 | Media | No había escaneo automático de secretos en cambios nuevos | Corregido en código; ejecución en CI pendiente | Comprobar el workflow en CI; habilitar escaneo histórico tras sanearlo |
+| SEC-013 | Media | No había escaneo automático de secretos en cambios nuevos | Corregido en código; verificado localmente con Gitleaks 8.30.1 (versión fijada en CI); ejecución en CI pendiente | Comprobar en el log de CI que el run usa 8.30.1 y pasa; habilitar escaneo histórico tras sanearlo (opcional, ver acción 5) |
 | SEC-014 | Media | Caché de consultas del frontend no tenía aislamiento explícito por tenant | Corregido en código; verificado en navegador; despliegue pendiente | Desplegar y comprobar cambio de tenant, logout y login con otro usuario en entornos reales |
 | SEC-015 | Media | JWT tiene fallback de desarrollo y access/refresh tokens no se distinguen por tipo o audience | Abierto | Validar entorno al arrancar y separar tipos, rotación y revocación |
-| SEC-016 | Alta | No hay respaldo automático fuera del VPS ni prueba de restauración documentada | Abierto | Automatizar respaldos cifrados externos y ejecutar un ejercicio de restauración |
+| SEC-016 | Alta | No hay respaldo automático fuera del VPS ni prueba de restauración documentada; hoy todo respaldo vive en el mismo VPS más la laptop del propietario, y perder el VPS es el peor escenario realista | Abierto | Proponer primero un diseño (cifrado, automatizado, fuera del VPS, con prueba de restauración documentada) y revisarlo antes de implementar |
 | SEC-017 | Alta | No hay monitoreo central de errores, alertas de pagos o synthetics de Wallet | Abierto | Añadir error tracking, alertas y pruebas sintéticas con redacción de datos |
-| SEC-018 | Alta | El firewall del host y los puertos administrativos figuraban como pendientes | Abierto; estado real no verificado | Revisar el estado actual y restringir administración sin romper redes del cluster |
+| SEC-018 | Alta | Exposición confirmada: el kubelet (10250) y el puerto 32467 son alcanzables desde internet | Abierto; confirmado desde afuera del VPS | Elaborar un plan con reglas exactas, cómo mantener operativas las redes pod/service de k3s y Traefik, y pasos de rollback. Es trabajo de host/infra: no aplicar nada en el servidor; se revisa y aplica en conjunto |
 | SEC-019 | Media | Límites de peticiones en memoria varían con el número de réplicas | Abierto | Usar Redis y probar límites distribuidos |
 | SEC-020 | Media | Errores 500 pueden devolver mensajes internos y varias rutas usan casts sin validación de entrada | Abierto | Respuestas de error seguras, IDs de correlación y schemas de entrada/salida |
 | SEC-021 | Alta | `POST /api/admin/sales` aceptaba precios y modificadores del navegador sin exigir siempre permiso y razón para cambios de precio | Corregido en código; verificado localmente; despliegue pendiente | Desplegar y verificar overrides y modificadores en staging/producción. Incluye extras repetibles con cantidad (fusionados y validados 1–10 en el servidor) y mensajes de error en español para el cajero |
 | SEC-022 | Alta | Cambio de contraseña no exige la contraseña actual, incluso cuando no hay `mustChangePassword` | Abierto | Exigir la contraseña actual salvo en el flujo de cambio obligatorio; añadir pruebas |
-| SEC-023 | Media | CORS usa `origin: true` y refleja cualquier origen | Abierto | Permitir solo dominio de plataforma, subdominios y custom domains registrados; probar orígenes rechazados |
+| SEC-023 | Media | CORS usa `origin: true` y refleja cualquier origen | Abierto | Defensa en profundidad (no es una exposición abierta: las rutas admin autentican con Bearer y la única cookie, `refreshToken`, es httpOnly, SameSite=Lax, path=/api/auth, así que un origen ajeno no puede actuar como el usuario). Reemplazar por allowlist de dominio de plataforma, subdominios y custom domains registrados; probar orígenes rechazados |
 
 ## Contención temporal de pagos
 
@@ -67,13 +67,23 @@ Decisión del 2026-12-02: SEC-005 queda abierto y el riesgo fue aceptado por el 
 
 ## Siguiente remediación acordada
 
-1. SEC-021 ya está corregida en código y pendiente de despliegue.
-2. SEC-005: verificar la orden Point en el servidor (orden, tenant, estado e importe) y hacer `register-sale` idempotente con constraint único.
-3. SEC-004 y SEC-006: pedido, precios, verificación del proveedor e idempotencia del webhook antes de reactivar checkout online.
-4. SEC-015: separar tipo/audience de JWT, fallar sin `JWT_SECRET` y revocar refresh tokens.
-5. SEC-022: exigir contraseña actual salvo en cambio obligatorio.
-6. SEC-023: reemplazar CORS reflejado por allowlist.
-7. SEC-008 a SEC-010 y SEC-016 a SEC-020 según prioridad operativa.
+Revisión del 2026-12-03 (ajustes del propietario):
+
+1. SEC-013 (allowlist de Gitleaks): completada en código y verificada localmente; pendiente de revisión y del próximo push para confirmar el workflow en CI.
+2. SEC-005 (Point): único hallazgo crítico aún abierto y está en la ruta de ingresos diaria. Notas de implementación:
+   - Idempotencia con columna nullable `point_order_id` e índice único, backfill desde `notes = 'point:<orderId>'`; antes de la migración, comprobar en producción que no existen duplicados (una migración que falla rompe el despliegue).
+   - Migraciones manuscritas, idempotentes, en `packages/db/migrations/`, registradas a mano en `packages/db/migrations/meta/_journal.json`. No usar drizzle-kit generate.
+   - La verificación usa el Point access token del tenant (recién rotado por el propietario). Desarrollar y probar contra el mock de Point en staging.
+   - No romper cobros reales: Mercado Pago puede reportar la orden con retraso; manejar «aún en proceso» con reintento/sondeo breve y nunca rechazar un pago realmente aprobado.
+   - Pruebas: aprobada; pendiente y luego aprobada; rechazada o cancelada; importe distinto; orden de otro tenant; `register-sale` duplicado (devuelve la venta existente sin crear otra).
+3. SEC-022 (change password): alta, pequeña y autocontenida, explotable hoy con una sesión robada; antes del rebuild del checkout.
+4. SEC-018 (firewall del host): exposición real confirmada (10250 y 32467 alcanzables desde internet). Solo escribir el plan (reglas exactas, continuidad de k3s/Traefik, rollback); no aplicar nada en el servidor. Se revisa y aplica en conjunto.
+5. SEC-016 (respaldos fuera del VPS): proponer el diseño (cifrado, automatizado, fuera del VPS, prueba de restauración documentada) antes de implementar.
+6. SEC-015 (JWT) y SEC-023 (CORS; defensa en profundidad, no exposición abierta).
+7. SEC-004 y SEC-006 (checkout online): solo cuando el negocio quiera pagos en línea; la contención sigue activa y ningún tenant de producción la usa.
+8. El resto (SEC-008 a SEC-010, SEC-017, SEC-019, SEC-020) por prioridad operativa.
+
+Reglas de trabajo: un hallazgo por lote, cambios en el árbol de trabajo sin commit ni push, mensajes al usuario en español (logs y comentarios en inglés), SECURITY.md actualizado con lo verificado y lo no verificado, y en infra nunca ramificar por nombre de stack: usar valores de config en los YAML de Pulumi.
 
 ## Evidencia y verificación
 
@@ -86,6 +96,7 @@ Decisión del 2026-12-02: SEC-005 queda abierto y el riesgo fue aceptado por el 
 | 2026-12-02 | SEC-007 | `pnpm exec tsc --noEmit` desde `infra/` | Correcto; no se hizo despliegue |
 | 2026-12-02 | SEC-002, SEC-012 | Revisión dirigida de `TECH_DEBT.md` con patrones de tokens, llaves privadas, IPs y rutas de respaldo | Sin coincidencias en el archivo actual; no sustituye limpieza del historial ni escaneo completo |
 | 2026-12-02 | SEC-013 | Revisión y parseo YAML de `.github/workflows/security.yml` | Sintaxis correcta; workflow añadido con `--no-git --redact`; no ejecutado localmente porque Gitleaks no está instalado y el daemon de Docker no está disponible |
+| 2026-12-03 | SEC-013 | Gitleaks 8.30.1 (binario temporal en /tmp) sobre un árbol limpio equivalente al checkout de CI, con `.gitleaks.toml` (allowlist de valores exactos: llaves Garage de desarrollo y fixture `tok-1234567890abcdef`; regla propia `mercado-pago-access-token`) y versión fijada `GITLEAKS_VERSION: 8.30.1` en el workflow (la 8.24.3 por defecto ignora `[[allowlists]]`) | 0 hallazgos en el árbol actual; pruebas negativas en la copia temporal: token falso APP_USR-… detectado, token falso TEST-… detectado, claves públicas MP (formato UUID) no detectadas, y un secreto falso genérico en `.env.example` también detectado (exit 1) — ningún falso tocó el repo |
 | 2026-12-03 | SEC-021 (extras repetibles y errores en español) | `pnpm --filter @storehub/api exec vitest run src/__tests__/sale-price-enforcement.test.ts src/__tests__/tenant-authorization.test.ts src/__tests__/payment-containment.test.ts src/__tests__/public-info.test.ts` | 4 archivos y 25 pruebas pasan; cubren cantidad ×N, fusión de extras repetidos, límites 1–10, overrides y mensajes en español |
 | 2026-12-03 | Todos los cambios del API y del frontend | `pnpm --filter @storehub/api test`, `pnpm --filter @storehub/api build`, `pnpm --filter @storehub/web test`, `pnpm --filter @storehub/web build` | API: 25 archivos y 303 pruebas pasan; web: 4 archivos y 24 pruebas pasan; builds correctos |
 
@@ -95,6 +106,6 @@ Limitaciones de esta verificación:
 - `pnpm test` en la raíz queda bloqueado por la ausencia preexistente de `packages/schemas/tsconfig.json`. Las suites de API y web se ejecutaron directamente y pasaron.
 - `pnpm lint` no ejecuta tareas porque los paquetes no definen scripts de lint. El build de Next.js sí completó sus comprobaciones de lint y tipos para web.
 - La comprobación standalone `tsc --noEmit --incremental false` de web tiene un error preexistente por un `@ts-expect-error` innecesario en `src/lib/__tests__/api.test.ts`; no está relacionado con estos cambios. El build de producción de web pasa.
-- No se ejecutó el workflow de Gitleaks, no se reescribió el historial, no se desplegó infraestructura o aplicación y no se hicieron pruebas contra staging o producción.
+- El workflow de Gitleaks aún no corre en CI (pendiente en el próximo push); el escaneo equivalente sí se ejecutó localmente con Gitleaks 8.30.1 — ver la fila de evidencia del 2026-12-03. No se reescribió el historial, no se desplegó infraestructura o aplicación y no se hicieron pruebas contra staging o producción.
 
 Al cerrar un hallazgo, añadir el comando o procedimiento usado, entorno, fecha y resultado. No adjuntar respuestas que contengan tokens, datos personales o información de conexión.
