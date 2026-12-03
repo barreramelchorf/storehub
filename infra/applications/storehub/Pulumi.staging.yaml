@@ -15,7 +15,7 @@ config:
   storehub:ghcrToken:
     secure: AAABAHNnn+8plwgiHRYTpwOiBtnTni3bzBvqScmFKvghW767x1IR9E/m3KUzLien76UUVzZoJSPW9/7OAbzflHoiimqMVCXS
   storehub:platformApiKey:
-    secure: AAABAAV4KyZ8i/mnXSJpVvNvJLWU0aqd/HXoZBeFHm6I4ysuCWKm2NOr1F7ckqGQTFjdVymNGB3gkITC53YcUEbLXVBGz3PdEYisCeZ4HNQ=
+    secure: AAABAE/wKzuyCvTtW93xifgEfM08mEMdyyVOQhzAH1Hd8rW7obL7a3Dg2lzAIqIfmtr6fDRFmLyI1lUpBayAJeKqeUnNtjmIapxYpIgVU8s=
   storehub:containers:
     api:
       resources:

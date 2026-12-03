@@ -13,7 +13,7 @@ config:
     secure: AAABAPFqkCdR87u7q5Cgg9ye1BL7ITQr5LmLjSgEbmBv4GvXyt58IK4hCkOQ4XMYOjbrgwi9XJKIoXb5YDaQGE3LfEzE9TUl
   storehub:nextPublicApiUrl: ""
   storehub:platformApiKey:
-    secure: AAABAJFesnVESzYSTWrzxE5UmBmJ4V4xfAcOlsRVPkwMRGzo6fp+dUI9BhpnnGdjfwUOhMyqEVyYkgbsgQJpdBoish22DPetrPpJCbIZqQU=
+    secure: AAABAFGZvIMfWwDugSJjG08ocYe/twLtIokn5SC3wKjNZoV+WCddrCrcG5p10ruy9yZ4JfcaBU0rPIzNz84kCBd0bn3THziI8hDLVfy19Q==
   storehub:defaultTenantSlug: xalli
   storehub:containers:
     api:
