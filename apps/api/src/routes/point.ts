@@ -208,14 +208,25 @@ export async function pointRoutes(app: FastifyInstance) {
     }).returning()
 
     for (const item of items) {
+      // Merge repeated entries of the same option into one with summed quantity
+      // (a modifier without quantity counts as 1, for older clients).
+      const merged = new Map<string, { id: string; name: string; price: number; quantity: number }>()
+      for (const m of item.modifiers ?? []) {
+        const qty = Number.isInteger(m.quantity) && m.quantity >= 1 ? m.quantity : 1
+        const existing = merged.get(m.id)
+        if (existing) existing.quantity += qty
+        else merged.set(m.id, { id: m.id, name: m.name, price: m.price, quantity: qty })
+      }
+      const modifiers = [...merged.values()]
+      const modifiersTotal = modifiers.reduce((s, m) => s + m.price * m.quantity, 0)
       await db.insert(saleItems).values({
         saleId: sale.id,
         productId: item.productId,
         quantity: item.quantity,
         unitPrice: String(item.price),
-        originalPrice: String(item.price - (item.modifiers?.reduce((s: number, m: any) => s + m.price, 0) ?? 0)),
+        originalPrice: String(item.price - modifiersTotal),
         subtotal: String(item.price * item.quantity),
-        modifiers: item.modifiers ?? [],
+        modifiers,
       })
     }
 
@@ -233,7 +244,7 @@ export async function pointRoutes(app: FastifyInstance) {
   // Print custom ticket on terminal (after payment, or a pre-payment bill/cuenta)
   app.post('/api/admin/point/print-ticket', { preHandler: requirePermission('sales.create') }, async (request, reply) => {
     const { items, total, tenantName, discount, tip, paymentMethod, isBill } = request.body as {
-      items: Array<{ name: string; quantity: number; price: number; modifiers?: Array<{ name: string; price: number }> }>
+      items: Array<{ name: string; quantity: number; price: number; modifiers?: Array<{ name: string; price: number; quantity?: number }> }>
       total: number; tenantName: string; discount?: number; tip?: number; paymentMethod?: string; isBill?: boolean
     }
 
@@ -262,7 +273,9 @@ export async function pointRoutes(app: FastifyInstance) {
       content += `{s}${item.quantity}x ${item.name}{/s}{br}`
       if (item.modifiers?.length) {
         for (const m of item.modifiers) {
-          content += `{s}   + ${m.name} $${m.price.toFixed(2)}{/s}{br}`
+          const qty = m.quantity ?? 1
+          const label = qty > 1 ? `${m.name} ×${qty}` : m.name
+          content += `{s}   + ${label} $${(m.price * qty).toFixed(2)}{/s}{br}`
         }
       }
       content += `{s}   $${(item.price * item.quantity).toFixed(2)}{/s}{br}`

@@ -188,7 +188,7 @@ export default function AdminDashboard() {
                       {item.modifiers?.length > 0 && (
                         <div className="space-y-0.5">
                           {item.modifiers.map((m: any, i: number) => (
-                            <p key={i} className="text-[10px] text-[var(--color-primary)]">+ {m.name} ${Number(m.price).toFixed(2)}</p>
+                            <p key={i} className="text-[10px] text-[var(--color-primary)]">+ {(m.quantity ?? 1) > 1 ? `${m.name} ×${m.quantity}` : m.name} ${(Number(m.price) * (m.quantity ?? 1)).toFixed(2)}</p>
                           ))}
                         </div>
                       )}

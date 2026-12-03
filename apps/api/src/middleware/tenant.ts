@@ -8,8 +8,8 @@ declare module 'fastify' {
 }
 
 export async function resolveTenant(request: FastifyRequest, reply: FastifyReply) {
-  // x-tenant-slug is always accepted (needed for /t/:slug public pages server-side rendering)
-  // Security is enforced by JWT on admin routes, not by tenant resolution
+  // Public and SSR requests may select a tenant explicitly. Authenticated routes
+  // additionally require the user's tenant to match in authenticate().
   const tenantSlug = request.headers['x-tenant-slug'] as string | undefined
 
   const rawHost = (request.headers['x-forwarded-host'] as string) ?? request.hostname

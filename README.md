@@ -69,7 +69,7 @@ storehub/
 
 Multi-tenant SaaS — un solo deployment sirve a múltiples tiendas:
 - Tenant resolution por `Host` header (subdominio o custom domain)
-- Row-Level Security en PostgreSQL para aislamiento de datos
+- Aislamiento por tenant en middleware y consultas; Row-Level Security pendiente (SEC-010)
 - Theming por tenant via CSS variables
 - Custom domains con cert-manager (HTTP-01 automático)
 
@@ -79,3 +79,4 @@ Multi-tenant SaaS — un solo deployment sirve a múltiples tiendas:
 - [Arquitectura técnica](.kiro/specs/architecture.md)
 - [Tareas de implementación](.kiro/specs/tasks.md)
 - [Infraestructura](infra/README.md)
+- [Seguridad y remediación](SECURITY.md)

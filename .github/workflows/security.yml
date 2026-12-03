@@ -1,0 +1,22 @@
+name: Security
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  secret-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scan changed tree for credentials
+        uses: gitleaks/gitleaks-action@v2
+        with:
+          # Historical scanning is enabled separately after the known exposed
+          # credentials have been rotated and removed from Git history.
+          args: detect --source . --no-git --redact

@@ -4,7 +4,7 @@ import { useState, useEffect } from 'react'
 interface Product { id: string; name: string; description: string | null; price: string; images: string[]; stock: number; categoryId: string; hasModifiers?: boolean }
 interface Category { id: string; name: string }
 interface Info { name: string; giro: string; config: any }
-interface CartItem { productId: string; name: string; price: number; quantity: number; modifiers?: Array<{ id: string; name: string; price: number }> }
+interface CartItem { productId: string; name: string; price: number; quantity: number; modifiers?: Array<{ id: string; name: string; price: number; quantity?: number }> }
 
 const CART_KEY = 'storehub-public-cart'
 function loadCart(): CartItem[] { try { return JSON.parse(localStorage.getItem(CART_KEY) ?? '[]') } catch { return [] } }
@@ -18,7 +18,8 @@ export function StoreClient({ products, categories, info }: { products: Product[
   const [mobileCartOpen, setMobileCartOpen] = useState(false)
   const [orderSent, setOrderSent] = useState(false)
   const [modifierModal, setModifierModal] = useState<{ product: Product; groups: any[] } | null>(null)
-  const [selectedModifiers, setSelectedModifiers] = useState<Record<string, boolean>>({})
+  // option id -> quantity (0/absent = not selected). Extras are repeatable.
+  const [selectedModifiers, setSelectedModifiers] = useState<Record<string, number>>({})
 
   const modifiersEnabled = info.config?.modules?.modifiers ?? false
 
@@ -47,13 +48,13 @@ export function StoreClient({ products, categories, info }: { products: Product[
     addToCartDirect(p)
   }
 
-  const addToCartDirect = (p: Product, modifiers?: Array<{ id: string; name: string; price: number }>) => {
+  const addToCartDirect = (p: Product, modifiers?: Array<{ id: string; name: string; price: number; quantity?: number }>) => {
     setCart(prev => {
       if (modifiers && modifiers.length > 0) {
-        const modKey = modifiers.map(m => m.id).sort().join(',')
-        const existing = prev.find(i => i.productId === p.id && i.modifiers?.map(m => m.id).sort().join(',') === modKey)
+        const modKey = modifiers.map(m => `${m.id}:${m.quantity ?? 1}`).sort().join(',')
+        const existing = prev.find(i => i.productId === p.id && i.modifiers?.map(m => `${m.id}:${m.quantity ?? 1}`).sort().join(',') === modKey)
         if (existing) return prev.map(i => i === existing ? { ...i, quantity: i.quantity + 1 } : i)
-        const modifiersTotal = modifiers.reduce((s, m) => s + m.price, 0)
+        const modifiersTotal = modifiers.reduce((s, m) => s + m.price * (m.quantity ?? 1), 0)
         return [...prev, { productId: p.id, name: p.name, price: Number(p.price) + modifiersTotal, quantity: 1, modifiers }]
       }
       const existing = prev.find(i => i.productId === p.id && !i.modifiers?.length)
@@ -64,13 +65,13 @@ export function StoreClient({ products, categories, info }: { products: Product[
 
   const handleAddWithModifiers = () => {
     if (!modifierModal) return
-    const selected = Object.entries(selectedModifiers).filter(([_, v]) => v).map(([id]) => {
+    const selected = Object.entries(selectedModifiers).filter(([_, qty]) => qty > 0).map(([id, qty]) => {
       for (const g of modifierModal.groups) {
         const opt = g.options.find((o: any) => o.id === id)
-        if (opt) return { id: opt.id, name: opt.name, price: Number(opt.price) }
+        if (opt) return { id: opt.id, name: opt.name, price: Number(opt.price), quantity: qty }
       }
       return null
-    }).filter(Boolean) as Array<{ id: string; name: string; price: number }>
+    }).filter(Boolean) as Array<{ id: string; name: string; price: number; quantity: number }>
     addToCartDirect(modifierModal.product, selected)
     setModifierModal(null)
   }
@@ -81,10 +82,11 @@ export function StoreClient({ products, categories, info }: { products: Product[
     setModifierModal(null)
   }
 
-  const removeFromCart = (productId: string) => setCart(prev => prev.filter(i => i.productId !== productId))
-  const updateQty = (productId: string, qty: number) => {
-    if (qty <= 0) return removeFromCart(productId)
-    setCart(prev => prev.map(i => i.productId === productId ? { ...i, quantity: qty } : i))
+  // Index-based: the same product can appear on several lines (different extras)
+  const removeFromCart = (index: number) => setCart(prev => prev.filter((_, i) => i !== index))
+  const updateQty = (index: number, qty: number) => {
+    if (qty <= 0) return removeFromCart(index)
+    setCart(prev => prev.map((item, i) => i === index ? { ...item, quantity: qty } : item))
   }
 
   const total = cart.reduce((s, i) => s + i.price * i.quantity, 0)
@@ -100,7 +102,7 @@ export function StoreClient({ products, categories, info }: { products: Product[
       '',
       ...cart.map(i => {
         let line = `• ${i.name}`
-        if (i.modifiers?.length) line += ` (${i.modifiers.map(m => m.name).join(', ')})`
+        if (i.modifiers?.length) line += ` (${i.modifiers.map(m => (m.quantity ?? 1) > 1 ? `${m.name} ×${m.quantity}` : m.name).join(', ')})`
         line += ` x${i.quantity} — $${(i.price * i.quantity).toFixed(2)}`
         return line
       }),
@@ -165,7 +167,8 @@ export function StoreClient({ products, categories, info }: { products: Product[
   const productsGrid = (
     <section className="grid grid-cols-2 md:grid-cols-3 gap-4">
       {filtered.map((p) => {
-        const inCart = cart.find(i => i.productId === p.id)
+        const inCartIdx = cart.findIndex(i => i.productId === p.id && !i.modifiers?.length)
+        const inCart = inCartIdx >= 0 ? cart[inCartIdx] : undefined
         return (
           <div key={p.id} className="card overflow-hidden flex flex-col">
             <div className="cursor-pointer" onClick={() => setSelected(p)}>
@@ -181,11 +184,11 @@ export function StoreClient({ products, categories, info }: { products: Product[
               ) : inCart ? (
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
-                    <button onClick={() => updateQty(p.id, inCart.quantity - 1)} className="w-7 h-7 rounded-full bg-[var(--color-surface)] border border-[var(--color-border)] text-sm flex items-center justify-center hover:bg-gray-100">−</button>
+                    <button onClick={() => updateQty(inCartIdx, inCart.quantity - 1)} className="w-7 h-7 rounded-full bg-[var(--color-surface)] border border-[var(--color-border)] text-sm flex items-center justify-center hover:bg-gray-100">−</button>
                     <span className="text-sm font-bold w-5 text-center">{inCart.quantity}</span>
-                    <button onClick={() => updateQty(p.id, inCart.quantity + 1)} className="w-7 h-7 rounded-full bg-[var(--color-surface)] border border-[var(--color-border)] text-sm flex items-center justify-center hover:bg-gray-100">+</button>
+                    <button onClick={() => updateQty(inCartIdx, inCart.quantity + 1)} className="w-7 h-7 rounded-full bg-[var(--color-surface)] border border-[var(--color-border)] text-sm flex items-center justify-center hover:bg-gray-100">+</button>
                   </div>
-                  <button onClick={() => removeFromCart(p.id)} className="text-xs text-red-500 hover:text-red-700">Quitar</button>
+                  <button onClick={() => removeFromCart(inCartIdx)} className="text-xs text-red-500 hover:text-red-700">Quitar</button>
                 </div>
               ) : (
                 <button onClick={() => addToCart(p)} className="w-full py-2 rounded-lg bg-[var(--color-primary)] text-white text-sm font-medium hover:opacity-90 transition-opacity">
@@ -227,13 +230,13 @@ export function StoreClient({ products, categories, info }: { products: Product[
           <div key={`${item.productId}-${idx}`} className="flex items-center justify-between py-3 border-b border-[var(--color-border)] last:border-0">
             <div className="flex-1 min-w-0">
               <p className="text-sm font-medium text-[var(--color-text-dark)] truncate">{item.name}</p>
-              {item.modifiers?.length ? <p className="text-[10px] text-[var(--color-primary)] truncate">+ {item.modifiers.map(m => m.name).join(', ')}</p> : null}
+              {item.modifiers?.length ? <p className="text-[10px] text-[var(--color-primary)] truncate">+ {item.modifiers.map(m => (m.quantity ?? 1) > 1 ? `${m.name} ×${m.quantity}` : m.name).join(', ')}</p> : null}
               <p className="text-xs text-[var(--color-text)]">${item.price.toFixed(2)} c/u</p>
             </div>
             <div className="flex items-center gap-2 ml-3">
-              <button onClick={() => updateQty(item.productId, item.quantity - 1)} className="w-6 h-6 rounded-full bg-[var(--color-surface)] border border-[var(--color-border)] text-xs flex items-center justify-center">−</button>
+              <button onClick={() => updateQty(idx, item.quantity - 1)} className="w-6 h-6 rounded-full bg-[var(--color-surface)] border border-[var(--color-border)] text-xs flex items-center justify-center">−</button>
               <span className="text-sm font-medium w-4 text-center">{item.quantity}</span>
-              <button onClick={() => updateQty(item.productId, item.quantity + 1)} className="w-6 h-6 rounded-full bg-[var(--color-surface)] border border-[var(--color-border)] text-xs flex items-center justify-center">+</button>
+              <button onClick={() => updateQty(idx, item.quantity + 1)} className="w-6 h-6 rounded-full bg-[var(--color-surface)] border border-[var(--color-border)] text-xs flex items-center justify-center">+</button>
             </div>
             <p className="text-sm font-bold ml-3 w-16 text-right">${(item.price * item.quantity).toFixed(2)}</p>
           </div>
@@ -312,13 +315,13 @@ export function StoreClient({ products, categories, info }: { products: Product[
                     <div key={`${item.productId}-${idx}`} className="flex items-center justify-between py-3 border-b border-[var(--color-border)] last:border-0">
                       <div className="flex-1 min-w-0">
                         <p className="text-sm font-medium text-[var(--color-text-dark)] truncate">{item.name}</p>
-                        {item.modifiers?.length ? <p className="text-[10px] text-[var(--color-primary)] truncate">+ {item.modifiers.map(m => m.name).join(', ')}</p> : null}
+                        {item.modifiers?.length ? <p className="text-[10px] text-[var(--color-primary)] truncate">+ {item.modifiers.map(m => (m.quantity ?? 1) > 1 ? `${m.name} ×${m.quantity}` : m.name).join(', ')}</p> : null}
                         <p className="text-xs text-[var(--color-text)]">${item.price.toFixed(2)} c/u</p>
                       </div>
                       <div className="flex items-center gap-2 ml-3">
-                        <button onClick={() => updateQty(item.productId, item.quantity - 1)} className="w-7 h-7 rounded-full bg-[var(--color-surface)] border border-[var(--color-border)] text-sm flex items-center justify-center">−</button>
+                        <button onClick={() => updateQty(idx, item.quantity - 1)} className="w-7 h-7 rounded-full bg-[var(--color-surface)] border border-[var(--color-border)] text-sm flex items-center justify-center">−</button>
                         <span className="text-sm font-bold w-5 text-center">{item.quantity}</span>
-                        <button onClick={() => updateQty(item.productId, item.quantity + 1)} className="w-7 h-7 rounded-full bg-[var(--color-surface)] border border-[var(--color-border)] text-sm flex items-center justify-center">+</button>
+                        <button onClick={() => updateQty(idx, item.quantity + 1)} className="w-7 h-7 rounded-full bg-[var(--color-surface)] border border-[var(--color-border)] text-sm flex items-center justify-center">+</button>
                       </div>
                       <p className="text-sm font-bold ml-3 w-16 text-right">${(item.price * item.quantity).toFixed(2)}</p>
                     </div>
@@ -404,29 +407,41 @@ export function StoreClient({ products, categories, info }: { products: Product[
                 <div key={group.id}>
                   <p className="text-xs font-semibold text-[var(--color-text)] uppercase tracking-wide mb-2">{group.name}</p>
                   <div className="space-y-1.5">
-                    {group.options.map((opt: any) => (
-                      <label key={opt.id} className="flex items-center justify-between py-2.5 px-3 rounded-xl border border-[var(--color-border)] cursor-pointer hover:bg-[var(--color-surface)] transition-colors">
-                        <div className="flex items-center gap-2">
-                          <input type="checkbox" checked={selectedModifiers[opt.id] ?? false}
-                            onChange={e => setSelectedModifiers(prev => ({ ...prev, [opt.id]: e.target.checked }))}
-                            className="w-4 h-4 rounded border-[var(--color-border)]" />
-                          <span className="text-sm text-[var(--color-text-dark)]">{opt.name}</span>
+                    {group.options.map((opt: any) => {
+                      const qty = selectedModifiers[opt.id] ?? 0
+                      return (
+                        <div key={opt.id} className={`flex items-center justify-between py-2.5 px-3 rounded-xl border transition-colors ${qty > 0 ? 'border-[var(--color-primary)]' : 'border-[var(--color-border)]'}`}>
+                          <button type="button" onClick={() => setSelectedModifiers(prev => ({ ...prev, [opt.id]: qty > 0 ? 0 : 1 }))}
+                            className="flex-1 flex items-center justify-between gap-2 text-left min-w-0">
+                            <span className="text-sm text-[var(--color-text-dark)] truncate">{opt.name}</span>
+                            {Number(opt.price) > 0 && <span className="text-xs font-medium text-[var(--color-primary)] whitespace-nowrap">+${Number(opt.price).toFixed(2)}</span>}
+                          </button>
+                          <div className="flex items-center gap-1.5 ml-2 flex-shrink-0">
+                            {qty > 0 && (
+                              <>
+                                <button onClick={() => setSelectedModifiers(prev => ({ ...prev, [opt.id]: qty - 1 }))}
+                                  className="w-6 h-6 rounded-full bg-white border border-[var(--color-border)] text-xs flex items-center justify-center hover:bg-gray-100">−</button>
+                                <span className="text-xs font-bold w-4 text-center">{qty}</span>
+                              </>
+                            )}
+                            <button onClick={() => setSelectedModifiers(prev => ({ ...prev, [opt.id]: Math.min(10, qty + 1) }))}
+                              className="w-6 h-6 rounded-full bg-[var(--color-primary)] text-white text-xs flex items-center justify-center hover:opacity-90">+</button>
+                          </div>
                         </div>
-                        {Number(opt.price) > 0 && <span className="text-xs font-medium text-[var(--color-primary)]">+${Number(opt.price).toFixed(2)}</span>}
-                      </label>
-                    ))}
+                      )
+                    })}
                   </div>
                 </div>
               ))}
             </div>
 
-            {Object.values(selectedModifiers).some(v => v) && (
+            {Object.values(selectedModifiers).some(qty => qty > 0) && (
               <button onClick={handleAddWithModifiers}
                 className="w-full py-3 mt-4 rounded-xl bg-[var(--color-primary)] text-white font-medium text-sm hover:opacity-90 transition-opacity">
-                Agregar con extras (+${Object.entries(selectedModifiers).filter(([_, v]) => v).reduce((s, [id]) => {
+                Agregar con extras (+${Object.entries(selectedModifiers).filter(([_, qty]) => qty > 0).reduce((s, [id, qty]) => {
                   for (const g of modifierModal.groups) {
                     const opt = g.options.find((o: any) => o.id === id)
-                    if (opt) return s + Number(opt.price)
+                    if (opt) return s + Number(opt.price) * qty
                   }
                   return s
                 }, 0).toFixed(2)})

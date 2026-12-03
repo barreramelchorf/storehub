@@ -1,5 +1,5 @@
 import type { FastifyRequest, FastifyReply } from 'fastify'
-import { db, users, roles } from '@storehub/db'
+import { db } from '@storehub/db'
 import { verifyToken } from '../plugins/jwt.js'
 
 declare module 'fastify' {
@@ -10,7 +10,7 @@ declare module 'fastify' {
 
 export async function authenticate(request: FastifyRequest, reply: FastifyReply) {
   const auth = request.headers.authorization
-  if (!auth?.startsWith('Bearer ')) return reply.code(401).send({ error: 'Unauthorized' })
+  if (!auth?.startsWith('Bearer ')) return reply.code(401).send({ error: 'No autorizado' })
 
   try {
     const payload = await verifyToken(auth.slice(7))
@@ -21,7 +21,14 @@ export async function authenticate(request: FastifyRequest, reply: FastifyReply)
       columns: { id: true, tenantId: true, email: true },
     })
 
-    if (!result) return reply.code(401).send({ error: 'Unauthorized' })
+    if (!result) return reply.code(401).send({ error: 'No autorizado' })
+    if (!request.tenant || result.tenantId !== request.tenant.id) {
+      request.log.warn(
+        { userId: result.id, userTenantId: result.tenantId, requestedTenantId: request.tenant?.id },
+        'Cross-tenant access rejected',
+      )
+      return reply.code(403).send({ error: 'No tienes acceso a esta tienda' })
+    }
 
     request.user = {
       id: result.id,
@@ -30,6 +37,6 @@ export async function authenticate(request: FastifyRequest, reply: FastifyReply)
       permissions: (result as any).role.permissions as string[],
     }
   } catch {
-    return reply.code(401).send({ error: 'Unauthorized' })
+    return reply.code(401).send({ error: 'No autorizado' })
   }
 }

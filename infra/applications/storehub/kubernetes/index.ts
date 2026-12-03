@@ -65,6 +65,7 @@ export function createAppResources(args: AppResourcesArgs) {
       JWT_SECRET: args.jwtSecret,
       STORAGE_ACCESS_KEY: args.storageAccessKey,
       STORAGE_SECRET_KEY: args.storageSecretKey,
+      PLATFORM_API_KEY: args.platformApiKey,
       ...(args.resendApiKey && { RESEND_API_KEY: args.resendApiKey }),
       // Loyalty / Wallet secrets (optional). Multiline PEMs are fine in a Secret.
       ...(args.applePassCert && { APPLE_PASS_CERT: args.applePassCert }),
@@ -88,7 +89,6 @@ export function createAppResources(args: AppResourcesArgs) {
       POINT_POLLING_INTERVAL: args.pointPollingInterval ?? "3000",
       // Point terminal simulator — controlled per-stack via config (pointMock)
       POINT_MOCK: args.pointMock ? "true" : "false",
-      PLATFORM_API_KEY: args.platformApiKey,
       DEFAULT_TENANT_SLUG: args.defaultTenantSlug ?? "",
       PORT: "3001",
       // Loyalty / Wallet non-secret config (IDs, names, tuning). Empty string

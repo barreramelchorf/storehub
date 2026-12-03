@@ -5,15 +5,15 @@ import { asc, sql } from 'drizzle-orm'
 /**
  * Tenant config safe for the public: everything except payment credentials. `payments` holds
  * secrets (Mercado Pago and Point access tokens, terminal id); the public site, the POS and the
- * sales screen only need to know whether each method is set up. Admins edit the real values
- * through /api/admin/settings (requires settings.manage).
+ * sales screen only need availability flags. Online checkout stays disabled during security
+ * containment. Admins edit the real values through /api/admin/settings (requires settings.manage).
  */
 export function publicTenantConfig(config: unknown): Record<string, unknown> {
   const c = (config && typeof config === 'object' ? config : {}) as Record<string, unknown>
   const { payments, ...rest } = c
   const p = (payments && typeof payments === 'object' ? payments : {}) as Record<string, unknown>
   const set = (v: unknown) => typeof v === 'string' && v.trim().length > 0
-  return { ...rest, payments: { pointEnabled: set(p.pointTerminalId) && set(p.pointAccessToken), mercadoPagoEnabled: set(p.mercadoPagoAccessToken) } }
+  return { ...rest, payments: { pointEnabled: set(p.pointTerminalId) && set(p.pointAccessToken), mercadoPagoEnabled: false } }
 }
 
 export async function publicRoutes(app: FastifyInstance) {
@@ -47,7 +47,11 @@ export async function publicRoutes(app: FastifyInstance) {
   // Public endpoint to get modifiers for a product (used by public store cart)
   app.get('/api/public/products/:productId/modifiers', async (request) => {
     const { productId } = request.params as { productId: string }
-    const product = await db.query.products.findFirst({ where: (p, { eq }) => eq(p.id, productId), columns: { categoryId: true } })
+    const product = await db.query.products.findFirst({
+      where: (p, { eq, and }) => and(eq(p.id, productId), eq(p.tenantId, request.tenant.id)),
+      columns: { categoryId: true },
+    })
+    if (!product) return []
 
     const productLinks = await db.query.productModifierGroups.findMany({ where: (pmg, { eq }) => eq(pmg.productId, productId), with: { group: { with: { options: true } } } })
     const categoryLinks = product ? await db.query.categoryModifierGroups.findMany({ where: (cmg, { eq }) => eq(cmg.categoryId, product.categoryId), with: { group: { with: { options: true } } } }) : []
@@ -136,59 +140,11 @@ export async function publicRoutes(app: FastifyInstance) {
     }
   })
 
-  // Mercado Pago Checkout — creates a preference and returns the checkout URL
-  app.post('/api/public/checkout', async (request, reply) => {
-    const tenant = request.tenant
-    const config = tenant.config as any
-    const accessToken = config?.payments?.mercadoPagoAccessToken
-    if (!accessToken) return reply.code(400).send({ error: 'Pagos en línea no configurados para esta tienda' })
-
-    const { items, backUrl } = request.body as { items: Array<{ name: string; quantity: number; unitPrice: number; modifiers?: Array<{ name: string; price: number }> }>; backUrl: string }
-    if (!items?.length) return reply.code(400).send({ error: 'items required' })
-
-    // Build MP preference items
-    const mpItems = items.map((item, idx) => {
-      const modifiersText = item.modifiers?.length ? ` (${item.modifiers.map(m => m.name).join(', ')})` : ''
-      return {
-        id: `item-${idx}`,
-        title: `${item.name}${modifiersText}`,
-        quantity: item.quantity,
-        unit_price: item.unitPrice,
-        currency_id: 'MXN',
-      }
+  // Containment for SEC-004: client-calculated checkout is disabled.
+  app.post('/api/public/checkout', async (_request, reply) => {
+    return reply.code(503).send({
+      error: 'Pagos en línea temporalmente deshabilitados. Puedes ordenar por WhatsApp.',
+      code: 'PAYMENTS_SECURITY_CONTAINMENT',
     })
-
-    try {
-      const { MercadoPagoConfig, Preference } = await import('mercadopago')
-      const client = new MercadoPagoConfig({ accessToken })
-      const preference = new Preference(client)
-
-      const backUrls = {
-        success: `${backUrl}/checkout/success`,
-        failure: `${backUrl}/checkout/failure`,
-        pending: `${backUrl}/checkout/pending`,
-      }
-      request.log.debug({ backUrls, backUrl, itemCount: mpItems.length }, '[checkout] Creating MP preference')
-
-      const host = request.headers['x-forwarded-host'] ?? request.headers.host ?? ''
-      const webhookUrl = `https://${host}/api/webhooks/mercadopago`
-
-      const result = await preference.create({
-        body: {
-          items: mpItems,
-          back_urls: backUrls,
-          auto_return: 'approved',
-          statement_descriptor: tenant.name,
-          external_reference: JSON.stringify({ tenantId: tenant.id, items: items }),
-          notification_url: webhookUrl,
-        },
-      })
-
-      request.log.debug({ checkoutUrl: result.init_point, preferenceId: result.id, backUrls }, '[checkout] Preference created')
-      return { checkoutUrl: result.init_point, preferenceId: result.id }
-    } catch (e: any) {
-      console.error('[mercadopago] Error creating preference:', e.message)
-      return reply.code(500).send({ error: 'Error al crear el pago. Verifica tu Access Token de Mercado Pago.' })
-    }
   })
 }

@@ -6,7 +6,7 @@ import { getAuthStore } from '@/lib/store'
 import { useParams } from 'next/navigation'
 import { DatePicker } from '@/components/DatePicker'
 
-interface CartItem { productId: string; name: string; price: number; quantity: number; modifiers?: Array<{ id: string; name: string; price: number }> }
+interface CartItem { productId: string; name: string; price: number; quantity: number; modifiers?: Array<{ id: string; name: string; price: number; quantity?: number }> }
 interface Comanda { id: string; name: string; cart: CartItem[]; discount: number; tip: number; paymentMethod: string; fromSplit?: boolean }
 interface ComandasState { comandas: Comanda[]; activeId: string }
 
@@ -144,7 +144,8 @@ export default function POSPage() {
 
   // Modifier modal state
   const [modifierModal, setModifierModal] = useState<{ product: any; groups: any[] } | null>(null)
-  const [selectedModifiers, setSelectedModifiers] = useState<Record<string, boolean>>({})
+  // option id -> quantity (0/absent = not selected). Extras are repeatable (e.g. "shot extra" ×2).
+  const [selectedModifiers, setSelectedModifiers] = useState<Record<string, number>>({})
 
   // Load tenant config for multicomanda flag
   const { data: tenantConfig } = useQuery({
@@ -311,14 +312,14 @@ export default function POSPage() {
     addToCartDirect(p)
   }
 
-  const addToCartDirect = (p: any, modifiers?: Array<{ id: string; name: string; price: number }>) => {
+  const addToCartDirect = (p: any, modifiers?: Array<{ id: string; name: string; price: number; quantity?: number }>) => {
     setCart(prev => {
       // If item has modifiers, it's always a new line (different combo = different item)
       if (modifiers && modifiers.length > 0) {
-        const modKey = modifiers.map(m => m.id).sort().join(',')
-        const existing = prev.find(i => i.productId === p.id && i.modifiers?.map(m => m.id).sort().join(',') === modKey)
+        const modKey = modifiers.map(m => `${m.id}:${m.quantity ?? 1}`).sort().join(',')
+        const existing = prev.find(i => i.productId === p.id && i.modifiers?.map(m => `${m.id}:${m.quantity ?? 1}`).sort().join(',') === modKey)
         if (existing) return prev.map(i => i === existing ? { ...i, quantity: i.quantity + 1 } : i)
-        const modifiersTotal = modifiers.reduce((s, m) => s + m.price, 0)
+        const modifiersTotal = modifiers.reduce((s, m) => s + m.price * (m.quantity ?? 1), 0)
         return [...prev, { productId: p.id, name: p.name, price: Number(p.price) + modifiersTotal, quantity: 1, modifiers }]
       }
       // No modifiers — same logic as before
@@ -331,15 +332,15 @@ export default function POSPage() {
   const handleAddWithModifiers = () => {
     if (!modifierModal) return
     const selected = Object.entries(selectedModifiers)
-      .filter(([_, v]) => v)
-      .map(([id]) => {
+      .filter(([_, qty]) => qty > 0)
+      .map(([id, qty]) => {
         for (const g of modifierModal.groups) {
           const opt = g.options.find((o: any) => o.id === id)
-          if (opt) return { id: opt.id, name: opt.name, price: Number(opt.price) }
+          if (opt) return { id: opt.id, name: opt.name, price: Number(opt.price), quantity: qty }
         }
         return null
       })
-      .filter(Boolean) as Array<{ id: string; name: string; price: number }>
+      .filter(Boolean) as Array<{ id: string; name: string; price: number; quantity: number }>
 
     addToCartDirect(modifierModal.product, selected)
     setModifierModal(null)
@@ -621,15 +622,15 @@ export default function POSPage() {
           </div>
         )}
         {cart.map((item, idx) => {
-          const basePrice = item.modifiers?.length ? item.price - item.modifiers.reduce((s, m) => s + m.price, 0) : item.price
+          const basePrice = item.modifiers?.length ? item.price - item.modifiers.reduce((s, m) => s + m.price * (m.quantity ?? 1), 0) : item.price
           return (
           <div key={`${item.productId}-${idx}`} className="flex items-center justify-between py-2 border-b border-[var(--color-border)] last:border-0">
             <div className="flex-1 min-w-0">
               <p className="text-sm font-medium text-[var(--color-text-dark)] truncate">{item.name} {item.modifiers?.length ? <span className="text-xs text-[var(--color-text)]">${basePrice.toFixed(2)}</span> : null}</p>
               {item.modifiers?.length ? (
                 <div className="space-y-0.5">
-                  {item.modifiers.map(m => (
-                    <p key={m.id} className="text-[10px] text-[var(--color-primary)]">+ {m.name} ${m.price.toFixed(2)}</p>
+                  {item.modifiers.map((m, mi) => (
+                    <p key={`${m.id}-${mi}`} className="text-[10px] text-[var(--color-primary)]">+ {(m.quantity ?? 1) > 1 ? `${m.name} ×${m.quantity}` : m.name} ${(m.price * (m.quantity ?? 1)).toFixed(2)}</p>
                   ))}
                 </div>
               ) : null}
@@ -968,29 +969,41 @@ export default function POSPage() {
                 <div key={group.id}>
                   <p className="text-xs font-semibold text-[var(--color-text)] uppercase tracking-wide mb-2">{group.name}</p>
                   <div className="space-y-1.5">
-                    {group.options.map((opt: any) => (
-                      <label key={opt.id} className="flex items-center justify-between py-2 px-3 rounded-lg border border-[var(--color-border)] cursor-pointer hover:bg-[var(--color-surface)] transition-colors">
-                        <div className="flex items-center gap-2">
-                          <input type="checkbox" checked={selectedModifiers[opt.id] ?? false}
-                            onChange={e => setSelectedModifiers(prev => ({ ...prev, [opt.id]: e.target.checked }))}
-                            className="w-4 h-4 rounded border-[var(--color-border)]" />
-                          <span className="text-sm text-[var(--color-text-dark)]">{opt.name}</span>
+                    {group.options.map((opt: any) => {
+                      const qty = selectedModifiers[opt.id] ?? 0
+                      return (
+                        <div key={opt.id} className={`flex items-center justify-between py-2 px-3 rounded-lg border transition-colors ${qty > 0 ? 'border-[var(--color-primary)]' : 'border-[var(--color-border)]'}`}>
+                          <button type="button" onClick={() => setSelectedModifiers(prev => ({ ...prev, [opt.id]: qty > 0 ? 0 : 1 }))}
+                            className="flex-1 flex items-center justify-between gap-2 text-left min-w-0">
+                            <span className="text-sm text-[var(--color-text-dark)] truncate">{opt.name}</span>
+                            {Number(opt.price) > 0 && <span className="text-xs font-medium text-[var(--color-primary)] whitespace-nowrap">+${Number(opt.price).toFixed(2)}</span>}
+                          </button>
+                          <div className="flex items-center gap-1.5 ml-2 flex-shrink-0">
+                            {qty > 0 && (
+                              <>
+                                <button onClick={() => setSelectedModifiers(prev => ({ ...prev, [opt.id]: qty - 1 }))}
+                                  className="w-6 h-6 rounded-full bg-white border border-[var(--color-border)] text-xs flex items-center justify-center hover:bg-gray-100">−</button>
+                                <span className="text-xs font-bold w-4 text-center">{qty}</span>
+                              </>
+                            )}
+                            <button onClick={() => setSelectedModifiers(prev => ({ ...prev, [opt.id]: Math.min(10, qty + 1) }))}
+                              className="w-6 h-6 rounded-full bg-[var(--color-primary)] text-white text-xs flex items-center justify-center hover:opacity-90">+</button>
+                          </div>
                         </div>
-                        {Number(opt.price) > 0 && <span className="text-xs font-medium text-[var(--color-primary)]">+${Number(opt.price).toFixed(2)}</span>}
-                      </label>
-                    ))}
+                      )
+                    })}
                   </div>
                 </div>
               ))}
             </div>
 
-            {Object.values(selectedModifiers).some(v => v) && (
+            {Object.values(selectedModifiers).some(qty => qty > 0) && (
               <button onClick={handleAddWithModifiers}
                 className="w-full py-3 mt-4 rounded-lg bg-[var(--color-primary)] text-white font-medium text-sm hover:opacity-90 transition-opacity">
-                Agregar con extras (+${Object.entries(selectedModifiers).filter(([_, v]) => v).reduce((s, [id]) => {
+                Agregar con extras (+${Object.entries(selectedModifiers).filter(([_, qty]) => qty > 0).reduce((s, [id, qty]) => {
                   for (const g of modifierModal.groups) {
                     const opt = g.options.find((o: any) => o.id === id)
-                    if (opt) return s + Number(opt.price)
+                    if (opt) return s + Number(opt.price) * qty
                   }
                   return s
                 }, 0).toFixed(2)})
