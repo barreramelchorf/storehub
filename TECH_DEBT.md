@@ -692,3 +692,9 @@ Pendientes a resolver en siguientes iteraciones.
 ### node_modules versionados por error (corregido 2026-12-04)
 - El repo tenía 18 archivos de `packages/*/node_modules` versionados (enlaces de pnpm). Se quitaron del índice y
   `.gitignore` ignora `**/node_modules/`. Tras traer el cambio, cada carpeta de trabajo debe correr `pnpm install`.
+
+### Caché de Docker en CI por imagen (2026-12-04)
+- El build pasó de ~4 a ~7 min. Causa: las tres imágenes usaban la misma caché `type=gha` sin `scope`, así que una pisaba
+  el índice de las otras; con `mode=max` la caché llegó a 10.7 GB (límite de GitHub: 10 GB) y GitHub la purgaba sola.
+  La web reinstalaba dependencias y recompilaba aunque no cambiara.
+- Arreglo: `scope=api|web|migrate` en `.github/workflows/build.yml` y caché vieja de buildkit borrada una vez.
