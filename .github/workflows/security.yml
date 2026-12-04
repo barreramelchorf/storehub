@@ -14,16 +14,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Scan changed tree for credentials
-        uses: gitleaks/gitleaks-action@v2
+      # Run the gitleaks binary directly instead of gitleaks/gitleaks-action@v2.
+      # The action ignores `args` (it is not a valid input), and it demands a
+      # GITLEAKS_LICENSE whenever its GitHub API lookup of the repo owner fails
+      # (e.g. API rate limit), which turned the scan red at random.
+      - name: Install gitleaks (pinned, checksum verified)
         env:
-          # Pin the version: the [[allowlists]] (plural) syntax needs >= 8.25.
-          # The action's default (8.24.3) silently ignores the section and the
-          # scan stays red on known placeholders.
+          # The [[allowlists]] (plural) syntax in .gitleaks.toml needs >= 8.25.
           GITLEAKS_VERSION: 8.30.1
-        with:
-          # Historical scanning is enabled separately after the known exposed
-          # credentials have been rotated and removed from Git history.
-          # .gitleaks.toml extends the default rules with an allowlist of exact
-          # known placeholder/dev values only (SEC-013).
-          args: detect --source . --no-git --redact --config .gitleaks.toml
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          tarball="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -sSfL -o "$RUNNER_TEMP/$tarball" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${tarball}"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/$tarball" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" version
+      - name: Scan changed tree for credentials
+        # Historical scanning is enabled separately after the known exposed
+        # credentials have been rotated and removed from Git history.
+        # .gitleaks.toml extends the default rules with an allowlist of exact
+        # known placeholder/dev values only (SEC-013).
+        run: '"$RUNNER_TEMP/gitleaks" detect --source . --no-git --redact --config .gitleaks.toml --exit-code 1'
