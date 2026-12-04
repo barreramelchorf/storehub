@@ -2,8 +2,8 @@ config:
   kubernetes:context: default
   storehub:platformDomain: barreramelchorf.top
   storehub:ingressHost: storehub-staging.barreramelchorf.top
-  storehub:version: e55233b
-  storehub:migrationsVersion: e55233b
+  storehub:version: 9c16d0a
+  storehub:migrationsVersion: 9c16d0a
   storehub:defaultTenantSlug: ""
   storehub:nextPublicApiUrl: ""
   storehub:logLevel: debug
