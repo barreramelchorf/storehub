@@ -1,0 +1,182 @@
+/**
+ * Server-side sale pricing — the single source of truth for what a sale costs.
+ *
+ * Used by POST /api/admin/sales (SEC-021) and by the Point register-sale flow
+ * (SEC-005). Product and modifier prices always come from the database, never
+ * from the browser:
+ *  - repeated modifier entries are merged into one with summed quantity,
+ *    each entry and each merged total limited to 1..10;
+ *  - every modifier option must be active, belong to the tenant and be linked
+ *    to the product (or its category);
+ *  - with honorOverrides (admin sales), a client price that differs from the
+ *    server price requires the sales.override_price permission and a reason;
+ *  - without honorOverrides (Point register-sale), the server price always
+ *    wins and overrides are not applicable;
+ *  - with lenient (Point register-sale), the payment was already collected by
+ *    the terminal and is final: the stock check is skipped (stock may go
+ *    negative, logged) and inactive/unlinked products and modifiers are priced
+ *    from the DB anyway (logged). Only a product or modifier that does not
+ *    exist or belongs to another tenant is rejected (forgery).
+ */
+
+import { db } from '@storehub/db'
+import { loadActiveCampaigns } from './campaign-loader.js'
+import { calculateCampaigns } from './campaigns.js'
+
+export interface PricingInputItem {
+  productId: string
+  quantity: number
+  unitPrice?: number
+  overrideReason?: string | null
+  modifiers?: Array<{ id: string; name?: string; price?: number; quantity?: number }>
+}
+
+export interface PricedSaleItem {
+  productId: string
+  quantity: number
+  unitPrice: number
+  originalPrice: number
+  overrideReason: string | null
+  modifiers: Array<{ id: string; name: string; price: number; quantity: number }>
+  subtotal: number
+}
+
+export type PricingResult =
+  | { ok: true; items: PricedSaleItem[] }
+  | { ok: false; status: number; error: string }
+
+export async function priceSaleItems(args: {
+  tenantId: string
+  items: PricingInputItem[]
+  canOverridePrice: boolean
+  honorOverrides: boolean
+  lenient?: boolean
+  log?: { warn: (obj: object, msg: string) => void }
+}): Promise<PricingResult> {
+  const { tenantId, items, canOverridePrice, honorOverrides, lenient = false, log } = args
+  const priced: PricedSaleItem[] = []
+
+  for (const item of items) {
+    const product = await db.query.products.findFirst({ where: (p, { eq, and }) => and(eq(p.id, item.productId), eq(p.tenantId, tenantId)) })
+    if (!product) return { ok: false, status: 400, error: 'Uno de los productos del carrito ya no está disponible. Quítalo y vuelve a agregarlo.' }
+    if (!lenient && product.stock < item.quantity) return { ok: false, status: 400, error: `No hay suficiente stock de «${product.name}». Quedan ${product.stock}.` }
+    if (lenient) {
+      // The Point charge is final: register the sale and log discrepancies.
+      if (product.stock < item.quantity) log?.warn({ productId: product.id, stock: product.stock, requested: item.quantity }, 'Point sale priced with insufficient stock; stock will go negative')
+      if (!product.active) log?.warn({ productId: product.id }, 'Point sale priced with an inactive product (deactivated mid-sale)')
+    }
+
+    const originalPrice = Number(product.price)
+
+    // Merge repeated entries of the same option into one with the summed
+    // quantity (e.g. "extra shot" ×2). A modifier without quantity counts as 1.
+    const requestedModifiers = new Map<string, { id: string; name: string; quantity: number }>()
+    for (const m of item.modifiers ?? []) {
+      const qty = m.quantity ?? 1
+      const displayName = m.name || m.id
+      if (!Number.isInteger(qty) || qty < 1 || qty > 10) {
+        return { ok: false, status: 400, error: `Cantidad no válida para el extra «${displayName}».` }
+      }
+      const existing = requestedModifiers.get(m.id)
+      if (existing) {
+        existing.quantity += qty
+        if (existing.quantity > 10) {
+          return { ok: false, status: 400, error: `Cantidad no válida para el extra «${displayName}».` }
+        }
+      } else {
+        requestedModifiers.set(m.id, { id: m.id, name: displayName, quantity: qty })
+      }
+    }
+
+    const selectedModifiers: Array<{ id: string; name: string; price: number; quantity: number }> = []
+    if (requestedModifiers.size > 0) {
+      const options = await db.query.modifierOptions.findMany({
+        where: (o, { inArray }) => inArray(o.id, [...requestedModifiers.keys()]),
+        with: { group: { with: { productLinks: true, categoryLinks: true } } },
+      })
+      const optionsById = new Map(options.map(o => [o.id, o]))
+      for (const requested of requestedModifiers.values()) {
+        const option = optionsById.get(requested.id)
+        if (!option) {
+          return { ok: false, status: 400, error: `El extra «${requested.name}» ya no está disponible para «${product.name}». Quítalo y vuelve a agregarlo.` }
+        }
+        const linked = option.group.productLinks.some(link => link.productId === product.id) ||
+          option.group.categoryLinks.some(link => link.categoryId === product.categoryId)
+        if (lenient) {
+          // Forgery is still rejected; anything else (inactive, unlinked
+          // mid-sale) is priced from the DB and logged.
+          if (option.group.tenantId !== tenantId) {
+            return { ok: false, status: 400, error: `El extra «${requested.name}» ya no está disponible para «${product.name}». Quítalo y vuelve a agregarlo.` }
+          }
+          if (!(option.active && option.group.active && linked)) {
+            log?.warn({ optionId: option.id, productId: product.id }, 'Point sale priced with an inactive or unlinked modifier (changed mid-sale)')
+          }
+        } else {
+          const valid = option.active && option.group.active && option.group.tenantId === tenantId && linked
+          if (!valid) {
+            return { ok: false, status: 400, error: `El extra «${requested.name}» ya no está disponible para «${product.name}». Quítalo y vuelve a agregarlo.` }
+          }
+        }
+        selectedModifiers.push({ id: option.id, name: option.name, price: Number(option.price), quantity: requested.quantity })
+      }
+    }
+
+    const serverUnitPrice = originalPrice + selectedModifiers.reduce((sum, modifier) => sum + modifier.price * modifier.quantity, 0)
+    const hasOverride = honorOverrides && item.unitPrice !== undefined
+      && Math.round(item.unitPrice * 100) !== Math.round(serverUnitPrice * 100)
+    if (hasOverride) {
+      if (!canOverridePrice) {
+        if (!item.overrideReason?.trim()) {
+          // Usually a stale cart: the price changed while the item was in it
+          return { ok: false, status: 403, error: `El precio de «${product.name}» cambió. Quítalo del carrito y vuelve a agregarlo.` }
+        }
+        return { ok: false, status: 403, error: `No tienes permiso para cambiar el precio de «${product.name}».` }
+      }
+      if (!item.overrideReason?.trim()) {
+        return { ok: false, status: 400, error: `Escribe el motivo del cambio de precio de «${product.name}».` }
+      }
+    }
+
+    const unitPrice = Math.round((hasOverride ? item.unitPrice! : serverUnitPrice) * 100) / 100
+    const subtotal = Math.round(unitPrice * item.quantity * 100) / 100
+
+    priced.push({
+      productId: item.productId,
+      quantity: item.quantity,
+      unitPrice,
+      originalPrice,
+      overrideReason: hasOverride ? item.overrideReason!.trim() : null,
+      modifiers: selectedModifiers,
+      subtotal,
+    })
+  }
+
+  return { ok: true, items: priced }
+}
+
+/**
+ * Apply active offer campaigns (NxM, percentage) to priced items.
+ * Server-side source of truth; failures degrade to no campaign discount.
+ */
+export async function applyActiveCampaigns(args: {
+  tenantId: string
+  items: PricedSaleItem[]
+  date?: Date
+  log?: { warn: (obj: object, msg: string) => void }
+}): Promise<{ campaignDiscount: number; appliedCampaigns: Array<{ campaignId: string; name: string; type: string; discount: number }> }> {
+  const { tenantId, items, date, log } = args
+  try {
+    const { resolved, campaignDays } = await loadActiveCampaigns(tenantId)
+    if (resolved.length === 0) return { campaignDiscount: 0, appliedCampaigns: [] }
+    const tz = process.env.BUSINESS_TIMEZONE ?? 'America/Mexico_City'
+    const dayStr = (date ?? new Date()).toLocaleDateString('en-US', { timeZone: tz, weekday: 'short' })
+    const dayMap: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 }
+    const dayOfWeek = dayMap[dayStr] ?? new Date().getDay()
+    const cartLines = items.map(i => ({ productId: i.productId, unitPrice: i.unitPrice, quantity: i.quantity }))
+    const { totalDiscount, results } = calculateCampaigns(cartLines, resolved, dayOfWeek, campaignDays)
+    return { campaignDiscount: totalDiscount, appliedCampaigns: results }
+  } catch (e) {
+    log?.warn({ err: e }, 'Campaign calculation failed; proceeding without campaign discount')
+    return { campaignDiscount: 0, appliedCampaigns: [] }
+  }
+}

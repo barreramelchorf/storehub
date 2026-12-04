@@ -6,6 +6,8 @@ import { getAuthStore } from '@/lib/store'
 import { useParams } from 'next/navigation'
 import { DatePicker } from '@/components/DatePicker'
 import { computePosTotal } from '@/lib/pos-totals'
+import { calculateCampaignDiscount } from '@/lib/pos-campaigns'
+import { registerPointSale } from '@/lib/point-register'
 
 interface CartItem { productId: string; name: string; price: number; quantity: number; modifiers?: Array<{ id: string; name: string; price: number; quantity?: number }> }
 interface Comanda { id: string; name: string; cart: CartItem[]; discount: number; tip: number; paymentMethod: string; notes?: string; fromSplit?: boolean }
@@ -35,61 +37,6 @@ function loadComandas(): ComandasState {
   return { comandas: [initial], activeId: initial.id }
 }
 function saveComandas(state: ComandasState) { localStorage.setItem(COMANDAS_KEY, JSON.stringify(state)) }
-
-// Campaign discount preview — mirrors apps/api/src/lib/campaigns.ts.
-// Backend recomputes authoritatively at sale time; this is only for display.
-interface PosCampaign { id: string; name: string; type: 'nxm' | 'percentage'; config: any; priority: number; daysOfWeek: number[]; eligibleProductIds: string[] }
-function calculateCampaignDiscount(cart: CartItem[], campaigns: PosCampaign[]): { totalDiscount: number; applied: Array<{ name: string; discount: number }> } {
-  if (!campaigns || campaigns.length === 0 || cart.length === 0) return { totalDiscount: 0, applied: [] }
-  const dayOfWeek = new Date().getDay()
-  const sorted = [...campaigns].sort((a, b) => b.priority - a.priority)
-  const remaining = new Map<string, number>()
-  for (const i of cart) remaining.set(i.productId, (remaining.get(i.productId) ?? 0) + i.quantity)
-
-  const applied: Array<{ name: string; discount: number }> = []
-  let totalDiscount = 0
-
-  for (const c of sorted) {
-    if (c.daysOfWeek?.length > 0 && !c.daysOfWeek.includes(dayOfWeek)) continue
-    const eligible = new Set(c.eligibleProductIds)
-    // Build eligible unit prices (desc) from remaining units
-    const units: number[] = []
-    const touched: string[] = []
-    for (const i of cart) {
-      if (!eligible.has(i.productId)) continue
-      const avail = remaining.get(i.productId) ?? 0
-      if (avail <= 0) continue
-      for (let k = 0; k < avail; k++) units.push(i.price)
-      touched.push(i.productId)
-    }
-    if (units.length === 0) continue
-    units.sort((a, b) => b - a)
-
-    let discount = 0
-    if (c.type === 'nxm') {
-      const buy = Number(c.config?.buy), pay = Number(c.config?.pay)
-      if (buy && pay && buy > pay) {
-        const freePerGroup = buy - pay
-        const groups = Math.floor(units.length / buy)
-        for (let g = 0; g < groups; g++) {
-          const groupEnd = g * buy + buy
-          for (let k = 0; k < freePerGroup; k++) discount += units[groupEnd - 1 - k]
-        }
-      }
-    } else if (c.type === 'percentage') {
-      const percent = Number(c.config?.percent)
-      if (percent) discount = units.reduce((s, u) => s + u, 0) * (percent / 100)
-    }
-    discount = Math.round(discount * 100) / 100
-    if (discount <= 0) continue
-
-    for (const pid of touched) remaining.set(pid, 0)
-    applied.push({ name: c.name, discount })
-    totalDiscount += discount
-  }
-
-  return { totalDiscount: Math.round(totalDiscount * 100) / 100, applied }
-}
 
 export default function POSPage() {
   const params = useParams(); const token = getAuthStore(params.slug as string)(s => s.token)!
@@ -1118,27 +1065,13 @@ function PointPaymentModal({ orderId, token, cart, total, discount, tip, tenantN
         setStatus(res.status)
         if (res.status === 'processed' || res.paymentStatus === 'processed') {
           // Register the sale. The server verifies the order with Mercado Pago
-          // and is idempotent, so retrying is safe. Retry only transient
-          // failures (409 still-processing, 502 MP unreachable, network) —
-          // a definitive rejection (400 canceled/mismatch/unknown order) shows
-          // the server's message immediately.
-          const register = async (): Promise<{ ok: boolean; message?: string }> => {
-            for (let attempt = 0; attempt < 5; attempt++) {
-              try {
-                await api('/api/admin/point/register-sale', {
-                  method: 'POST', token,
-                  body: JSON.stringify({ orderId, items: cart.map(i => ({ productId: i.productId, name: i.name, quantity: i.quantity, price: i.price, modifiers: i.modifiers })), total, discount, tip, ...(onBehalfOfUserId && { onBehalfOfUserId }) }),
-                })
-                return { ok: true }
-              } catch (e: any) {
-                const transient = e?.status === undefined || e?.status === 409 || e?.status === 502
-                if (!transient) return { ok: false, message: e?.message }
-                await new Promise(r => setTimeout(r, 2000))
-              }
-            }
-            return { ok: false }
-          }
-          register().then(result => {
+          // and is idempotent, so retrying is safe. The charge itself is never
+          // retried: a definitive rejection shows the server's message as is.
+          registerPointSale(api, token, {
+            orderId,
+            items: cart.map(i => ({ productId: i.productId, name: i.name, quantity: i.quantity, price: i.price, modifiers: i.modifiers })),
+            total, discount, tip, ...(onBehalfOfUserId && { onBehalfOfUserId }),
+          }).then(result => {
             if (result.ok || !active) return
             setError(result.message ?? 'El pago se acreditó en la terminal, pero no se pudo registrar la venta. Avísale al administrador para registrarla manualmente.')
           })

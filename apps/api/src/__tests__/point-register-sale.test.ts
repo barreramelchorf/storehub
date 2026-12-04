@@ -5,14 +5,24 @@ const PRODUCT_ID = '00000000-0000-4000-8000-000000000001'
 const SALE_ID = '00000000-0000-4000-8000-000000000002'
 const ORDER_ID = 'order-abc-123'
 
+const PAID_ERROR = 'El cobro sí se hizo en la terminal. No vuelvas a cobrar: avísale al administrador para registrar la venta.'
+
+function dbProduct(overrides: Record<string, unknown> = {}) {
+  return { id: PRODUCT_ID, tenantId: 'tenant-a', categoryId: 'cat-1', name: 'Latte', price: '100.00', stock: 10, active: true, ...overrides }
+}
+
 const mocks = vi.hoisted(() => ({
   findSale: vi.fn(),
   findCashSession: vi.fn(),
+  findProduct: vi.fn(),
+  findModifiers: vi.fn(),
+  loadCampaigns: vi.fn(),
   insert: vi.fn(),
   insertValues: vi.fn(),
   insertReturning: vi.fn(),
   update: vi.fn(),
   fetch: vi.fn(),
+  userPermissions: ['sales.create'] as string[],
 }))
 
 vi.mock('@storehub/db', async () => {
@@ -24,6 +34,8 @@ vi.mock('@storehub/db', async () => {
         sales: { findFirst: mocks.findSale },
         cashSessions: { findFirst: mocks.findCashSession },
         users: { findFirst: vi.fn() },
+        products: { findFirst: mocks.findProduct },
+        modifierOptions: { findMany: mocks.findModifiers },
       },
       insert: mocks.insert,
       update: mocks.update,
@@ -32,8 +44,13 @@ vi.mock('@storehub/db', async () => {
     sales: {},
     saleItems: {},
     cashSessions: {},
+    auditLog: {},
   }
 })
+
+vi.mock('../lib/campaign-loader.js', () => ({
+  loadActiveCampaigns: mocks.loadCampaigns,
+}))
 
 vi.mock('../middleware/auth.js', () => ({
   authenticate: async (request: any) => {
@@ -41,7 +58,7 @@ vi.mock('../middleware/auth.js', () => ({
       id: 'user-a',
       tenantId: 'tenant-a',
       email: 'user@a.test',
-      permissions: ['sales.create'],
+      permissions: [...mocks.userPermissions],
     }
   },
 }))
@@ -60,6 +77,10 @@ function mpOrderResponse(overrides: Record<string, unknown> = {}) {
       ...overrides,
     }),
   }
+}
+
+function mpPaidAmount(amount: string) {
+  return mpOrderResponse({ transactions: { payments: [{ status: 'processed', paid_amount: amount, amount }] } })
 }
 
 async function postRegisterSale(
@@ -89,13 +110,25 @@ function insertedSale() {
   return mocks.insertValues.mock.calls[0][0]
 }
 
+function insertedItems() {
+  return mocks.insertValues.mock.calls[1][0]
+}
+
+function insertedAudit(eventType: string) {
+  return mocks.insertValues.mock.calls.map(c => c[0]).find(v => v?.eventType === eventType)
+}
+
 describe('POST /api/admin/point/register-sale — verificación e idempotencia (SEC-005)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     vi.stubGlobal('fetch', mocks.fetch)
     delete process.env.POINT_MOCK
+    mocks.userPermissions = ['sales.create']
     mocks.findSale.mockResolvedValue(null)
     mocks.findCashSession.mockResolvedValue(null)
+    mocks.findProduct.mockResolvedValue(dbProduct())
+    mocks.findModifiers.mockResolvedValue([])
+    mocks.loadCampaigns.mockResolvedValue({ resolved: [], campaignDays: {} })
     mocks.insert.mockImplementation(() => ({ values: mocks.insertValues }))
     mocks.insertValues.mockImplementation(() => ({ returning: mocks.insertReturning }))
     mocks.insertReturning.mockResolvedValue([{ id: SALE_ID }])
@@ -152,7 +185,7 @@ describe('POST /api/admin/point/register-sale — verificación e idempotencia (
   })
 
   it('rechaza cuando el monto cobrado es MENOR que el total', async () => {
-    mocks.fetch.mockResolvedValue(mpOrderResponse({ transactions: { payments: [{ status: 'processed', paid_amount: '90.00', amount: '90.00' }] } }))
+    mocks.fetch.mockResolvedValue(mpPaidAmount('90.00'))
 
     const response = await postRegisterSale()
 
@@ -162,17 +195,17 @@ describe('POST /api/admin/point/register-sale — verificación e idempotencia (
   })
 
   it('acepta cuando el monto cobrado es MAYOR y registra la diferencia como propina', async () => {
-    mocks.fetch.mockResolvedValue(mpOrderResponse({ transactions: { payments: [{ status: 'processed', paid_amount: '110.00', amount: '110.00' }] } }))
+    mocks.fetch.mockResolvedValue(mpPaidAmount('110.00'))
 
-    const response = await postRegisterSale({ tip: 5 })
+    const response = await postRegisterSale({ tip: 5, total: 105 })
 
     expect(response.statusCode).toBe(200)
     expect(response.json()).toMatchObject({ ok: true, saleId: SALE_ID })
-    expect(insertedSale()).toMatchObject({ total: '110', tip: '15' }) // $5 del POS + $10 cobrados de más
+    expect(insertedSale()).toMatchObject({ total: '110', tip: '10' }) // $5 del POS + $5 cobrados de más
   })
 
   it('la tolerancia de un centavo no rechaza pagos equivalentes', async () => {
-    mocks.fetch.mockResolvedValue(mpOrderResponse({ transactions: { payments: [{ status: 'processed', paid_amount: '100.004', amount: '100.004' }] } }))
+    mocks.fetch.mockResolvedValue(mpPaidAmount('100.004'))
 
     const response = await postRegisterSale()
 
@@ -209,7 +242,7 @@ describe('POST /api/admin/point/register-sale — verificación e idempotencia (
     expect(mocks.insert).not.toHaveBeenCalled()
   }, 15000)
 
-  it('una segunda llamada con la misma orden devuelve la venta existente sin consultar MP ni insertar', async () => {
+  it('una segunda llamada con la misma orden devuelve la venta existente sin consultar MP, recalcular precios ni insertar', async () => {
     mocks.findSale.mockResolvedValue({ id: 'sale-existing' })
 
     const response = await postRegisterSale()
@@ -217,6 +250,7 @@ describe('POST /api/admin/point/register-sale — verificación e idempotencia (
     expect(response.statusCode).toBe(200)
     expect(response.json()).toEqual({ ok: true, saleId: 'sale-existing', duplicate: true })
     expect(mocks.fetch).not.toHaveBeenCalled()
+    expect(mocks.findProduct).not.toHaveBeenCalled()
     expect(mocks.insert).not.toHaveBeenCalled()
   })
 
@@ -288,5 +322,202 @@ describe('POST /api/admin/point/register-sale — verificación e idempotencia (
       expect(response.statusCode).toBe(400)
       expect(mocks.insert).not.toHaveBeenCalled()
     })
+  })
+})
+
+describe('POST /api/admin/point/register-sale — precios del lado del servidor (SEC-005)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.stubGlobal('fetch', mocks.fetch)
+    delete process.env.POINT_MOCK
+    mocks.userPermissions = ['sales.create']
+    mocks.findSale.mockResolvedValue(null)
+    mocks.findCashSession.mockResolvedValue(null)
+    mocks.findProduct.mockResolvedValue(dbProduct())
+    mocks.findModifiers.mockResolvedValue([])
+    mocks.loadCampaigns.mockResolvedValue({ resolved: [], campaignDays: {} })
+    mocks.insert.mockImplementation(() => ({ values: mocks.insertValues }))
+    mocks.insertValues.mockImplementation(() => ({ returning: mocks.insertReturning }))
+    mocks.insertReturning.mockResolvedValue([{ id: SALE_ID }])
+    mocks.update.mockImplementation(() => ({
+      set: () => ({ where: vi.fn().mockResolvedValue(undefined) }),
+    }))
+    mocks.fetch.mockResolvedValue(mpOrderResponse())
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    delete process.env.POINT_MOCK
+  })
+
+  it('rechaza un producto que no existe o es de otro tenant (falsificación) con el mensaje de cobro realizado', async () => {
+    mocks.findProduct.mockResolvedValue(null)
+
+    const response = await postRegisterSale()
+
+    expect(response.statusCode).toBe(400)
+    expect(response.json()).toEqual({ error: PAID_ERROR })
+    expect(mocks.fetch).not.toHaveBeenCalled()
+    expect(mocks.insert).not.toHaveBeenCalled()
+  })
+
+  it('registra una orden pagada aunque no haya stock suficiente (el stock queda negativo)', async () => {
+    // El cobro Point es final: con stock 0 la venta igual se registra y la
+    // deducción de stock corre (queda en -1), con advertencia en logs.
+    mocks.findProduct.mockResolvedValue(dbProduct({ stock: 0 }))
+
+    const response = await postRegisterSale()
+
+    expect(response.statusCode).toBe(200)
+    expect(insertedSale()).toMatchObject({ total: '100', status: 'approved' })
+    expect(mocks.update).toHaveBeenCalled() // stock deduction runs (goes negative)
+  })
+
+  it('registra una orden pagada cuyo producto se desactivó durante la venta', async () => {
+    mocks.findProduct.mockResolvedValue(dbProduct({ active: false }))
+
+    const response = await postRegisterSale()
+
+    expect(response.statusCode).toBe(200)
+    expect(insertedItems()[0]).toMatchObject({ productId: PRODUCT_ID, unitPrice: '100', originalPrice: '100' })
+  })
+
+  it('carrito desactualizado: registra con precios del servidor y la diferencia como propina', async () => {
+    // El precio bajó de $100 a $90 mientras el producto estaba en el carrito.
+    // El cliente ya pagó $100: la venta se registra a $90 y los $10 como propina.
+    mocks.findProduct.mockResolvedValue(dbProduct({ price: '90.00' }))
+
+    const response = await postRegisterSale() // total del cliente: 100, pagado: 100
+
+    expect(response.statusCode).toBe(200)
+    expect(insertedSale()).toMatchObject({ total: '100', tip: '10', discount: '0' })
+    expect(insertedItems()[0]).toMatchObject({ productId: PRODUCT_ID, unitPrice: '90', originalPrice: '90' })
+  })
+
+  it('rechaza registrar productos por más valor de lo cobrado en la terminal', async () => {
+    // Intento de fraude: cobrar $10 y registrar un producto de $100.
+    mocks.fetch.mockResolvedValue(mpPaidAmount('10.00'))
+
+    const response = await postRegisterSale({ total: 10 })
+
+    expect(response.statusCode).toBe(400)
+    expect(response.json()).toEqual({ error: 'El monto cobrado no coincide con el total de la venta. Avísale al administrador.' })
+    expect(mocks.insert).not.toHaveBeenCalled()
+  })
+
+  it('calcula el descuento de campaña en el servidor y lo audita', async () => {
+    mocks.loadCampaigns.mockResolvedValue({
+      resolved: [{ id: 'camp-1', name: '10% en lattes', type: 'percentage', config: { percent: 10 }, priority: 1, eligibleProductIds: new Set([PRODUCT_ID]) }],
+      campaignDays: {},
+    })
+    mocks.fetch.mockResolvedValue(mpPaidAmount('90.00'))
+
+    const response = await postRegisterSale({ total: 90 })
+
+    expect(response.statusCode).toBe(200)
+    expect(insertedSale()).toMatchObject({ total: '90', discount: '10' })
+    expect(insertedAudit('campaign_applied')).toMatchObject({
+      entityType: 'sale',
+      entityId: SALE_ID,
+      payload: { campaigns: [{ campaignId: 'camp-1', name: '10% en lattes', type: 'percentage', discount: 10 }], totalCampaignDiscount: 10 },
+    })
+  })
+
+  it('cobra modificadores repetidos con precio de base de datos (×2)', async () => {
+    mocks.findModifiers.mockResolvedValue([
+      { id: 'mod-1', name: 'Shot extra', price: '10.00', active: true, group: { active: true, tenantId: 'tenant-a', productLinks: [{ productId: PRODUCT_ID }], categoryLinks: [] } },
+    ])
+    mocks.fetch.mockResolvedValue(mpPaidAmount('120.00'))
+
+    const response = await postRegisterSale({
+      items: [{ productId: PRODUCT_ID, name: 'Latte', quantity: 1, price: 120, modifiers: [{ id: 'mod-1', name: 'Shot extra', price: 10, quantity: 2 }] }],
+      total: 120,
+    })
+
+    expect(response.statusCode).toBe(200)
+    expect(insertedItems()[0]).toMatchObject({ unitPrice: '120', originalPrice: '100', subtotal: '120' })
+    expect(insertedItems()[0].modifiers).toEqual([{ id: 'mod-1', name: 'Shot extra', price: 10, quantity: 2 }])
+  })
+
+  it('cobra con precio de BD un modificador desactivado o desligado durante la venta', async () => {
+    // El cobro Point es final: la opción se desactivó y se desligó del producto
+    // después de agregarla al carrito; igual se registra con el precio de la BD.
+    mocks.findModifiers.mockResolvedValue([
+      { id: 'mod-1', name: 'Shot extra', price: '10.00', active: false, group: { active: true, tenantId: 'tenant-a', productLinks: [], categoryLinks: [] } },
+    ])
+    mocks.fetch.mockResolvedValue(mpPaidAmount('110.00'))
+
+    const response = await postRegisterSale({
+      items: [{ productId: PRODUCT_ID, name: 'Latte', quantity: 1, price: 110, modifiers: [{ id: 'mod-1', name: 'Shot extra', price: 10 }] }],
+      total: 110,
+    })
+
+    expect(response.statusCode).toBe(200)
+    expect(insertedItems()[0]).toMatchObject({ unitPrice: '110', originalPrice: '100', subtotal: '110' })
+    expect(insertedItems()[0].modifiers).toEqual([{ id: 'mod-1', name: 'Shot extra', price: 10, quantity: 1 }])
+  })
+
+  it('rechaza un modificador que no existe o es de otro tenant (falsificación) con el mensaje de cobro realizado', async () => {
+    mocks.findModifiers.mockResolvedValue([]) // la opción no existe
+    mocks.fetch.mockResolvedValue(mpPaidAmount('110.00'))
+
+    const response = await postRegisterSale({
+      items: [{ productId: PRODUCT_ID, name: 'Latte', quantity: 1, price: 110, modifiers: [{ id: 'mod-x', name: 'Shot extra', price: 10 }] }],
+      total: 110,
+    })
+
+    expect(response.statusCode).toBe(400)
+    expect(response.json()).toEqual({ error: PAID_ERROR })
+    expect(mocks.fetch).not.toHaveBeenCalled()
+    expect(mocks.insert).not.toHaveBeenCalled()
+  })
+
+  it('rechaza un modificador de otro tenant con el mensaje de cobro realizado', async () => {
+    mocks.findModifiers.mockResolvedValue([
+      { id: 'mod-1', name: 'Shot extra', price: '10.00', active: true, group: { active: true, tenantId: 'tenant-b', productLinks: [{ productId: PRODUCT_ID }], categoryLinks: [] } },
+    ])
+    mocks.fetch.mockResolvedValue(mpPaidAmount('110.00'))
+
+    const response = await postRegisterSale({
+      items: [{ productId: PRODUCT_ID, name: 'Latte', quantity: 1, price: 110, modifiers: [{ id: 'mod-1', name: 'Shot extra', price: 10 }] }],
+      total: 110,
+    })
+
+    expect(response.statusCode).toBe(400)
+    expect(response.json()).toEqual({ error: PAID_ERROR })
+    expect(mocks.fetch).not.toHaveBeenCalled()
+    expect(mocks.insert).not.toHaveBeenCalled()
+  })
+
+  it('honra el descuento manual pero lo audita cuando el usuario no puede cambiar precios', async () => {
+    mocks.fetch.mockResolvedValue(mpPaidAmount('80.00'))
+
+    const response = await postRegisterSale({ discount: 20, total: 80 })
+
+    expect(response.statusCode).toBe(200)
+    expect(insertedSale()).toMatchObject({ total: '80', discount: '20' })
+    expect(insertedAudit('point_manual_discount')).toMatchObject({
+      entityType: 'sale',
+      entityId: SALE_ID,
+      payload: expect.objectContaining({ orderId: ORDER_ID, manualDiscount: 20, itemsTotal: 100 }),
+    })
+  })
+
+  it('no audita el descuento manual de un usuario con permiso de cambiar precios', async () => {
+    mocks.userPermissions = ['sales.create', 'sales.override_price']
+    mocks.fetch.mockResolvedValue(mpPaidAmount('80.00'))
+
+    const response = await postRegisterSale({ discount: 20, total: 80 })
+
+    expect(response.statusCode).toBe(200)
+    expect(insertedSale()).toMatchObject({ total: '80', discount: '20' })
+    expect(insertedAudit('point_manual_discount')).toBeUndefined()
+  })
+
+  it('ignora un descuento manual negativo', async () => {
+    const response = await postRegisterSale({ discount: -50 })
+
+    expect(response.statusCode).toBe(200)
+    expect(insertedSale()).toMatchObject({ total: '100', discount: '0' })
   })
 })

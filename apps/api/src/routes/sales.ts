@@ -4,8 +4,7 @@ import { eq, and, sql } from 'drizzle-orm'
 import { saleSchema, saleEditSchema } from '@storehub/schemas'
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission, requireAnyPermission } from '../middleware/permissions.js'
-import { loadActiveCampaigns } from '../lib/campaign-loader.js'
-import { calculateCampaigns } from '../lib/campaigns.js'
+import { priceSaleItems, applyActiveCampaigns } from '../lib/sale-pricing.js'
 
 export async function saleRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate)
@@ -112,95 +111,26 @@ export async function saleRoutes(app: FastifyInstance) {
     const canAutoApprove = request.user.permissions.includes('sales.backdate')
     const status = isBackdated && !canAutoApprove ? 'pending_approval' : 'approved'
 
-    let total = 0
-    const saleItemValues = []
-    for (const item of items) {
-      const product = await db.query.products.findFirst({ where: (p, { eq, and }) => and(eq(p.id, item.productId), eq(p.tenantId, tenantId)) })
-      if (!product) return reply.code(400).send({ error: 'Uno de los productos del carrito ya no está disponible. Quítalo y vuelve a agregarlo.' })
-      if (product.stock < item.quantity) return reply.code(400).send({ error: `No hay suficiente stock de «${product.name}». Quedan ${product.stock}.` })
+    // Server-side pricing: product and modifier prices come from the DB, never
+    // from the browser (SEC-021). Shared with the Point register-sale flow (SEC-005).
+    const priced = await priceSaleItems({
+      tenantId, items,
+      canOverridePrice: request.user.permissions.includes('sales.override_price'),
+      honorOverrides: true,
+    })
+    if (!priced.ok) return reply.code(priced.status).send({ error: priced.error })
 
-      const originalPrice = Number(product.price)
-
-      // Merge repeated entries of the same option into one with the summed
-      // quantity (e.g. "extra shot" ×2). A modifier without quantity counts as 1.
-      const requestedModifiers = new Map<string, { id: string; name: string; quantity: number }>()
-      for (const m of item.modifiers ?? []) {
-        const qty = m.quantity ?? 1
-        const displayName = m.name || m.id
-        if (!Number.isInteger(qty) || qty < 1 || qty > 10) {
-          return reply.code(400).send({ error: `Cantidad no válida para el extra «${displayName}».` })
-        }
-        const existing = requestedModifiers.get(m.id)
-        if (existing) {
-          existing.quantity += qty
-          if (existing.quantity > 10) {
-            return reply.code(400).send({ error: `Cantidad no válida para el extra «${displayName}».` })
-          }
-        } else {
-          requestedModifiers.set(m.id, { id: m.id, name: displayName, quantity: qty })
-        }
-      }
-
-      const selectedModifiers: Array<{ id: string; name: string; price: number; quantity: number }> = []
-      if (requestedModifiers.size > 0) {
-        const options = await db.query.modifierOptions.findMany({
-          where: (o, { inArray }) => inArray(o.id, [...requestedModifiers.keys()]),
-          with: { group: { with: { productLinks: true, categoryLinks: true } } },
-        })
-        const optionsById = new Map(options.map(o => [o.id, o]))
-        for (const requested of requestedModifiers.values()) {
-          const option = optionsById.get(requested.id)
-          const valid = option?.active && option.group.active && option.group.tenantId === tenantId && (
-            option.group.productLinks.some(link => link.productId === product.id) ||
-            option.group.categoryLinks.some(link => link.categoryId === product.categoryId)
-          )
-          if (!option || !valid) {
-            return reply.code(400).send({ error: `El extra «${requested.name}» ya no está disponible para «${product.name}». Quítalo y vuelve a agregarlo.` })
-          }
-          selectedModifiers.push({ id: option.id, name: option.name, price: Number(option.price), quantity: requested.quantity })
-        }
-      }
-
-      const expectedUnitPrice = originalPrice + selectedModifiers.reduce((sum, modifier) => sum + modifier.price * modifier.quantity, 0)
-      const hasOverride = Math.round(item.unitPrice * 100) !== Math.round(expectedUnitPrice * 100)
-      if (hasOverride) {
-        if (!request.user.permissions.includes('sales.override_price')) {
-          if (!item.overrideReason?.trim()) {
-            // Usually a stale cart: the price changed while the item was in it
-            return reply.code(403).send({ error: `El precio de «${product.name}» cambió. Quítalo del carrito y vuelve a agregarlo.` })
-          }
-          return reply.code(403).send({ error: `No tienes permiso para cambiar el precio de «${product.name}».` })
-        }
-        if (!item.overrideReason?.trim()) {
-          return reply.code(400).send({ error: `Escribe el motivo del cambio de precio de «${product.name}».` })
-        }
-      }
-
-      const unitPrice = Math.round((hasOverride ? item.unitPrice : expectedUnitPrice) * 100) / 100
-      const subtotal = Math.round(unitPrice * item.quantity * 100) / 100
-      total += subtotal
-
-      saleItemValues.push({ productId: item.productId, quantity: item.quantity, unitPrice: String(unitPrice), originalPrice: String(originalPrice), overrideReason: hasOverride ? item.overrideReason!.trim() : null, modifiers: selectedModifiers, subtotal: String(subtotal) })
-    }
+    const saleItemValues = priced.items.map(i => ({
+      productId: i.productId, quantity: i.quantity, unitPrice: String(i.unitPrice),
+      originalPrice: String(i.originalPrice), overrideReason: i.overrideReason,
+      modifiers: i.modifiers, subtotal: String(i.subtotal),
+    }))
+    let total = priced.items.reduce((sum, i) => sum + i.subtotal, 0)
 
     // Apply active offer campaigns (NxM, percentage) — server-side source of truth
-    let campaignDiscount = 0
-    let appliedCampaigns: Array<{ campaignId: string; name: string; type: string; discount: number }> = []
-    try {
-      const { resolved, campaignDays } = await loadActiveCampaigns(tenantId)
-      if (resolved.length > 0) {
-        const tz = process.env.BUSINESS_TIMEZONE ?? 'America/Mexico_City'
-        const dayStr = (saleDate ? new Date(saleDate) : new Date()).toLocaleDateString('en-US', { timeZone: tz, weekday: 'short' })
-        const dayMap: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 }
-        const dayOfWeek = dayMap[dayStr] ?? new Date().getDay()
-        const cartLines = saleItemValues.map(i => ({ productId: i.productId, unitPrice: Number(i.unitPrice), quantity: i.quantity }))
-        const { totalDiscount, results } = calculateCampaigns(cartLines, resolved, dayOfWeek, campaignDays)
-        campaignDiscount = totalDiscount
-        appliedCampaigns = results
-      }
-    } catch (e) {
-      request.log.warn({ err: e }, 'Campaign calculation failed; proceeding without campaign discount')
-    }
+    const { campaignDiscount, appliedCampaigns } = await applyActiveCampaigns({
+      tenantId, items: priced.items, date: saleDate ? new Date(saleDate) : undefined, log: request.log,
+    })
 
     total = total - discount - campaignDiscount + tip
 
