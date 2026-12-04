@@ -82,12 +82,13 @@ Pendientes a resolver en siguientes iteraciones.
 - **Complejidad**: alta — toca schema, POS, tienda pública, analytics, y descuento de stock
 - **Consideración**: un producto podría tener AMBOS (variante + modificadores). Ej: "Tarta de fresa" (variante) + "extra crema" (modificador). El diseño debe soportar la combinación.
 
-### Pre-compilar TypeScript del API (esbuild)
-- Actualmente usa `tsx` (compila on-the-fly al arrancar)
-- Spike de ~300-500m CPU al inicio, luego se estabiliza
-- Se intentó con esbuild pero falló por imports de workspace packages
-- **Solución**: resolver los paths de packages en el bundle, o usar tsc + node directo
-- Objetivo: bajar CPU limit a 100-200m
+### Pre-compilar TypeScript del API (esbuild) ✅ (2026-12-04, pendiente de staging)
+- Antes: API y worker arrancaban con `tsx` (compila al vuelo) → pico de ~300-500m CPU en cada arranque.
+- Ahora: `apps/api/build.mjs` (esbuild) empaqueta `server` y `worker` con los paquetes `@storehub/*` adentro (son
+  TypeScript); el resto de npm queda externo (sharp es nativo). La imagen arranca con `node dist/server.js`.
+- Medido en local con 1 CPU (imagen de producción): API 2.5 s → 1.1 s y 2.33 → 0.99 s de CPU, memoria pico 181 → 118 MB;
+  worker 1.9 → 0.9 s, 1.66 → 0.69 s de CPU, 156 → 103 MB. E2E 64/64 dos veces con `docker-compose.prod-image.yml`.
+- Siguiente: medir en staging y después bajar los límites de CPU de los pods (objetivo 100-200m).
 
 ### CI/CD completo con Pulumi ✅
 - **Implementado**: push main → build SHA tag → auto deploy staging; tag v* → re-tag → auto deploy prod

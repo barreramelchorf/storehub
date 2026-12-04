@@ -6,8 +6,8 @@
   "main": "./src/server.ts",
   "scripts": {
     "dev": "tsx watch src/server.ts",
-    "build": "tsc",
-    "start": "node dist/server.js",
+    "build": "node build.mjs",
+    "start": "node --enable-source-maps dist/server.js",
     "test": "vitest run",
     "e2e": "vitest run --config vitest.e2e.config.ts",
     "typecheck:e2e": "tsc -p e2e/tsconfig.json"
@@ -39,6 +39,7 @@
   "devDependencies": {
     "@types/bcryptjs": "2.4.6",
     "@types/node": "22.10.7",
+    "esbuild": "0.23.1",
     "tsx": "4.19.2",
     "typescript": "5.7.3",
     "vitest": "2.1.8"
