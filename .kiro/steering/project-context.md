@@ -19,11 +19,11 @@ SaaS whitelabel multi-tenant platform for store management (POS, inventory, anal
 | **Prod** | `storehub.barreramelchorf.top` + `xalli.top` | `storehub-prod`, `storehub-data-prod` | Live traffic |
 | **Staging** | `storehub-staging.barreramelchorf.top` | `storehub-staging`, `storehub-data-staging` | For testing |
 
-- Cluster: k3s on `5.189.172.140`, kubectl context `default`
+- Cluster: single-node k3s, kubectl context `default` (host details and access are in private ops notes, not in the repo)
 - Registry: `ghcr.io/barreramelchorf/storehub-*`
 - Pulumi stacks: `cert-manager/support`, `storehub/prod`, `storehub/staging`
 - **Current prod version**: see `storehub:version` in `infra/applications/storehub/Pulumi.prod.yaml`
-- **Repo is PUBLIC** (unlimited GitHub Actions minutes)
+- **Repo is PRIVATE** (since 2026-12-02; Actions minutes count against the plan). Never commit secrets or customer data.
 
 ## Deployment Flow
 
@@ -54,7 +54,7 @@ pulumi config get -s staging version          # must match the running image:
 kubectl get deploy -n storehub-staging -o jsonpath='{.items[0].spec.template.spec.containers[0].image}'
 pulumi preview -s staging --diff              # read it: only the intended resources may change
 pulumi up -s staging --yes
-git add -A && git commit -m "infra: ... [skip ci]" && git push origin main
+git add infra/applications/storehub/Pulumi.<stack>.yaml && git commit -m "infra: ... [skip ci]" && git push origin main
 ```
 - **If the YAML `version` is older than what runs, `pulumi up` rolls the app back to old images.**
   The preview shows it as unexpected `Deployment api/web update` + `Job db-migrate replace`: stop.
@@ -64,7 +64,7 @@ git add -A && git commit -m "infra: ... [skip ci]" && git push origin main
 
 ### Deploy app code to staging (automatic)
 ```bash
-git add . && git commit -m "feat: description" && git pull --rebase origin main && git push origin main
+git add <changed files> && git commit -m "feat: description" && git pull --rebase origin main && git push origin main
 # → CI builds images tagged with the short SHA → deploys staging → commits the YAML bump
 ```
 Before pushing app code: `npx tsc --noEmit -p apps/api/tsconfig.json`, `pnpm --filter @storehub/web build`,
@@ -94,61 +94,9 @@ kubectl delete jobs --all -n storehub-staging
 - Next.js middleware rewrites custom domain paths (`/admin/*` → `/t/:slug/admin/*` internally)
 - JWT contains `tenantId` — all admin operations scoped to tenant from token
 
-## Key Credentials
-- **Prod admin (Xalli)**: username `admin` / `Xalli2024!` at `xalli.top/admin/login`
-- **Staging admin**: username `admin` / `password123` at `storehub-staging.barreramelchorf.top/t/demo-cafe/admin/login`
-- **Prod platform key**: `37959826a1b0bdb404fff0a5d08d270fc5531f7e617479a4`
-- **Staging platform key**: `0015b865c1f407686f34f72485e8952cb59631541f1e0e78`
-
-## Deployment Process
-
-### Deploy to Staging
-```bash
-cd /Users/fernando/Code/storehub
-
-# 1. Commit and push changes
-git add . && git commit -m "feat: description" && git push origin main
-
-# 2. Create version tag (triggers GitHub Action to build images)
-git tag vX.Y.Z && git push origin vX.Y.Z
-
-# 3. Wait ~4 minutes for GitHub Action to build (check: gh run list --limit 1)
-
-# 4. Deploy to staging
-cd infra/applications/storehub
-pulumi stack select staging
-pulumi config set version vX.Y.Z
-pulumi config set migrationsVersion vX.Y.Z
-pulumi up --yes --skip-preview
-```
-
-### Promote to Prod (after staging verification)
-```bash
-cd infra/applications/storehub
-pulumi stack select prod
-pulumi config set version vX.Y.Z
-pulumi config set migrationsVersion vX.Y.Z
-pulumi up --yes --skip-preview
-```
-
-### Verify deployment
-```bash
-kubectl get pods -n storehub-staging  # or storehub-prod
-kubectl logs -n storehub-staging -l app=storehub-api --tail=5
-```
-
-### If migration job gets stuck
-```bash
-kubectl delete jobs --all -n storehub-staging
-pulumi up --yes --skip-preview
-```
-
-### If pulumi gets stuck with "Another update in progress"
-```bash
-pulumi cancel && pulumi up --yes --skip-preview
-```
-
 ## Development Rules
+- **Add files by name** in commits (`git add <files>`), never `git add -A` / `git add .`: a blanket add once
+  committed customer data exports.
 - **Never make manual DB changes** — all schema changes must be in Drizzle migrations
 - **Verify code compiles** before pushing (`npx tsc --noEmit`)
 - **Test against staging**, not prod
