@@ -68,7 +68,10 @@ export default function TenantAdminLayout({ children }: { children: React.ReactN
     { href: `${base}/settings`, label: 'Configuración', icon: '⚙️', permission: 'settings.manage' },
   ]
 
-  const nav = allNav.filter(n => userPermissions.includes(n.permission) || ((n as { alsoPermissions?: string[] }).alsoPermissions ?? []).some(p => userPermissions.includes(p)))
+  // Same rule for the menu and for the redirect below: the item's permission or any alternative one.
+  const canAccess = (n: { permission: string; alsoPermissions?: string[] }) =>
+    userPermissions.includes(n.permission) || (n.alsoPermissions ?? []).some(p => userPermissions.includes(p))
+  const nav = allNav.filter(n => canAccess(n))
 
   // Redirect to first allowed section if user is on a page they can't access
   const isProfilePage = pathname.endsWith('/profile')
@@ -81,7 +84,7 @@ export default function TenantAdminLayout({ children }: { children: React.ReactN
     if (nav.length === 0) return // Safety: don't redirect if no nav items computed yet
 
     const onUnauthorizedPage = (isOnDashboard && !userPermissions.includes('analytics.view')) ||
-      (currentNavItem && !userPermissions.includes(currentNavItem.permission))
+      (currentNavItem && !canAccess(currentNavItem))
     if (onUnauthorizedPage) {
       router.push(nav[0].href)
     }
