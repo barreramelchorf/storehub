@@ -29,7 +29,7 @@ import { nextNoticeValue } from '@storehub/schemas'
  * card's registered Apple devices. Prunes dead Apple tokens. Best-effort: never
  * throws (push failures must not break the caller's transaction).
  */
-export async function sendCardUpdate(cardId: string, offer?: string | null, opts: { prizeEarned?: boolean; earned?: boolean } = {}): Promise<void> {
+export async function sendCardUpdate(cardId: string, offer?: string | null, opts: { prizeEarned?: boolean; earned?: boolean; noticeText?: string } = {}): Promise<void> {
   try {
     const card = await db.query.loyaltyCards.findFirst({
       where: (c, { eq }) => eq(c.id, cardId),
@@ -58,6 +58,12 @@ export async function sendCardUpdate(cardId: string, offer?: string | null, opts
 
     // A counted visit: save the notice text on the card BEFORE pushing, so the device's pass
     // pull shows it in the "Último aviso" field (Apple notifies with it via changeMessage '%@').
+    // A scheduled notice (birthday, last visit): same "Último aviso" field, so iOS shows its text.
+    if (opts.noticeText) {
+      const value = nextNoticeValue(card.lastNotice, opts.noticeText)
+      await db.update(loyaltyCards).set({ lastNotice: value }).where(eq(loyaltyCards.id, cardId))
+      data.lastNotice = value
+    }
     if (opts.earned) {
       const text = opts.prizeEarned ? data.notices?.prize : data.notices?.earn
       if (text) {

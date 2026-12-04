@@ -1,0 +1,117 @@
+/**
+ * Scheduled loyalty notices (birthday, last-visit reminder). Runs inside the worker.
+ * Design: .kiro/specs/loyalty-scheduled-notices.md. Pure rules: scheduled-notices-logic.ts.
+ *
+ * A tick (every 15 min) looks for cards that are due and records them in loyalty_notice_log, whose unique
+ * key (card, kind, period) guarantees at most one notice per period: re-running the tick, retries or a
+ * restarted worker never notify twice, and a tick after downtime catches up. Only installed cards
+ * (an Apple device registration) get a notice; the rest are logged as skipped_not_installed.
+ * Google Wallet doesn't tell us whether a pass was saved until save/delete callbacks are implemented,
+ * so Android cards count as not installed for now.
+ */
+import { db, loyaltyNoticeLog } from '@storehub/db'
+import { sql, eq, and } from 'drizzle-orm'
+import { resolveNotifications, resolveNoticeSendHour, renderNotification } from '@storehub/schemas'
+import { localNow, birthdayMonthDaysToday, birthdayPeriod, isBirthdayToday, isSendTime, type NoticeKind } from './scheduled-notices-logic.js'
+import { sendCardUpdate } from './push-dispatcher.js'
+
+export const NOTICE_TIME_ZONE = process.env.BUSINESS_TIMEZONE ?? 'America/Mexico_City'
+
+export interface NoticeJob { logId: string }
+type Log = (msg: string, extra?: Record<string, unknown>) => void
+
+interface ProgramRow { id: string; tenant_id: string; notifications: unknown }
+
+/** Insert the log row (status by installation) unless the card already has one for this period. */
+async function record(p: ProgramRow, cardId: string, kind: NoticeKind, period: string, installed: boolean): Promise<string | null> {
+  const [row] = await db.insert(loyaltyNoticeLog).values({
+    tenantId: p.tenant_id, programId: p.id, cardId, kind, period,
+    status: installed ? 'pending' : 'skipped_not_installed',
+  }).onConflictDoNothing().returning({ id: loyaltyNoticeLog.id })
+  return row && installed ? row.id : null
+}
+
+export async function runNoticesTick(opts: { enqueue: (job: NoticeJob) => Promise<void>; now?: Date; log?: Log }) {
+  const now = opts.now ?? new Date()
+  const log: Log = opts.log ?? (() => {})
+  const local = localNow(now, NOTICE_TIME_ZONE)
+  const programs = (await db.execute(sql`
+    select p.id, p.tenant_id, p.notifications
+    from loyalty_programs p join tenants t on t.id = p.tenant_id
+    where p.active and coalesce(t.config->'modules'->>'loyalty', 'false') = 'true'`)) as unknown as ProgramRow[]
+  const totals = { programs: 0, queued: 0, skipped: 0 }
+
+  for (const p of programs) {
+    const settings = resolveNotifications(p.notifications)
+    if (!settings.birthday.enabled && !settings.inactive.enabled) continue
+    if (!isSendTime(local, resolveNoticeSendHour(p.notifications))) continue
+    totals.programs++
+
+    if (settings.birthday.enabled) {
+      const period = birthdayPeriod(local.year)
+      const days = birthdayMonthDaysToday(local)
+      const match = sql.join(days.map((d) => sql`(extract(month from c.birth_date) = ${d.month} and extract(day from c.birth_date) = ${d.day})`), sql` or `)
+      const rows = (await db.execute(sql`
+        select c.id, exists (select 1 from apple_pass_registrations r where r.card_id = c.id) as installed
+        from loyalty_cards c
+        where c.program_id = ${p.id} and c.status = 'active' and c.birth_date is not null and (${match})
+          and not exists (select 1 from loyalty_notice_log l where l.card_id = c.id and l.kind = 'birthday' and l.period = ${period})`)) as unknown as Array<{ id: string; installed: boolean }>
+      for (const r of rows) {
+        const logId = await record(p, r.id, 'birthday', period, r.installed)
+        if (logId) { await opts.enqueue({ logId }); totals.queued++ } else if (!r.installed) totals.skipped++
+      }
+    }
+
+    if (settings.inactive.enabled) {
+      // Period = local date of the last visit (enrollment if they never came): a new absence, a new period.
+      const rows = (await db.execute(sql`
+        select c.id, c.birth_date::text as birth_date,
+          exists (select 1 from apple_pass_registrations r where r.card_id = c.id) as installed,
+          to_char((coalesce(c.last_scan_at, c.created_at) at time zone 'UTC') at time zone ${NOTICE_TIME_ZONE}, 'YYYY-MM-DD') as period
+        from loyalty_cards c
+        where c.program_id = ${p.id} and c.status = 'active'
+          and coalesce(c.last_scan_at, c.created_at) <= (now() at time zone 'UTC') - make_interval(days => ${settings.inactive.days})
+          and not exists (
+            select 1 from loyalty_notice_log l where l.card_id = c.id and l.kind = 'inactive'
+              and l.period = to_char((coalesce(c.last_scan_at, c.created_at) at time zone 'UTC') at time zone ${NOTICE_TIME_ZONE}, 'YYYY-MM-DD'))`)) as unknown as Array<{ id: string; birth_date: string | null; installed: boolean; period: string }>
+      for (const r of rows) {
+        // Birthday has priority: no last-visit reminder on the customer's birthday.
+        if (settings.birthday.enabled && isBirthdayToday(r.birth_date, local)) continue
+        const logId = await record(p, r.id, 'inactive', r.period, r.installed)
+        if (logId) { await opts.enqueue({ logId }); totals.queued++ } else if (!r.installed) totals.skipped++
+      }
+    }
+  }
+  if (totals.queued || totals.skipped) log('loyalty notices tick', { ...totals, localDate: local.date, localHour: local.hour })
+  return totals
+}
+
+/** Deliver one queued notice. Throws on transient failures so the queue retries; final failures are logged. */
+export async function deliverNotice(job: NoticeJob, opts: { isLastAttempt?: boolean; log?: Log } = {}): Promise<'sent' | 'skipped' | 'failed'> {
+  const entry = await db.query.loyaltyNoticeLog.findFirst({ where: (l, { eq }) => eq(l.id, job.logId) })
+  if (!entry || entry.status !== 'pending') return 'skipped'
+  const fail = async (error: string) => {
+    await db.update(loyaltyNoticeLog).set({ status: 'failed', error }).where(eq(loyaltyNoticeLog.id, entry.id))
+    opts.log?.('loyalty notice failed', { logId: entry.id, error })
+    return 'failed' as const
+  }
+  try {
+    const card = await db.query.loyaltyCards.findFirst({ where: (c, { eq }) => eq(c.id, entry.cardId) })
+    const program = await db.query.loyaltyPrograms.findFirst({ where: (p, { eq }) => eq(p.id, entry.programId) })
+    const tenant = await db.query.tenants.findFirst({ where: (t, { eq }) => eq(t.id, entry.tenantId), columns: { name: true } })
+    if (!card || !program || card.status !== 'active') return await fail('La tarjeta ya no está activa')
+    const setting = resolveNotifications(program.notifications)[entry.kind as NoticeKind]
+    if (!setting?.enabled) return await fail('El aviso se apagó antes de enviarse')
+    const text = renderNotification(setting.message, {
+      customerName: card.customerName, businessName: tenant?.name ?? program.name, points: card.points,
+      rewardThreshold: program.rewardThreshold, rewardDescription: program.rewardDescription,
+    })
+    await sendCardUpdate(card.id, undefined, { noticeText: text })
+    await db.update(loyaltyNoticeLog).set({ status: 'sent', message: text, sentAt: sql`now()` })
+      .where(and(eq(loyaltyNoticeLog.id, entry.id), eq(loyaltyNoticeLog.status, 'pending')))
+    return 'sent'
+  } catch (err) {
+    if (opts.isLastAttempt) return await fail(String((err as Error)?.message ?? err).slice(0, 300))
+    throw err
+  }
+}

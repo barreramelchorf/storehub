@@ -88,6 +88,7 @@ const app = createAppResources({
   loyaltyPushRateMax: config.get("loyaltyPushRateMax"),
   loyaltyPushRateMs: config.get("loyaltyPushRateMs"),
   containers: config.requireObject("containers") as any,
+  workerReplicas: config.getNumber("workerReplicas") ?? 1,
   hpa: config.requireObject("hpa") as any,
 });
 

@@ -29,6 +29,7 @@
     "mercadopago": "^3.4.0",
     "minio": "8.0.2",
     "passkit-generator": "3.7.0",
+    "pg-boss": "12.41.0",
     "pino": "9.5.0",
     "postgres": "3.4.5",
     "resend": "^6.17.2",

@@ -241,6 +241,12 @@
       "version": "7",
       "when": 1796410000000,
       "tag": "0034_cashier_loyalty_scan",
+      "breakpoints": true    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1796420000000,
+      "tag": "0035_add_loyalty_notice_log",
       "breakpoints": true
     }
   ]

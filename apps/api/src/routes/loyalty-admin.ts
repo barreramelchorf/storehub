@@ -255,6 +255,20 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
   // Block a customer (ban). Like void, the pass is invalidated on the device, but a
   // BLOCKED card still counts as a duplicate: the same email/phone can't register
   // again in this program (see duplicateAction). Reversible with /unblock.
+  // Scheduled notices summary for the program form: last 30 days by kind and status (loyalty_notice_log).
+  app.get('/api/admin/loyalty/programs/:id/notice-stats', { preHandler: requirePermission('loyalty.manage') }, async (request, reply) => {
+    const { id } = request.params as { id: string }
+    if (!/^[0-9a-f-]{36}$/i.test(id)) return reply.code(404).send({ error: 'Programa no encontrado' })
+    const rows = (await db.execute(sql`
+      select kind, status, count(*)::int as n from loyalty_notice_log
+      where program_id = ${id} and tenant_id = ${request.tenant.id} and created_at > (now() at time zone 'UTC') - interval '30 days'
+      group by kind, status`)) as unknown as Array<{ kind: string; status: string; n: number }>
+    const empty = () => ({ sent: 0, skipped_not_installed: 0, failed: 0, pending: 0 })
+    const out: Record<string, Record<string, number>> = { birthday: empty(), inactive: empty() }
+    for (const r of rows) if (out[r.kind]) out[r.kind][r.status] = r.n
+    return out
+  })
+
   // "Entregar tarjeta": a single-use, 10-minute link to the card shown as a QR at the counter. Opens the
   // same page as the recovery email (completes missing data, then the Wallet buttons). Only
   // admins/managers (loyalty.manage): cashiers don't get access to customers' cards.

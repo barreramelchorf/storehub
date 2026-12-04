@@ -12,3 +12,6 @@ woncards*
 *.xlsx
 ~$*
 /*.csv
+
+# Never version installed dependencies (pnpm symlinks under packages/* were tracked by mistake).
+**/node_modules/

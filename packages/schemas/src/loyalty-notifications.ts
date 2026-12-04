@@ -19,6 +19,8 @@ export const loyaltyNotificationsSchema = z.object({
   prize: item.optional(),
   birthday: item.optional(),
   inactive: item.extend({ days: z.number().int().min(7).max(365) }).optional(),
+  // Local hour (store time zone) when birthday / last-visit notices are sent. Default 10.
+  sendHour: z.number().int().min(0).max(23).optional(),
 })
 export type LoyaltyNotificationsInput = z.infer<typeof loyaltyNotificationsSchema>
 
@@ -45,6 +47,15 @@ export const NOTIFICATION_VARIABLES = [
   { key: '{faltan}', help: 'ej. "7 sellos"' },
   { key: '{premio}', help: 'el premio del programa' },
 ] as const
+
+/** Default local hour for scheduled notices (birthday, last visit). */
+export const DEFAULT_NOTICE_SEND_HOUR = 10
+
+/** Send hour from the stored notifications JSON (0..23), default 10. */
+export function resolveNoticeSendHour(raw: unknown): number {
+  const h = (raw && typeof raw === 'object' ? (raw as { sendHour?: unknown }).sendHour : undefined)
+  return typeof h === 'number' && Number.isInteger(h) && h >= 0 && h <= 23 ? h : DEFAULT_NOTICE_SEND_HOUR
+}
 
 /** Stored value (possibly partial/old/empty) → full settings; an empty message uses the default. */
 export function resolveNotifications(raw: unknown): LoyaltyNotifications {

@@ -9,7 +9,7 @@ import QRCode from 'qrcode'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { PassPreview } from './PassPreview'
 import { normalizeMxPhone, MAX_STAMPS, DEFAULT_STAMP_COLORS, STAMP_ICONS, DEFAULT_STAMP_ICON, getStampIcon,
-  resolveNotifications, renderNotification, DEFAULT_NOTIFICATIONS, NOTIFICATION_VARIABLES, NOTIFICATION_MESSAGE_MAX,
+  resolveNotifications, resolveNoticeSendHour, DEFAULT_NOTICE_SEND_HOUR, renderNotification, DEFAULT_NOTIFICATIONS, NOTIFICATION_VARIABLES, NOTIFICATION_MESSAGE_MAX,
   type LoyaltyNotifications, type NotificationContext } from '@storehub/schemas'
 
 type Tab = 'program' | 'cards' | 'scanner' | 'campaigns'
@@ -657,20 +657,29 @@ function ProgramTab({ token }: { token: string }) {
 }
 
 type NotifKey = keyof LoyaltyNotifications
-const NOTIFICATION_ROWS: { key: NotifKey; title: string; when: string; pending?: boolean }[] = [
+const NOTIFICATION_ROWS: { key: NotifKey; title: string; when: string; scheduled?: boolean }[] = [
   { key: 'earn', title: 'Al comprar', when: 'Cada visita que suma puntos.' },
   { key: 'prize', title: 'Al alcanzar la recompensa', when: 'La visita con la que llega a la meta.' },
-  { key: 'birthday', title: 'Cumpleaños', when: 'El día de su cumpleaños (si lo dio al registrarse).', pending: true },
-  { key: 'inactive', title: 'Recordatorio de última visita', when: 'Cuando no viene en cierto número de días.', pending: true },
+  { key: 'birthday', title: 'Cumpleaños', when: 'El día de su cumpleaños (si lo dio al registrarse).', scheduled: true },
+  { key: 'inactive', title: 'Recordatorio de última visita', when: 'Cuando no viene en cierto número de días.', scheduled: true },
 ]
 
 /** On/off + editable (prefilled) message per notice, with a live example of the final text. */
-function NotificationsSection({ value, onChange, example }: {
+function NotificationsSection({ value, onChange, example, sendHour, onSendHourChange, programId, token }: {
   value: LoyaltyNotifications
   onChange: (v: LoyaltyNotifications) => void
   example: NotificationContext
+  sendHour: number
+  onSendHourChange: (h: number) => void
+  programId: string | null
+  token: string
 }) {
   const input = 'w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gray-400'
+  const { data: stats } = useQuery<Record<string, Record<string, number>>>({
+    queryKey: ['notice-stats', programId],
+    queryFn: () => api(`/api/admin/loyalty/programs/${programId}/notice-stats`, { token }),
+    enabled: !!programId,
+  })
   const patch = (key: NotifKey, p: Record<string, unknown>) => onChange({ ...value, [key]: { ...value[key], ...p } })
   return (
     <section className="bg-white rounded-xl border border-gray-100 p-5 space-y-4">
@@ -683,7 +692,18 @@ function NotificationsSection({ value, onChange, example }: {
           ))}
         </p>
       </div>
-      {NOTIFICATION_ROWS.map(({ key, title, when, pending }) => {
+      <label className="flex items-center gap-2 text-sm text-gray-700">
+        Hora de envío de cumpleaños y última visita:
+        <select value={sendHour} onChange={(e) => onSendHourChange(Number(e.target.value))}
+          className="border border-gray-300 rounded-lg px-2 py-1 text-sm">
+          {Array.from({ length: 24 }, (_, h) => <option key={h} value={h}>{String(h).padStart(2, '0')}:00</option>)}
+        </select>
+        <span className="text-xs text-gray-400">hora de la tienda</span>
+      </label>
+      <p className="text-xs text-gray-400 -mt-2">
+        Los avisos programados solo llegan a quien tiene la tarjeta instalada en su iPhone. En Android todavía no se envían.
+      </p>
+      {NOTIFICATION_ROWS.map(({ key, title, when, scheduled }) => {
         const item = value[key]
         const text = item.message.trim() ? item.message : DEFAULT_NOTIFICATIONS[key].message
         return (
@@ -692,7 +712,11 @@ function NotificationsSection({ value, onChange, example }: {
               <input type="checkbox" className="mt-1" checked={item.enabled} onChange={(e) => patch(key, { enabled: e.target.checked })} />
               <span>
                 <span className="text-sm font-medium text-gray-700">{title}</span>
-                {pending && <span className="ml-2 rounded bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-700">Aún no se envía</span>}
+                {scheduled && stats?.[key] && (
+                  <span className="ml-2 text-[11px] text-gray-400">
+                    Últimos 30 días: {stats[key].sent ?? 0} enviados · {stats[key].skipped_not_installed ?? 0} sin tarjeta instalada
+                  </span>
+                )}
                 <span className="block text-xs text-gray-400">{when}</span>
               </span>
             </label>
@@ -745,8 +769,9 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
     rewardThreshold: program.rewardThreshold ?? '', rewardDescription: program.rewardDescription ?? '',
     branding: program.branding ?? {},
     notifications: resolveNotifications(program.notifications),
+    sendHour: resolveNoticeSendHour(program.notifications),
   } : { name: '', active: true, pointsPerVisit: 1, welcomePoints: 1, maxScansPerDay: 1, rewardThreshold: '', rewardDescription: '', branding: {},
-    notifications: resolveNotifications({}) })
+    notifications: resolveNotifications({}), sendHour: DEFAULT_NOTICE_SEND_HOUR })
   const set = (patch: any) => setCurrent({ ...current, ...patch })
 
   // Store branding (for color inheritance in the preview). Same query key as the
@@ -781,7 +806,7 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
           rewardThreshold: current.rewardThreshold === '' ? null : Number(current.rewardThreshold),
           rewardDescription: current.rewardDescription === '' ? null : current.rewardDescription,
           branding: current.branding ?? {},
-          notifications: current.notifications,
+          notifications: { ...current.notifications, sendHour: current.sendHour },
         }),
       },
     ),
@@ -876,6 +901,10 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
         <NotificationsSection
           value={current.notifications}
           onChange={(notifications) => set({ notifications })}
+          sendHour={current.sendHour}
+          onSendHourChange={(sendHour) => set({ sendHour })}
+          programId={program?.id ?? null}
+          token={token}
           example={{
             customerName: 'Ana López',
             businessName: info?.config?.meta?.title || info?.name || 'Tu negocio',
