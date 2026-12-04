@@ -31,8 +31,14 @@ export default function TenantAdminLayout({ children }: { children: React.ReactN
   const cacheIdentity = token ? `${slug}:${tokenUserId ?? 'unknown'}` : null
   const previousCacheIdentity = useRef<string | null>(cacheIdentity)
 
+  // Clear the cache only when a previous identity ends (logout or a different user), so one user's data
+  // never shows for another (SEC-001). Do NOT clear when the token first appears (null → user): on a page
+  // reload the token arrives right after the first render, when the page has already started its queries,
+  // and clearing then orphans them (the dashboard stayed in "Cargando..." forever). Logout already passes
+  // through null, which clears, so a later login starts with an empty cache.
   useEffect(() => {
-    if (previousCacheIdentity.current !== cacheIdentity) queryClient.clear()
+    const previous = previousCacheIdentity.current
+    if (previous !== null && previous !== cacheIdentity) queryClient.clear()
     previousCacheIdentity.current = cacheIdentity
   }, [cacheIdentity, queryClient])
 
