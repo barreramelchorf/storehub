@@ -82,13 +82,20 @@ Pendientes a resolver en siguientes iteraciones.
 - **Complejidad**: alta — toca schema, POS, tienda pública, analytics, y descuento de stock
 - **Consideración**: un producto podría tener AMBOS (variante + modificadores). Ej: "Tarta de fresa" (variante) + "extra crema" (modificador). El diseño debe soportar la combinación.
 
-### Pre-compilar TypeScript del API (esbuild) ✅ (2026-12-04, pendiente de staging)
-- Antes: API y worker arrancaban con `tsx` (compila al vuelo) → pico de ~300-500m CPU en cada arranque.
-- Ahora: `apps/api/build.mjs` (esbuild) empaqueta `server` y `worker` con los paquetes `@storehub/*` adentro (son
-  TypeScript); el resto de npm queda externo (sharp es nativo). La imagen arranca con `node dist/server.js`.
-- Medido en local con 1 CPU (imagen de producción): API 2.5 s → 1.1 s y 2.33 → 0.99 s de CPU, memoria pico 181 → 118 MB;
-  worker 1.9 → 0.9 s, 1.66 → 0.69 s de CPU, 156 → 103 MB. E2E 64/64 dos veces con `docker-compose.prod-image.yml`.
-- Siguiente: medir en staging y después bajar los límites de CPU de los pods (objetivo 100-200m).
+### Pre-compilar TypeScript del API (esbuild) ✅ (2026-12-04)
+- Antes: API y worker arrancaban con `tsx` (compila al vuelo) → pico de CPU en cada arranque.
+- Paso 1 (`247280d`): `apps/api/build.mjs` empaqueta nuestro código y `@storehub/*`; arranque con `node dist/*.js`.
+  En staging (límite 300m) bajó de 11-14 s a 7.5-8 s de CPU; el pico seguía (~20 s al límite).
+- Perfilado en un pod de staging: >50% del arranque era el cargador de módulos de Node (búsqueda de `package.json`,
+  stat/realpath y compilación de miles de archivos de node_modules), 15% recolector de memoria, nuestro código 0.8%.
+- Paso 2: el bundle incluye también las dependencias de npm, salvo `sharp` (nativo) y opcionales no instaladas.
+  En el mismo pod de staging: 1.9-2.4 s de CPU y listo en 6-8 s.
+- Verificado con la imagen de producción (`docker-compose.prod-image.yml`): e2e 64/64 dos veces; pase de Apple con
+  certificados de prueba idéntico al de la imagen tsx (imágenes byte a byte, firma y manifiesto válidos); subida de
+  imagen (sharp → Garage → lectura webp); correo de bienvenida por Resend. El cobro real de Point usa `fetch` directo
+  (el paquete `mercadopago` no se importa), así que no cambia.
+- Si se agrega una dependencia que lea archivos junto a su código (`__dirname`), va en `EXTERNAL` de `build.mjs`.
+- Siguiente: bajar los límites de CPU de los pods con los números de staging.
 
 ### CI/CD completo con Pulumi ✅
 - **Implementado**: push main → build SHA tag → auto deploy staging; tag v* → re-tag → auto deploy prod
