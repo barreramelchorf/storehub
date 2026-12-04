@@ -22,31 +22,42 @@ export default function LoyaltyAdminPage() {
 
   if (!token) return null
 
-  const tabs: { key: Tab; label: string; icon: string }[] = [
+  // Cashiers only have loyalty.scan: they get the scanner (add a visit, find by phone) and nothing
+  // else; cards, campaigns and program settings need loyalty.manage (admin/manager).
+  const canManage = (() => {
+    try {
+      const payload = token.split('.')[1]
+      const perms: string[] = JSON.parse(atob(payload + '='.repeat((4 - payload.length % 4) % 4))).permissions ?? []
+      return perms.includes('loyalty.manage')
+    } catch { return false }
+  })()
+  const allTabs: { key: Tab; label: string; icon: string }[] = [
     { key: 'scanner', label: 'Escáner', icon: '📷' },
     { key: 'cards', label: 'Tarjetas', icon: '🎟️' },
     { key: 'campaigns', label: 'Campañas', icon: '📣' },
     { key: 'program', label: 'Programa', icon: '⚙️' },
   ]
+  const tabs = canManage ? allTabs : allTabs.filter(t => t.key === 'scanner')
+  const current: Tab = canManage ? tab : 'scanner'
 
   return (
-    <div className={tab === 'program' ? 'max-w-5xl' : 'max-w-3xl'}>
+    <div className={current === 'program' ? 'max-w-5xl' : 'max-w-3xl'}>
       <h1 className="text-2xl font-bold text-gray-800 mb-1">Lealtad</h1>
       <p className="text-gray-500 mb-6">Programa de tarjetas en Apple Wallet y Google Wallet.</p>
 
       <div className="flex gap-1 border-b border-gray-200 mb-6 overflow-x-auto overflow-y-hidden">
         {tabs.map(t => (
           <button key={t.key} onClick={() => setTab(t.key)}
-            className={`px-4 py-2 text-sm font-medium whitespace-nowrap border-b-2 -mb-px transition-colors ${tab === t.key ? 'border-gray-900 text-gray-900' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>
+            className={`px-4 py-2 text-sm font-medium whitespace-nowrap border-b-2 -mb-px transition-colors ${current === t.key ? 'border-gray-900 text-gray-900' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>
             <span className="mr-1.5">{t.icon}</span>{t.label}
           </button>
         ))}
       </div>
 
-      {tab === 'scanner' && <ScannerTab token={token} />}
-      {tab === 'cards' && <CardsTab token={token} />}
-      {tab === 'campaigns' && <CampaignsTab token={token} />}
-      {tab === 'program' && <ProgramTab token={token} />}
+      {current === 'scanner' && <ScannerTab token={token} />}
+      {canManage && current === 'cards' && <CardsTab token={token} />}
+      {canManage && current === 'campaigns' && <CampaignsTab token={token} />}
+      {canManage && current === 'program' && <ProgramTab token={token} />}
     </div>
   )
 }
