@@ -45,7 +45,7 @@ export async function authRoutes(app: FastifyInstance) {
   })
 
   app.post('/api/auth/change-password', async (request, reply) => {
-    const { newPassword } = request.body as { newPassword: string }
+    const { newPassword, currentPassword } = request.body as { newPassword: string; currentPassword?: string }
     if (!newPassword) return reply.code(400).send({ error: 'newPassword required' })
 
     const passwordResult = passwordSchema.safeParse(newPassword)
@@ -58,16 +58,27 @@ export async function authRoutes(app: FastifyInstance) {
     let payload: any
     try { payload = await verifyToken(token) } catch { return reply.code(401).send({ error: 'Unauthorized' }) }
 
-    const passwordHash = await bcrypt.hash(newPassword, 10)
-    await db.update(users).set({ passwordHash, mustChangePassword: false }).where(eq(users.id, payload.userId))
-
-    // Re-issue tokens with mustChangePassword = false
     const user = await db.query.users.findFirst({
       where: (u, { eq }) => eq(u.id, payload.userId),
       with: { role: { columns: { permissions: true } } },
     })
     if (!user) return reply.code(401).send({ error: 'Unauthorized' })
 
+    // SEC-022: a stolen session alone must not be enough to take over the
+    // account — prove possession of the current password. Exempt only the
+    // forced-change flow (mustChangePassword), where the temporary password
+    // is all the user has.
+    if (!user.mustChangePassword) {
+      if (!currentPassword) return reply.code(400).send({ error: 'Escribe tu contraseña actual.' })
+      if (!await bcrypt.compare(currentPassword, user.passwordHash)) {
+        return reply.code(400).send({ error: 'La contraseña actual no es correcta.' })
+      }
+    }
+
+    const passwordHash = await bcrypt.hash(newPassword, 10)
+    await db.update(users).set({ passwordHash, mustChangePassword: false }).where(eq(users.id, payload.userId))
+
+    // Re-issue tokens with mustChangePassword = false
     const permissions = (user as any).role.permissions as string[]
     const { accessToken, refreshToken: newRefreshToken } = await signTokens({ userId: user.id, tenantId: payload.tenantId, permissions, mustChangePassword: false })
 
