@@ -142,14 +142,14 @@ proyecto, para retomar sin perder contexto. Para el arranque rápido ver
 ## Arquitectura (resumen, ver .kiro/steering/project-context.md)
 - Monorepo pnpm + Turborepo. `apps/web` (Next 14), `apps/api` (Fastify), `packages/db`
   (Drizzle + Postgres), `packages/schemas` (Zod), `packages/types`.
-- Infra: Pulumi TS en `infra/applications/storehub/`. k3s en 5.189.172.140.
+- Infra: Pulumi TS en `infra/applications/storehub/`. k3s de un solo nodo (datos de acceso en notas privadas, no en el repo).
 - CI: `.github/workflows/build.yml`. Push a main → test + build + deploy staging.
   Tag `v*` → test + re-tag images + deploy prod. **El job `test` ahora bloquea
   ambos deploys si falla.**
 - Deploy: `kubectl` contexts, namespaces `storehub-prod`/`storehub-staging` (+ `-data-`).
 
 ### Credenciales / acceso (de steering)
-- Staging admin: `admin` / `password123` (tenant demo-cafe)
+- Staging admin: usuario `admin` (tenant demo-cafe); la contraseña no se guarda en el repo.
 - Staging API pod: `kubectl exec -n storehub-staging deploy/api-e3d2e698 -- ...`
   (OJO: el nombre del deploy cambia con cada versión; usar `kubectl get deploy -n ...`)
 - Para queries a DB desde un pod:

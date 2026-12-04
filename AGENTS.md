@@ -1,0 +1,79 @@
+# AGENTS.md — instructions for coding agents working on StoreHub
+
+Read this file before any work. It applies to every agent (Kimi Code, Codex, Cursor, Kiro, …).
+Details live in the files referenced at the end; this file has the rules that are easy to break.
+
+## What StoreHub is
+
+Multi-tenant SaaS for small stores: POS, inventory, cash sessions, analytics, public storefront and a
+loyalty program with Apple Wallet / Google Wallet passes. **It is live in production with real money.**
+
+- Monorepo: pnpm + Turborepo. API: Fastify 4 (`apps/api`). Web: Next.js 14 (`apps/web`).
+  DB: Drizzle + PostgreSQL 17 (`packages/db`). Shared Zod schemas: `packages/schemas`.
+  Infra: Pulumi TypeScript (`infra/applications/storehub`) on a single-node k3s cluster.
+- Environments: **staging** (auto-deploys on push to `main`) and **production** (tag `vX.Y.Z`).
+- Tenant isolation is done in application code (`tenant_id` filters + the tenant check in
+  `authenticate()`); there is no RLS yet (SEC-010).
+
+## Production facts you must not break
+
+These come from real production data. If your change touches these flows, say so explicitly.
+
+- **Point (Mercado Pago terminal) is used every day** by the main tenant (Xalli): dozens of card sales
+  per month go through `/api/admin/point/*`. Never disable, contain or gate Point without the owner's
+  explicit decision.
+- **About 40% of Point sales include a tip**, and **campaign discounts are active**. Every payment path
+  (cash, card, Point with and without the tip reminder, with and without campaigns) must charge and
+  register **the same total**.
+- **Online checkout (Mercado Pago Checkout Pro) is not used in production** and is contained
+  (SEC-004/006). Don't re-enable it without the agreed rebuild.
+- **Loyalty passes are installed on customers' phones.** Changing what a pass contains can trigger
+  lock-screen notifications to every customer on the next re-issue. Never add a pass field with a
+  placeholder value (a "—" once reached real iPhones).
+- Images that Google Wallet downloads are content-addressed files in object storage
+  (`apps/api/src/lib/loyalty/wallet-assets.ts`), because of version skew during rolling deploys. Keep it.
+- The database holds real customer data (names, emails, phones, birthdays). Never put it in the repo,
+  in logs, or in tests. Customer exports live outside the repo.
+
+## Hard rules
+
+1. **Do not commit or push.** Leave changes in the working tree. A reviewer verifies and deploys.
+   One finding / feature per batch, so each can be reviewed and deployed alone.
+2. **Never apply anything to the servers** (kubectl, pulumi up, ssh, DB writes). Propose a plan instead.
+3. **User-facing text is Spanish** (UI, API error messages shown to users, emails, notifications),
+   written for a cashier or a customer, not a developer. Logs and code comments can be English.
+4. **Migrations:** hand-written, idempotent SQL in `packages/db/migrations/NNNN_name.sql`, registered by
+   hand in `packages/db/migrations/meta/_journal.json`. Do not use `drizzle-kit generate`. Before adding a
+   constraint (unique, not null, FK), state the query that proves production data satisfies it.
+5. **Infra:** never branch on the stack name (`getStack() === "prod"`). Per-environment behavior is a
+   config value in `Pulumi.<stack>.yaml` with a default in code.
+6. **No secrets anywhere in the repo** (code, docs, tests, fixtures, commit messages): no tokens, keys,
+   passwords, IPs or access runbooks. Use obvious fakes in tests. Gitleaks runs in CI (`.gitleaks.toml`).
+7. **Use the same toolchain as CI:** Node 22 (`engines` in `package.json`), pnpm 9.15.4, and the tool
+   versions pinned in `.github/workflows/*`. If you test with another version, say so.
+8. Do not refactor or add features beyond the request. Recommend them instead.
+
+## Definition of done (include this in every hand-off)
+
+- **All call sites:** you searched for every caller/consumer of what you changed (API routes, POS,
+  public store, Point, tickets, analytics, scripts) and listed them. Changing one payment or price path
+  means checking all of them.
+- **End-to-end flow traced:** UI → API → DB → external provider (Mercado Pago, Apple, Google, Resend).
+- **Tests that cross paths, not only the happy path:** e.g. "for every way to charge, amount charged ==
+  amount registered". Tests for the failure and retry cases. Mocks must not be shaped to match the code.
+- **Checks run and passing:** `npx tsc --noEmit -p apps/api/tsconfig.json`, `pnpm --filter @storehub/api test`,
+  `pnpm --filter @storehub/web test`, `pnpm --filter @storehub/web build`; infra: `npx tsc --noEmit` in `infra/`.
+- **Assumptions about production:** a short list of what your change assumes about real data or usage
+  (e.g. "no duplicate Point orders", "terminal never charges more than the total"), so the reviewer can
+  verify it against production.
+- **What was verified and what was not**, honestly (e.g. "not tested in a browser", "not tested with a
+  real terminal").
+- **`SECURITY.md` updated** if the change relates to a finding.
+
+## Where to read more
+
+- `SECURITY.md` — security findings, status, agreed order of remediation, owner actions.
+- `.kiro/steering/project-context.md` — architecture, environments, deploy flow.
+- `.kiro/steering/permissions.md` — roles and permissions.
+- `.kiro/HANDOFF.md` — current state and recent changes (read the top section first).
+- `TECH_DEBT.md` — known debt and pending work.
