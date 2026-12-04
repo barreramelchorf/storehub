@@ -1,11 +1,12 @@
 import type { FastifyInstance } from 'fastify'
-import { db, sales, saleItems, products, cashSessions } from '@storehub/db'
+import { db, sales, saleItems, products, cashSessions, auditLog } from '@storehub/db'
 import { eq, and, sql } from 'drizzle-orm'
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission } from '../middleware/permissions.js'
 import crypto from 'crypto'
 import { pointMockEnabled, createMockOrder, getMockOrder, resolveMockOrder, cancelMockOrder } from '../lib/point-mock.js'
 import { verifyPointOrder } from '../lib/point-orders.js'
+import { priceSaleItems, applyActiveCampaigns } from '../lib/sale-pricing.js'
 
 export async function pointRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate)
@@ -184,6 +185,55 @@ export async function pointRoutes(app: FastifyInstance) {
 
     const tenantId = request.tenant.id
 
+    // SEC-005: price the sale on the server — product and modifier prices come
+    // from the DB, never from the browser. Lenient mode: the terminal charge is
+    // final, so stock shortages and items changed mid-sale are registered (and
+    // logged) instead of rejected. Only forgery (a product or modifier that
+    // doesn't exist or belongs to another tenant) is rejected.
+    const priced = await priceSaleItems({
+      tenantId, items,
+      canOverridePrice: false,
+      honorOverrides: false,
+      lenient: true,
+      log: request.log,
+    })
+    if (!priced.ok) {
+      request.log.warn({ orderId, status: priced.status, error: priced.error }, '[point] register-sale rejected by server-side pricing (payment already made)')
+      // The cashier already collected the money: never invite a second charge
+      // or a cart edit after a paid Point order.
+      return reply.code(priced.status).send({ error: 'El cobro sí se hizo en la terminal. No vuelvas a cobrar: avísale al administrador para registrar la venta.' })
+    }
+
+    // Campaign discounts are computed on the server too; the POS computes the
+    // same discounts client-side only to display them and set the charge amount.
+    const { campaignDiscount, appliedCampaigns } = await applyActiveCampaigns({
+      tenantId, items: priced.items, log: request.log,
+    })
+
+    const itemsTotal = Math.round(priced.items.reduce((sum, i) => sum + i.subtotal, 0) * 100) / 100
+
+    // Manual discount: honored (the money was already collected with it), but
+    // clamped to a sane range and audited below when the user lacks the
+    // sales.override_price permission.
+    const requestedDiscount = Number(discount ?? 0)
+    const manualDiscount = Number.isFinite(requestedDiscount)
+      ? Math.min(Math.max(requestedDiscount, 0), itemsTotal)
+      : 0
+    if (manualDiscount !== requestedDiscount) {
+      request.log.warn({ orderId, requestedDiscount, manualDiscount }, '[point] Manual discount clamped to a valid range')
+    }
+
+    const posTip = Math.max(Number(tip ?? 0) || 0, 0)
+    const totalDiscount = Math.round((manualDiscount + campaignDiscount) * 100) / 100
+    const expectedTotal = Math.round((itemsTotal - totalDiscount + posTip) * 100) / 100
+
+    // The payment was already made with the client's total. If it differs from
+    // the server's (stale cart, price changed mid-sale), keep the money as the
+    // source of truth: register with server prices and reconcile below.
+    if (Math.round(Number(total) * 100) !== Math.round(expectedTotal * 100)) {
+      request.log.warn({ orderId, clientTotal: Number(total), expectedTotal }, '[point] Client total differs from server-calculated total (stale cart)')
+    }
+
     // SEC-005: verify the order with Mercado Pago before writing anything.
     // The lookup uses the tenant's own access token, so an order id from
     // another MP account simply doesn't resolve here.
@@ -192,7 +242,7 @@ export async function pointRoutes(app: FastifyInstance) {
       orderId,
       accessToken: config?.payments?.pointAccessToken,
       terminalId: config?.payments?.pointTerminalId,
-      expectedTotal: Number(total),
+      expectedTotal,
     })
     if (!verification.ok) {
       if (verification.reason !== 'pending') {
@@ -214,12 +264,13 @@ export async function pointRoutes(app: FastifyInstance) {
 
     const tz = 'America/Mexico_City'
 
-    // If the terminal collected MORE than the sale total (e.g. a tip prompt on
-    // the device), keep the sale consistent with the money received: record
-    // the difference as tip and raise the total accordingly.
-    let finalTotal = Number(total)
-    let finalTip = Number(tip ?? 0)
-    const overpaid = Math.round((verification.amount - finalTotal) * 100) / 100
+    // If the terminal collected MORE than the expected total (e.g. a tip prompt
+    // on the device, or a stale cart where a price went up), keep the sale
+    // consistent with the money received: record the difference as tip and
+    // raise the total accordingly. Underpayment was already rejected above.
+    let finalTotal = expectedTotal
+    let finalTip = posTip
+    const overpaid = Math.round((verification.amount - expectedTotal) * 100) / 100
     if (overpaid > 0) {
       request.log.warn({ orderId, expected: finalTotal, paid: verification.amount, overpaid }, '[point] Paid amount exceeds sale total; recording difference as tip')
       finalTip = Math.round((finalTip + overpaid) * 100) / 100
@@ -243,7 +294,7 @@ export async function pointRoutes(app: FastifyInstance) {
         tenantId,
         userId: effectiveUserId,
         total: String(finalTotal),
-        discount: String(discount ?? 0),
+        discount: String(totalDiscount),
         tip: String(finalTip),
         paymentMethod: 'card',
         notes: `point:${orderId}`,
@@ -253,34 +304,36 @@ export async function pointRoutes(app: FastifyInstance) {
         saleDate: new Date(today + 'T00:00:00.000Z'),
       }).returning()
 
-      for (const item of items) {
-        // Merge repeated entries of the same option into one with summed quantity
-        // (a modifier without quantity counts as 1, for older clients).
-        const merged = new Map<string, { id: string; name: string; price: number; quantity: number }>()
-        for (const m of item.modifiers ?? []) {
-          const qty = Number.isInteger(m.quantity) && m.quantity >= 1 ? m.quantity : 1
-          const existing = merged.get(m.id)
-          if (existing) existing.quantity += qty
-          else merged.set(m.id, { id: m.id, name: m.name, price: m.price, quantity: qty })
-        }
-        const modifiers = [...merged.values()]
-        const modifiersTotal = modifiers.reduce((s, m) => s + m.price * m.quantity, 0)
-        await db.insert(saleItems).values({
-          saleId: sale.id,
-          productId: item.productId,
-          quantity: item.quantity,
-          unitPrice: String(item.price),
-          originalPrice: String(item.price - modifiersTotal),
-          subtotal: String(item.price * item.quantity),
-          modifiers,
+      await db.insert(saleItems).values(priced.items.map(i => ({
+        saleId: sale.id,
+        productId: i.productId,
+        quantity: i.quantity,
+        unitPrice: String(i.unitPrice),
+        originalPrice: String(i.originalPrice),
+        subtotal: String(i.subtotal),
+        modifiers: i.modifiers,
+      })))
+
+      // Deduct stock
+      for (const item of priced.items) {
+        await db.update(products).set({ stock: sql`${products.stock} - ${item.quantity}` }).where(eq(products.id, item.productId))
+      }
+
+      // Record applied campaigns for analytics/traceability
+      if (appliedCampaigns.length > 0) {
+        await db.insert(auditLog).values({
+          tenantId, userId: effectiveUserId, eventType: 'campaign_applied', entityType: 'sale', entityId: sale.id,
+          payload: { campaigns: appliedCampaigns, totalCampaignDiscount: campaignDiscount },
         })
       }
 
-      // Deduct stock
-      for (const item of items) {
-        if (item.productId) {
-          await db.update(products).set({ stock: sql`${products.stock} - ${item.quantity}` }).where(eq(products.id, item.productId))
-        }
+      // Manual discounts on Point sales are honored (the money was already
+      // collected with them) but audited when the user can't override prices.
+      if (manualDiscount > 0 && !request.user.permissions.includes('sales.override_price')) {
+        await db.insert(auditLog).values({
+          tenantId, userId: effectiveUserId, eventType: 'point_manual_discount', entityType: 'sale', entityId: sale.id,
+          payload: { orderId, manualDiscount, itemsTotal, appliedBy: effectiveUserId },
+        })
       }
 
       request.log.info({ orderId, saleId: sale.id, total: finalTotal }, '[point] Sale registered from POS')

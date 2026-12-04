@@ -157,3 +157,88 @@ describe('Point con el simulador', () => {
     expect(Number(s2.tip)).toBe(tip)
   })
 })
+
+const PAID_ERROR = 'El cobro sí se hizo en la terminal. No vuelvas a cobrar: avísale al administrador para registrar la venta.'
+
+describe('Point: el cobro es definitivo (precios tolerantes, SEC-005)', () => {
+  it('stock insuficiente: la orden pagada se registra y el stock queda negativo', async () => {
+    const { a: store } = world()
+    await as(store).put(`/api/admin/products/${store.plainProductId}`, { stock: 0 })
+    try {
+      const orderId = await charge(40)
+      await resolve(orderId, 'paid')
+      const r = await as(store, 'cashier').post('/api/admin/point/register-sale', {
+        orderId, items: [{ productId: store.plainProductId, name: 'Galleta E2E', quantity: 1, price: 40 }], total: 40,
+      })
+      expect(r.status).toBe(200)
+      expect(r.body.ok).toBe(true)
+      expect(await stock(store.plainProductId)).toBe(-1)
+    } finally {
+      await as(store).put(`/api/admin/products/${store.plainProductId}`, { stock: 50 })
+    }
+  })
+
+  it('producto desactivado entre el cobro y el registro: se registra con el precio de la BD', async () => {
+    const { a: store } = world()
+    const orderId = await charge(40)
+    await resolve(orderId, 'paid')
+    await as(store).put(`/api/admin/products/${store.plainProductId}`, { active: false })
+    try {
+      const r = await as(store, 'cashier').post('/api/admin/point/register-sale', {
+        orderId, items: [{ productId: store.plainProductId, name: 'Galleta E2E', quantity: 1, price: 40 }], total: 40,
+      })
+      expect(r.status).toBe(200)
+      const s = await sale(r.body.saleId)
+      expect(Number(s.total)).toBe(40)
+      const item = s.items.find((i: any) => i.productId === store.plainProductId)
+      expect(Number(item.unitPrice)).toBe(40)
+    } finally {
+      await as(store).put(`/api/admin/products/${store.plainProductId}`, { active: true })
+    }
+  })
+
+  it('extra desactivado a mitad de la venta: se cobra con el precio de la BD', async () => {
+    const { a: store } = world()
+    const lines = [{ productId: store.productId, name: 'Café E2E', quantity: 1, price: 105, modifiers: [{ id: store.extraId, name: 'Shot extra', price: 5 }] }]
+    const orderId = await charge(105)
+    await resolve(orderId, 'paid')
+    await as(store).put(`/api/admin/modifiers/options/${store.extraId}`, { active: false })
+    try {
+      const r = await as(store, 'cashier').post('/api/admin/point/register-sale', { orderId, items: lines, total: 105 })
+      expect(r.status).toBe(200)
+      const s = await sale(r.body.saleId)
+      expect(Number(s.total)).toBe(105)
+      const item = s.items.find((i: any) => i.productId === store.productId)
+      expect(Number(item.unitPrice)).toBe(105)
+      expect(item.modifiers).toEqual([{ id: store.extraId, name: 'Shot extra', price: 5, quantity: 1 }])
+    } finally {
+      await as(store).put(`/api/admin/modifiers/options/${store.extraId}`, { active: true })
+    }
+  })
+
+  it('producto de otra tienda: se rechaza con el mensaje de cobro realizado y sin venta', async () => {
+    const count = await salesCount()
+    const orderId = await charge(40)
+    await resolve(orderId, 'paid')
+    const r = await as(world().a, 'cashier').post('/api/admin/point/register-sale', {
+      orderId, items: [{ productId: world().b.plainProductId, name: 'Galleta E2E', quantity: 1, price: 40 }], total: 40,
+    })
+    expect(r.status).toBe(400)
+    expect(r.body.error).toBe(PAID_ERROR)
+    expect(await salesCount()).toBe(count)
+  })
+
+  it('extra de otra tienda: se rechaza con el mensaje de cobro realizado y sin venta', async () => {
+    const count = await salesCount()
+    const orderId = await charge(105)
+    await resolve(orderId, 'paid')
+    const r = await as(world().a, 'cashier').post('/api/admin/point/register-sale', {
+      orderId,
+      items: [{ productId: world().a.productId, name: 'Café E2E', quantity: 1, price: 105, modifiers: [{ id: world().b.extraId, name: 'Shot extra', price: 5 }] }],
+      total: 105,
+    })
+    expect(r.status).toBe(400)
+    expect(r.body.error).toBe(PAID_ERROR)
+    expect(await salesCount()).toBe(count)
+  })
+})
