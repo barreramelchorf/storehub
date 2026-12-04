@@ -212,18 +212,47 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
     return { items }
   })
 
+  // Customer detail: card data, program, installed-pass info and a page of the movement history
+  // (newest first). Shows personal data: loyalty.manage only. Every query is filtered by the request's tenant.
+  // The pass auth token and serial number are NOT returned (they are credentials for the Apple web service).
   app.get('/api/admin/loyalty/cards/:id', { preHandler: requirePermission('loyalty.manage') }, async (request, reply) => {
     const { id } = request.params as { id: string }
+    const { page = '1', pageSize = '20' } = request.query as Record<string, string>
+    const pageNum = Math.max(1, Math.floor(Number(page)) || 1)
+    const limit = Math.min(100, Math.max(1, Math.floor(Number(pageSize)) || 20))
+    const tenantId = request.tenant.id
+
     const card = await db.query.loyaltyCards.findFirst({
-      where: (c, { eq, and }) => and(eq(c.id, id), eq(c.tenantId, request.tenant.id)),
+      where: (c, { eq, and }) => and(eq(c.id, id), eq(c.tenantId, tenantId)),
+      with: { program: { columns: { id: true, name: true, rewardThreshold: true, rewardDescription: true } } },
     })
     if (!card) return reply.code(404).send({ error: 'Tarjeta no encontrada' })
-    const transactions = await db.query.loyaltyTransactions.findMany({
-      where: (t, { eq }) => eq(t.cardId, id),
-      orderBy: (t, { desc }) => [desc(t.createdAt)],
-      limit: 50,
+
+    const [{ total }] = await db.select({ total: sql<number>`count(*)::int` }).from(loyaltyTransactions)
+      .where(and(eq(loyaltyTransactions.cardId, id), eq(loyaltyTransactions.tenantId, tenantId)))
+    const rows = await db.query.loyaltyTransactions.findMany({
+      where: (t, { eq, and }) => and(eq(t.cardId, id), eq(t.tenantId, tenantId)),
+      with: { performer: { columns: { username: true, email: true } } },
+      orderBy: (t, { desc }) => [desc(t.createdAt), desc(t.id)],
+      limit, offset: (pageNum - 1) * limit,
     })
-    return { ...card, transactions }
+    const [{ devices }] = await db.select({ devices: sql<number>`count(*)::int` }).from(applePassRegistrations)
+      .where(eq(applePassRegistrations.cardId, id))
+
+    const { authToken: _authToken, serialNumber: _serialNumber, ...safe } = card
+    const threshold = card.program?.rewardThreshold
+    return {
+      ...safe,
+      prizesAvailable: threshold && threshold > 0 ? Math.floor(card.points / threshold) : 0,
+      appleDevices: devices,
+      transactions: {
+        items: rows.map(({ performer, ...t }) => ({
+          ...t,
+          performedByName: performer ? (performer.username || performer.email) : null,
+        })),
+        page: pageNum, pageSize: limit, total,
+      },
+    }
   })
 
   // Void a card (soft-delete / revoke). admin/gerente via loyalty.manage.
