@@ -84,3 +84,29 @@ Crea `apps/api/e2e/<tema>.e2e.test.ts`. Usa `world()` para obtener las tiendas `
 - **Navegador**: la suite solo llama la API (y comprueba que la web responde). No hay pruebas de UI.
 - **Infraestructura**: k3s, Pulumi, ingress, TLS, dominios propios y el rolling deploy.
 - Datos reales de producción: la base local solo tiene el seed y las tiendas de prueba.
+
+## Worker (scheduled loyalty notices)
+
+The `worker` service runs `apps/api/src/worker.ts` (pg-boss queue in the `pgboss` schema; tick every 15 min).
+To run one tick on demand (what the e2e suite does):
+
+```bash
+cd apps/api && DATABASE_URL=postgres://storehub:storehub@localhost:5432/storehub npx tsx src/scripts/notices-tick.ts
+```
+
+## Several stacks at once (parallel worktrees)
+
+Ports are configurable, so each worktree can run its own stack without touching the others:
+
+```bash
+export COMPOSE_PROJECT_NAME=storehub-mytask POSTGRES_PORT=45432 REDIS_PORT=46379 GARAGE_PORT=49000 API_PORT=43001 WEB_PORT=43000
+docker compose up --build -d
+E2E_API_URL=http://localhost:43001 E2E_WEB_URL=http://localhost:43000 \
+E2E_DATABASE_URL=postgres://storehub:storehub@localhost:45432/storehub pnpm e2e
+```
+
+## Rate limits between runs
+
+Request limits live in the API process memory (enrollment: 60 per hour per IP). Running the suite several
+times within an hour from localhost hits them (HTTP 429). Restart the API before re-running:
+`docker compose restart api`.

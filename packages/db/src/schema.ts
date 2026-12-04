@@ -371,6 +371,24 @@ export const loyaltyCampaigns = pgTable('loyalty_campaigns', {
 
 // Loyalty Recovery Tokens (single-use, 30-min links to recover an existing card
 // when a returning user re-enrolls with an email that already has a card).
+// Scheduled loyalty notices (birthday, last visit): at most one per card, kind and period (migration 0035).
+export const loyaltyNoticeLog = pgTable('loyalty_notice_log', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id, { onDelete: 'cascade' }),
+  programId: uuid('program_id').notNull().references(() => loyaltyPrograms.id, { onDelete: 'cascade' }),
+  cardId: uuid('card_id').notNull().references(() => loyaltyCards.id, { onDelete: 'cascade' }),
+  kind: text('kind').notNull(),
+  period: text('period').notNull(),
+  status: text('status').notNull(),
+  message: text('message'),
+  error: text('error'),
+  createdAt: timestamp('created_at').notNull().defaultNow(),
+  sentAt: timestamp('sent_at'),
+}, (t) => [
+  uniqueIndex('loyalty_notice_log_card_kind_period').on(t.cardId, t.kind, t.period),
+  index('loyalty_notice_log_program_created').on(t.programId, t.createdAt),
+])
+
 export const loyaltyRecoveryTokens = pgTable('loyalty_recovery_tokens', {
   id: uuid('id').primaryKey().defaultRandom(),
   tenantId: uuid('tenant_id').notNull().references(() => tenants.id, { onDelete: 'cascade' }),

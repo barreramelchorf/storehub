@@ -390,7 +390,12 @@ Pendientes a resolver en siguientes iteraciones.
 - **Ruta vieja `/api/public/loyalty/stamps/...` eliminada** (2026-12-02). Antes se consultó a Google cada tarjeta:
   prod 0 objetos guardados, staging 2 ya con archivos nuevos o sin imagen.
 
-### Lealtad — avisos programados: cumpleaños y última visita  ⚠️ NO FUNCIONAN (pendiente, 2026-12-02)
+### Lealtad — avisos programados: cumpleaños y última visita  ✅ FASE 1 HECHA (2026-12-04, solo iPhone)
+- **Hecho:** worker con cola en Postgres (pg-boss), revisión cada 15 min, hora de envío por programa, bitácora
+  `loyalty_notice_log` (un aviso por tarjeta, tipo y periodo), solo tarjetas instaladas. Diseño:
+  `.kiro/specs/loyalty-scheduled-notices.md`.
+- **Pendiente:** Android (callbacks firmados de Google para saber quién guardó el pase); campañas programadas (G12).
+- *Lo que sigue es el registro original del pendiente:*
 - **Qué hay:** en el programa, sección "Notificaciones" (columna `loyalty_programs.notifications`, migración
   0029). Cada aviso se puede encender o apagar y tiene un mensaje prellenado editable con variables
   (`{nombre}`, `{negocio}`, `{progreso}`, `{faltan}`, `{premio}`). Lógica en `packages/schemas/src/loyalty-notifications.ts`.
@@ -676,3 +681,14 @@ Pendientes a resolver en siguientes iteraciones.
   privadas de Mac y VPS.
 - Layout del panel: `<main>` con `overflow-x-clip` (antes `overflow-auto` rompía `position: sticky` en todo el panel).
 - No verificado: aspecto real en un Android con nuestra tarjeta (la doc de Google confirma posición y tamaño).
+
+
+### E2E local: límites de peticiones en memoria (2026-12-04)
+- Correr `pnpm e2e` varias veces en menos de una hora desde localhost choca con el límite de inscripciones (60/h por
+  IP) y el general (600/min): HTTP 429. Hoy se resuelve reiniciando el API (`docker compose restart api`).
+- Opción: un factor de escala de límites solo para desarrollo (variable de entorno con valor por defecto 1), o los
+  contadores en Redis (ARCH-3) con un prefijo por stack. Es de seguridad: lo decide quien lleva SECURITY.md.
+
+### node_modules versionados por error (corregido 2026-12-04)
+- El repo tenía 18 archivos de `packages/*/node_modules` versionados (enlaces de pnpm). Se quitaron del índice y
+  `.gitignore` ignora `**/node_modules/`. Tras traer el cambio, cada carpeta de trabajo debe correr `pnpm install`.

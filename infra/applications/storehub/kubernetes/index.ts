@@ -2,6 +2,8 @@ import * as k8s from "@pulumi/kubernetes";
 import * as pulumi from "@pulumi/pulumi";
 
 export interface AppResourcesArgs {
+  /** Replicas of the background worker (scheduled loyalty notices). Config `workerReplicas`, default 1. */
+  workerReplicas?: number;
   namespace: pulumi.Input<string>;
   dataNamespace: pulumi.Input<string>;
   apiImage: string;
@@ -152,6 +154,31 @@ export function createAppResources(args: AppResourcesArgs) {
             envFrom,
             livenessProbe: { httpGet: { path: "/health", port: 3001 }, initialDelaySeconds: 10, periodSeconds: 30 },
             readinessProbe: { httpGet: { path: "/health", port: 3001 }, initialDelaySeconds: 5, periodSeconds: 10 },
+            resources: args.containers.api.resources,
+          }],
+          imagePullSecrets: [{ name: "ghcr-secret" }],
+        },
+      },
+    },
+  }, { dependsOn: [migrateJob] });
+
+  // --- Worker (background and scheduled jobs: loyalty notices) ---
+  // Same image and settings as the API, another entrypoint; no port, no Service, no HPA.
+  const workerLabels = { app: "storehub-worker" };
+  new k8s.apps.v1.Deployment("worker", {
+    metadata: { namespace: args.namespace },
+    spec: {
+      replicas: args.workerReplicas ?? 1,
+      selector: { matchLabels: workerLabels },
+      template: {
+        metadata: { labels: workerLabels },
+        spec: {
+          containers: [{
+            name: "worker",
+            image: args.apiImage,
+            imagePullPolicy: "Always",
+            command: ["tsx", "apps/api/src/worker.ts"],
+            envFrom,
             resources: args.containers.api.resources,
           }],
           imagePullSecrets: [{ name: "ghcr-secret" }],
