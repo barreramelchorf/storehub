@@ -5,6 +5,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { getAuthStore } from '@/lib/store'
 import { api } from '@/lib/api'
 import { QrScanner } from './QrScanner'
+import QRCode from 'qrcode'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { PassPreview } from './PassPreview'
 import { normalizeMxPhone, MAX_STAMPS, DEFAULT_STAMP_COLORS, STAMP_ICONS, DEFAULT_STAMP_ICON, getStampIcon,
@@ -177,6 +178,82 @@ function ScannerTab({ token }: { token: string }) {
 }
 
 // ─── Cards tab ───────────────────────────────────────────────────────────────
+/**
+ * "Entregar tarjeta": a single-use QR (10 min) that opens the same page as the recovery email, for
+ * customers who need help at the counter. Polls the link state to show when the customer took it.
+ */
+function HandoffModal({ token, card, onClose }: { token: string; card: any; onClose: () => void }) {
+  const [link, setLink] = useState<{ handoffId: string; expiresAt: string; qr: string } | null>(null)
+  const [status, setStatus] = useState<'loading' | 'pending' | 'used' | 'expired' | 'error'>('loading')
+  const [error, setError] = useState('')
+  const [now, setNow] = useState(Date.now())
+  const firstName = String(card.customerName ?? '').split(' ')[0]
+
+  const generate = async () => {
+    setStatus('loading'); setError('')
+    try {
+      const r = await api<{ handoffId: string; url: string; expiresAt: string }>(`/api/admin/loyalty/cards/${card.id}/handoff`, { method: 'POST', token })
+      const qr = await QRCode.toDataURL(r.url, { width: 640, margin: 1, errorCorrectionLevel: 'M' })
+      setLink({ handoffId: r.handoffId, expiresAt: r.expiresAt, qr }); setStatus('pending')
+    } catch (e: any) { setError(e?.message ?? 'No se pudo generar el código'); setStatus('error') }
+  }
+  useEffect(() => { generate() }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Countdown and polling while the QR is live.
+  useEffect(() => {
+    if (status !== 'pending' || !link) return
+    const tick = setInterval(() => setNow(Date.now()), 1000)
+    const poll = setInterval(async () => {
+      try {
+        const r = await api<{ status: 'pending' | 'used' | 'expired' }>(`/api/admin/loyalty/cards/${card.id}/handoff/${link.handoffId}`, { token })
+        if (r.status !== 'pending') setStatus(r.status)
+      } catch { /* transient: keep polling */ }
+    }, 3000)
+    return () => { clearInterval(tick); clearInterval(poll) }
+  }, [status, link, card.id, token])
+
+  const left = link ? Math.max(0, Math.floor((new Date(link.expiresAt).getTime() - now) / 1000)) : 0
+  useEffect(() => { if (status === 'pending' && link && left === 0) setStatus('expired') }, [left, status, link])
+  const mmss = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="Entregar tarjeta">
+      <div className="bg-white rounded-2xl shadow-xl w-full max-w-sm p-6 text-center">
+        <h3 className="text-lg font-bold text-gray-900">Entregar tarjeta a {firstName}</h3>
+        {status === 'loading' && <p className="text-sm text-gray-500 py-16">Generando código…</p>}
+        {status === 'error' && (
+          <div className="py-10 space-y-3">
+            <p className="text-sm text-red-600">{error}</p>
+            <button onClick={generate} className="text-sm underline text-gray-700">Intentar de nuevo</button>
+          </div>
+        )}
+        {status === 'pending' && link && (
+          <>
+            <p className="text-sm text-gray-500 mt-1">Pídele que lo escanee con la cámara de su celular.</p>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={link.qr} alt="Código QR para agregar la tarjeta" className="w-64 h-64 mx-auto my-4" />
+            <p className="text-xs text-gray-400">Sirve una sola vez · caduca en <span className="font-medium text-gray-600">{mmss}</span></p>
+            <p className="text-xs text-gray-400 mt-1">Si le faltan datos (celular o fecha de nacimiento), se los pedirá antes de darle la tarjeta.</p>
+          </>
+        )}
+        {status === 'used' && (
+          <div className="py-10">
+            <p className="text-4xl mb-2">✅</p>
+            <p className="text-sm text-gray-700">Listo: {firstName} ya abrió su tarjeta. Si todavía no la ve en su Wallet, que toque "Agregar a Wallet" en su celular.</p>
+          </div>
+        )}
+        {status === 'expired' && (
+          <div className="py-10 space-y-3">
+            <p className="text-sm text-gray-600">El código caducó.</p>
+            <button onClick={generate} className="bg-gray-900 text-white text-sm rounded-lg px-4 py-2">Generar otro</button>
+          </div>
+        )}
+        <button onClick={onClose} className="mt-5 text-sm text-gray-500 hover:text-gray-700">Cerrar</button>
+      </div>
+    </div>
+  )
+}
+
 function CardsTab({ token }: { token: string }) {
   const qc = useQueryClient()
   const [search, setSearch] = useState('')
@@ -184,6 +261,7 @@ function CardsTab({ token }: { token: string }) {
   const [toVoid, setToVoid] = useState<any | null>(null)
   const [toBlock, setToBlock] = useState<any | null>(null)
   const [toUnblock, setToUnblock] = useState<any | null>(null)
+  const [toHandOff, setToHandOff] = useState<any | null>(null)
   const { data: programs } = useQuery({
     queryKey: ['loyalty-programs'],
     queryFn: () => api('/api/admin/loyalty/programs', { token }),
@@ -256,6 +334,12 @@ function CardsTab({ token }: { token: string }) {
                 {!voided && !blocked && (
                   <>
                     <button
+                      onClick={() => setToHandOff(c)}
+                      title="Muestra un QR para que el cliente agregue su tarjeta a su celular aquí mismo"
+                      className="text-xs text-white bg-gray-900 hover:bg-gray-800 transition-colors rounded-lg px-2.5 py-1">
+                      Entregar tarjeta
+                    </button>
+                    <button
                       onClick={() => setToVoid(c)}
                       title="Anular tarjeta: invalida el pase; el cliente puede registrarse de nuevo"
                       className="text-xs text-gray-400 hover:text-red-500 transition-colors border border-gray-200 rounded-lg px-2.5 py-1">
@@ -282,6 +366,8 @@ function CardsTab({ token }: { token: string }) {
           )
         })}
       </div>
+
+      {toHandOff && <HandoffModal token={token} card={toHandOff} onClose={() => setToHandOff(null)} />}
 
       <ConfirmDialog
         open={!!toVoid}

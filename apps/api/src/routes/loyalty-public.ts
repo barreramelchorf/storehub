@@ -75,7 +75,8 @@ async function issueRecoveryEmail(
   const hourAgo = new Date(Date.now() - 60 * 60 * 1000)
   const recent = await db.select({ createdAt: loyaltyRecoveryTokens.createdAt })
     .from(loyaltyRecoveryTokens)
-    .where(and(eq(loyaltyRecoveryTokens.cardId, card.id), gt(loyaltyRecoveryTokens.createdAt, hourAgo)))
+    // Only email links count: links generated at the counter must not block (or be blocked by) email.
+    .where(and(eq(loyaltyRecoveryTokens.cardId, card.id), eq(loyaltyRecoveryTokens.channel, 'email'), gt(loyaltyRecoveryTokens.createdAt, hourAgo)))
     .orderBy(desc(loyaltyRecoveryTokens.createdAt))
   if (!shouldSendRecovery(recent[0]?.createdAt ?? null, recent.length)) return 'throttled'
 
