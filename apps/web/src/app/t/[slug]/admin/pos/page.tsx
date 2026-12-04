@@ -8,7 +8,7 @@ import { DatePicker } from '@/components/DatePicker'
 import { computePosTotal } from '@/lib/pos-totals'
 
 interface CartItem { productId: string; name: string; price: number; quantity: number; modifiers?: Array<{ id: string; name: string; price: number; quantity?: number }> }
-interface Comanda { id: string; name: string; cart: CartItem[]; discount: number; tip: number; paymentMethod: string; fromSplit?: boolean }
+interface Comanda { id: string; name: string; cart: CartItem[]; discount: number; tip: number; paymentMethod: string; notes?: string; fromSplit?: boolean }
 interface ComandasState { comandas: Comanda[]; activeId: string }
 
 const CART_KEY = 'storehub-cart'
@@ -237,16 +237,18 @@ export default function POSPage() {
       setDiscount(activeComanda.discount ?? 0)
       setTip(activeComanda.tip ?? 0)
       setPaymentMethod(activeComanda.paymentMethod ?? 'cash')
+      // Each comanda has its own notes (they used to be shared by every comanda).
+      setNotes(activeComanda.notes ?? '')
     }
   }, [comandasState.activeId, multicomandaEnabled])
   useEffect(() => {
     if (multicomandaEnabled && comandasLoaded) {
       setComandasState(prev => ({
         ...prev,
-        comandas: prev.comandas.map(c => c.id === prev.activeId ? { ...c, discount, tip, paymentMethod } : c),
+        comandas: prev.comandas.map(c => c.id === prev.activeId ? { ...c, discount, tip, paymentMethod, notes } : c),
       }))
     }
-  }, [discount, tip, paymentMethod])
+  }, [discount, tip, paymentMethod, notes])
 
   const cart = multicomandaEnabled ? (activeComanda?.cart ?? []) : singleCart
 
