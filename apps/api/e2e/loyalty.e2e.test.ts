@@ -208,3 +208,116 @@ describe('lealtad: «Entregar tarjeta»', () => {
     expect(res.body.error).toBe('Este cliente está bloqueado; no se le puede entregar la tarjeta.')
   })
 })
+
+describe('lealtad: detalle del cliente e historial', () => {
+  // One enrollment for the whole block: the public enroll endpoint allows 60 per hour per IP and the suite
+  // has to be runnable twice in a row.
+  let cardId: string
+  let customer: ReturnType<typeof fakeCustomer>
+  const PAGE_TOTAL = 28 // welcome points + 2 hand-made movements + 25 pagination movements
+
+  beforeAll(async () => {
+    const { a } = world()
+    const e = await enroll('detalle')
+    expect(e.r.status).toBe(201)
+    cardId = e.r.body.cardId
+    customer = e.customer
+    await sql`update loyalty_cards set birth_year_unknown = true, birth_date = '2000-03-14', last_scan_at = now(), total_visits = 2, points = 7 where id = ${cardId}`
+    await sql`update loyalty_transactions set created_at = now() - interval '1 day' where card_id = ${cardId}` // the welcome points are the oldest
+    await sql`insert into apple_pass_registrations (card_id, device_library_id, push_token) values (${cardId}, 'dev-e2e-1', 'tok-1'), (${cardId}, 'dev-e2e-2', 'tok-2')`
+    await sql`insert into loyalty_transactions (tenant_id, card_id, type, points, balance_after, performed_by, note, created_at) values
+      (${a.id}, ${cardId}, 'earn', 1, 6, ${a.adminId}, 'Visita de prueba', now() - interval '2 hours'),
+      (${a.id}, ${cardId}, 'adjust', 1, 7, null, 'Migración de prueba', now() - interval '1 hour')`
+    for (let i = 1; i <= 25; i++) {
+      await sql`insert into loyalty_transactions (tenant_id, card_id, type, points, balance_after, note, created_at)
+        values (${a.id}, ${cardId}, 'earn', 1, ${i}, ${'mov-' + i}, now() - (${30 - i} || ' minutes')::interval)`
+    }
+  })
+
+  it('el admin ve los datos del cliente; sin credenciales del pase', async () => {
+    const res = await as(world().a).get(`/api/admin/loyalty/cards/${cardId}`)
+    expect(res.status).toBe(200)
+    expect(res.body).toMatchObject({
+      customerName: customer.customerName, customerEmail: customer.customerEmail, customerPhone: customer.customerPhone,
+      birthYearUnknown: true, birthDate: '2000-03-14', points: 7, totalVisits: 2, status: 'active',
+      prizesAvailable: 1, appleDevices: 2,
+      program: { name: 'Sellos E2E', rewardThreshold: 5 },
+    })
+    expect(res.body.memberCode).toMatch(/^[0-9A-Z]{8}$/)
+    expect(res.body.lastScanAt).toBeTruthy()
+    expect(res.body.authToken).toBeUndefined()
+    expect(res.body.serialNumber).toBeUndefined()
+  })
+
+  it('el historial va del más reciente al más viejo, con quién lo hizo ("Sistema" = sin usuario)', async () => {
+    const res = await as(world().a).get(`/api/admin/loyalty/cards/${cardId}?pageSize=100`)
+    const { items, total, page } = res.body.transactions
+    expect(total).toBe(PAGE_TOTAL)
+    expect(page).toBe(1)
+    expect(items).toHaveLength(PAGE_TOTAL)
+    const byNote = (n: string) => items.find((t: any) => t.note === n)
+    expect(byNote('Migración de prueba')).toMatchObject({ type: 'adjust', points: 1, balanceAfter: 7, performedByName: null })
+    expect(byNote('Visita de prueba')).toMatchObject({ type: 'earn', points: 1, balanceAfter: 6 })
+    expect(byNote('Visita de prueba').performedByName).toBeTruthy()
+    expect(items[items.length - 1].note).toBe('Puntos de bienvenida (registro)')
+    // mov-25 (5 min ago) is the newest; the migration (1 h ago) comes before the visit (2 h ago).
+    expect(items[0].note).toBe('mov-25')
+    expect(items.findIndex((t: any) => t.note === 'Migración de prueba')).toBeLessThan(items.findIndex((t: any) => t.note === 'Visita de prueba'))
+  })
+
+  it('pagina sin repetir ni saltar movimientos', async () => {
+    const { a } = world()
+    const get = (n: number) => as(a).get(`/api/admin/loyalty/cards/${cardId}?page=${n}&pageSize=10`)
+    const [p1, p2, p3] = [await get(1), await get(2), await get(3)]
+    expect(p1.body.transactions).toMatchObject({ page: 1, pageSize: 10, total: PAGE_TOTAL })
+    expect(p1.body.transactions.items).toHaveLength(10)
+    expect(p2.body.transactions.items).toHaveLength(10)
+    expect(p3.body.transactions.items).toHaveLength(8)
+    expect(p1.body.transactions.items[0].note).toBe('mov-25')
+    expect(p2.body.transactions.items[0].note).toBe('mov-15')
+    const all = [p1, p2, p3].flatMap((p) => p.body.transactions.items.map((t: any) => t.id))
+    expect(new Set(all).size).toBe(PAGE_TOTAL)
+    const dates = [p1, p2, p3].flatMap((p) => p.body.transactions.items.map((t: any) => Date.parse(t.createdAt)))
+    expect(dates).toEqual([...dates].sort((x, y) => y - x))
+    // A page past the end is empty; junk values fall back to the defaults instead of failing.
+    expect((await get(9)).body.transactions.items).toEqual([])
+    const junk = await as(a).get(`/api/admin/loyalty/cards/${cardId}?page=abc&pageSize=-5`)
+    expect(junk.status).toBe(200)
+    expect(junk.body.transactions.items.length).toBeGreaterThan(0)
+  })
+
+  it('el cajero recibe 403', async () => {
+    const res = await as(world().a, 'cashier').get(`/api/admin/loyalty/cards/${cardId}`)
+    expect(res.status).toBe(403)
+    expect(res.body.customerEmail).toBeUndefined()
+  })
+
+  it('una tarjeta de otra tienda da 404, y una inventada también', async () => {
+    const { a, b } = world()
+    const res = await as(b).get(`/api/admin/loyalty/cards/${cardId}`)
+    expect(res.status).toBe(404)
+    expect(res.body.customerEmail).toBeUndefined()
+    expect((await as(a).get('/api/admin/loyalty/cards/00000000-0000-0000-0000-000000000000')).status).toBe(404)
+  })
+
+  it('un movimiento de otra tienda que apunte a la tarjeta no aparece', async () => {
+    const { a, b } = world()
+    await sql`insert into loyalty_transactions (tenant_id, card_id, type, points, balance_after, note) values (${b.id}, ${cardId}, 'earn', 1, 1, 'ajeno')`
+    const res = await as(a).get(`/api/admin/loyalty/cards/${cardId}?pageSize=100`)
+    expect(res.body.transactions.items.map((t: any) => t.note)).not.toContain('ajeno')
+    expect(res.body.transactions.total).toBe(PAGE_TOTAL)
+  })
+
+  it('sin meta no hay premios, y sin dispositivos dice 0', async () => {
+    const { a } = world()
+    await sql`update loyalty_programs set reward_threshold = null where id = ${programId}`
+    await sql`delete from apple_pass_registrations where card_id = ${cardId}`
+    try {
+      const res = await as(a).get(`/api/admin/loyalty/cards/${cardId}`)
+      expect(res.body.prizesAvailable).toBe(0)
+      expect(res.body.appleDevices).toBe(0)
+    } finally {
+      await sql`update loyalty_programs set reward_threshold = 5 where id = ${programId}`
+    }
+  })
+})

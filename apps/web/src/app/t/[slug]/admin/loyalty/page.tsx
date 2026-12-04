@@ -265,6 +265,160 @@ function HandoffModal({ token, card, onClose }: { token: string; card: any; onCl
   )
 }
 
+const TX_TYPE_LABEL: Record<string, string> = { earn: 'Visita', redeem: 'Canje', adjust: 'Ajuste' }
+const CARD_STATUS_LABEL: Record<string, { text: string; style: string }> = {
+  active: { text: 'Activa', style: 'bg-green-50 text-green-700' },
+  blocked: { text: 'Bloqueada', style: 'bg-amber-50 text-amber-700' },
+  voided: { text: 'Anulada', style: 'bg-red-50 text-red-600' },
+}
+const MONTHS_ES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre']
+
+/** "14 de marzo de 1990", or "14 de marzo (sin año)". Parsed by hand: `new Date('YYYY-MM-DD')` shifts a day in some time zones. */
+function formatBirthday(birthDate: string | null, yearUnknown: boolean): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(birthDate ?? '')
+  if (!m) return '—'
+  const day = Number(m[3])
+  const month = MONTHS_ES[Number(m[2]) - 1]
+  if (!month) return '—'
+  return yearUnknown ? `${day} de ${month} (sin año)` : `${day} de ${month} de ${m[1]}`
+}
+function formatDateTime(iso: string | null | undefined): string {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString('es-MX', { dateStyle: 'medium', timeStyle: 'short' })
+}
+
+/** Customer detail: card data, installed-pass info, movement history (paginated) and the card actions. */
+function CardDetail({ token, cardId, onClose, onHandOff, onVoid, onBlock, onUnblock }: {
+  token: string; cardId: string; onClose: () => void
+  onHandOff: (c: any) => void; onVoid: (c: any) => void; onBlock: (c: any) => void; onUnblock: (c: any) => void
+}) {
+  const [page, setPage] = useState(1)
+  const { data: card, isLoading, isError, isFetching } = useQuery({
+    queryKey: ['loyalty-card', cardId, page],
+    queryFn: () => api(`/api/admin/loyalty/cards/${cardId}?page=${page}&pageSize=${TX_PAGE_SIZE}`, { token }),
+    placeholderData: (prev: any) => prev,
+  })
+  const tx = card?.transactions
+  const totalPages = tx ? Math.max(1, Math.ceil(tx.total / tx.pageSize)) : 1
+  const status = card ? (CARD_STATUS_LABEL[card.status] ?? CARD_STATUS_LABEL.active) : null
+  const active = card?.status === 'active'
+  const Row = ({ label, children }: { label: string; children: React.ReactNode }) => (
+    <div className="flex justify-between gap-4 py-1.5 text-sm border-b border-gray-50 last:border-0">
+      <dt className="text-gray-500">{label}</dt>
+      <dd className="text-gray-900 text-right break-all">{children}</dd>
+    </div>
+  )
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/50 flex items-start sm:items-center justify-center p-4 overflow-y-auto" role="dialog" aria-modal="true" aria-label="Detalle del cliente" onClick={onClose}>
+      <div className="bg-white rounded-2xl shadow-xl w-full max-w-2xl p-5 sm:p-6 my-auto" onClick={(e) => e.stopPropagation()}>
+        {isLoading && <p className="text-gray-500">Cargando…</p>}
+        {isError && (
+          <div>
+            <p className="text-red-600 text-sm">No se pudo cargar el detalle de este cliente.</p>
+            <button onClick={onClose} className="mt-4 text-sm text-gray-500 hover:text-gray-700">Cerrar</button>
+          </div>
+        )}
+        {card && status && (
+          <>
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-lg font-bold text-gray-900">{card.customerName}</h3>
+                <span className={`inline-block mt-1 text-xs rounded-full px-2 py-0.5 ${status.style}`}>{status.text}</span>
+              </div>
+              <button onClick={onClose} className="text-sm text-gray-500 hover:text-gray-700">Cerrar</button>
+            </div>
+
+            <dl className="mt-4 grid grid-cols-1 sm:grid-cols-2 sm:gap-x-8">
+              <div>
+                <Row label="Correo">{card.customerEmail || '—'}</Row>
+                <Row label="Celular">{card.customerPhone || '—'}</Row>
+                <Row label="Cumpleaños">{formatBirthday(card.birthDate, card.birthYearUnknown)}</Row>
+                <Row label="Código de miembro"><span className="font-mono">{card.memberCode}</span></Row>
+                <Row label="Tarjeta en iPhone">
+                  {card.appleDevices > 0
+                    ? `Instalada (${card.appleDevices} ${card.appleDevices === 1 ? 'dispositivo' : 'dispositivos'})`
+                    : 'No instalada'}
+                </Row>
+              </div>
+              <div>
+                <Row label="Programa">{card.program?.name ?? '—'}</Row>
+                <Row label="Puntos">{card.points}</Row>
+                <Row label="Premios disponibles">{card.prizesAvailable}</Row>
+                <Row label="Visitas">{card.totalVisits}</Row>
+                <Row label="Fecha de alta">{formatDateTime(card.createdAt)}</Row>
+                <Row label="Última visita">{formatDateTime(card.lastScanAt)}</Row>
+              </div>
+            </dl>
+
+            <div className="mt-4 flex flex-wrap gap-2">
+              {active && (
+                <>
+                  <button onClick={() => onHandOff(card)} className="text-sm text-white bg-gray-900 hover:bg-gray-800 transition-colors rounded-lg px-3 py-1.5">Entregar tarjeta</button>
+                  <button onClick={() => onVoid(card)} className="text-sm text-gray-500 hover:text-red-500 transition-colors border border-gray-200 rounded-lg px-3 py-1.5">Anular</button>
+                  <button onClick={() => onBlock(card)} className="text-sm text-gray-500 hover:text-amber-600 transition-colors border border-gray-200 rounded-lg px-3 py-1.5">Bloquear</button>
+                </>
+              )}
+              {card.status === 'blocked' && (
+                <button onClick={() => onUnblock(card)} className="text-sm text-gray-500 hover:text-green-700 transition-colors border border-gray-200 rounded-lg px-3 py-1.5">Desbloquear</button>
+              )}
+            </div>
+
+            <h4 className="mt-6 mb-2 text-sm font-semibold text-gray-900">Historial de movimientos</h4>
+            {tx.total === 0 ? (
+              <p className="text-sm text-gray-400 py-4 text-center">Todavía no hay movimientos.</p>
+            ) : (
+              <div className={`overflow-x-auto ${isFetching ? 'opacity-60' : ''}`}>
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="text-left text-xs text-gray-500 border-b border-gray-100">
+                      <th className="py-1.5 pr-3 font-medium">Fecha</th>
+                      <th className="py-1.5 pr-3 font-medium">Tipo</th>
+                      <th className="py-1.5 pr-3 font-medium text-right">Puntos</th>
+                      <th className="py-1.5 pr-3 font-medium text-right">Saldo</th>
+                      <th className="py-1.5 pr-3 font-medium">Hecho por</th>
+                      <th className="py-1.5 font-medium">Nota</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {tx.items.map((t: any) => {
+                      const migrated = t.type === 'adjust' && /migraci[oó]n|importad/i.test(t.note ?? '')
+                      return (
+                        <tr key={t.id} className="border-b border-gray-50 align-top">
+                          <td className="py-1.5 pr-3 whitespace-nowrap text-gray-700">{formatDateTime(t.createdAt)}</td>
+                          <td className="py-1.5 pr-3 whitespace-nowrap">{migrated ? 'Migración' : (TX_TYPE_LABEL[t.type] ?? t.type)}</td>
+                          <td className={`py-1.5 pr-3 text-right whitespace-nowrap font-medium ${t.points < 0 ? 'text-red-600' : t.points > 0 ? 'text-green-700' : 'text-gray-500'}`}>
+                            {t.points > 0 ? `+${t.points}` : t.points}
+                          </td>
+                          <td className="py-1.5 pr-3 text-right whitespace-nowrap text-gray-700">{t.balanceAfter}</td>
+                          <td className="py-1.5 pr-3 text-gray-700">{t.performedByName ?? 'Sistema'}</td>
+                          <td className="py-1.5 text-gray-500">{t.note || '—'}</td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {tx.total > tx.pageSize && (
+              <div className="mt-3 flex items-center justify-between text-sm">
+                <button onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={page <= 1}
+                  className="border border-gray-200 rounded-lg px-3 py-1 text-gray-600 disabled:opacity-40">Anterior</button>
+                <span className="text-gray-500">Página {page} de {totalPages} · {tx.total} movimientos</span>
+                <button onClick={() => setPage((p) => Math.min(totalPages, p + 1))} disabled={page >= totalPages}
+                  className="border border-gray-200 rounded-lg px-3 py-1 text-gray-600 disabled:opacity-40">Siguiente</button>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  )
+}
+
+const TX_PAGE_SIZE = 20
+
 function CardsTab({ token }: { token: string }) {
   const qc = useQueryClient()
   const [search, setSearch] = useState('')
@@ -273,6 +427,7 @@ function CardsTab({ token }: { token: string }) {
   const [toBlock, setToBlock] = useState<any | null>(null)
   const [toUnblock, setToUnblock] = useState<any | null>(null)
   const [toHandOff, setToHandOff] = useState<any | null>(null)
+  const [detailId, setDetailId] = useState<string | null>(null)
   const { data: programs } = useQuery({
     queryKey: ['loyalty-programs'],
     queryFn: () => api('/api/admin/loyalty/programs', { token }),
@@ -285,17 +440,17 @@ function CardsTab({ token }: { token: string }) {
 
   const voidCard = useMutation({
     mutationFn: (id: string) => api(`/api/admin/loyalty/cards/${id}/void`, { method: 'POST', token }),
-    onSuccess: () => { setToVoid(null); qc.invalidateQueries({ queryKey: ['loyalty-cards'] }) },
+    onSuccess: () => { setToVoid(null); qc.invalidateQueries({ queryKey: ['loyalty-cards'] }); qc.invalidateQueries({ queryKey: ['loyalty-card'] }) },
   })
 
   const blockCard = useMutation({
     mutationFn: (id: string) => api(`/api/admin/loyalty/cards/${id}/block`, { method: 'POST', token }),
-    onSuccess: () => { setToBlock(null); qc.invalidateQueries({ queryKey: ['loyalty-cards'] }) },
+    onSuccess: () => { setToBlock(null); qc.invalidateQueries({ queryKey: ['loyalty-cards'] }); qc.invalidateQueries({ queryKey: ['loyalty-card'] }) },
   })
 
   const unblockCard = useMutation({
     mutationFn: (id: string) => api(`/api/admin/loyalty/cards/${id}/unblock`, { method: 'POST', token }),
-    onSuccess: () => { setToUnblock(null); qc.invalidateQueries({ queryKey: ['loyalty-cards'] }) },
+    onSuccess: () => { setToUnblock(null); qc.invalidateQueries({ queryKey: ['loyalty-cards'] }); qc.invalidateQueries({ queryKey: ['loyalty-card'] }) },
   })
 
   return (
@@ -322,7 +477,11 @@ function CardsTab({ token }: { token: string }) {
           const voided = c.status === 'voided'
           const blocked = c.status === 'blocked'
           return (
-          <div key={c.id} className={`rounded-xl border p-4 flex items-center justify-between ${voided || blocked ? 'bg-gray-50 border-gray-200 opacity-70' : 'bg-white border-gray-100'}`}>
+          <div key={c.id}
+            role="button" tabIndex={0} aria-label={`Ver detalle de ${c.customerName}`}
+            onClick={() => setDetailId(c.id)}
+            onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); setDetailId(c.id) } }}
+            className={`rounded-xl border p-4 flex items-center justify-between cursor-pointer hover:border-gray-300 transition-colors ${voided || blocked ? 'bg-gray-50 border-gray-200 opacity-70' : 'bg-white border-gray-100'}`}>
             <div>
               <p className="font-medium text-gray-800">
                 {c.customerName}
@@ -341,7 +500,7 @@ function CardsTab({ token }: { token: string }) {
                 <p className="font-bold text-gray-900">{c.points} pts</p>
                 <p className="text-xs text-gray-400">{c.totalVisits} visitas</p>
               </div>
-              <div className="flex flex-col gap-1">
+              <div className="flex flex-col gap-1" onClick={(e) => e.stopPropagation()}>
                 {!voided && !blocked && (
                   <>
                     <button
@@ -377,6 +536,13 @@ function CardsTab({ token }: { token: string }) {
           )
         })}
       </div>
+
+      {detailId && (
+        <CardDetail
+          token={token} cardId={detailId} onClose={() => setDetailId(null)}
+          onHandOff={setToHandOff} onVoid={setToVoid} onBlock={setToBlock} onUnblock={setToUnblock}
+        />
+      )}
 
       {toHandOff && <HandoffModal token={token} card={toHandOff} onClose={() => setToHandOff(null)} />}
 
