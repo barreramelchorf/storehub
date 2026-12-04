@@ -1,5 +1,5 @@
-import { pgTable, uuid, text, boolean, integer, numeric, jsonb, timestamp, date, pgEnum, unique, index } from 'drizzle-orm/pg-core'
-import { relations } from 'drizzle-orm'
+import { pgTable, uuid, text, boolean, integer, numeric, jsonb, timestamp, date, pgEnum, unique, index, uniqueIndex } from 'drizzle-orm/pg-core'
+import { relations, sql } from 'drizzle-orm'
 
 // Enums
 export const giroEnum = pgEnum('giro_type', ['cafeteria', 'electronics', 'bakery', 'restaurant', 'other'])
@@ -108,12 +108,16 @@ export const sales = pgTable('sales', {
   paymentMethod: paymentMethodEnum('payment_method').notNull(),
   cashSessionId: uuid('cash_session_id').references(() => cashSessions.id),
   notes: text('notes'),
+  // Mercado Pago Point order id (SEC-005). Unique when present so an order can
+  // only be registered once; NULL for non-Point sales.
+  pointOrderId: text('point_order_id'),
   status: saleStatusEnum('status').notNull().default('approved'),
   saleDate: timestamp('sale_date').notNull().defaultNow(),
   createdAt: timestamp('created_at').notNull().defaultNow(),
 }, (t) => [
   index('sales_tenant_date_idx').on(t.tenantId, t.saleDate),
   index('sales_status_idx').on(t.status),
+  uniqueIndex('sales_point_order_id_unique').on(t.pointOrderId).where(sql`${t.pointOrderId} IS NOT NULL`),
 ])
 
 // Sale Items

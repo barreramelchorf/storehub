@@ -72,12 +72,14 @@ export async function api<T = any>(path: string, opts: FetchOptions = {}): Promi
       return api(path, { ...opts, token: newToken, _retry: true })
     }
     onSessionExpired?.()
-    throw new Error('Session expired')
+    throw Object.assign(new Error('Session expired'), { status: 401 })
   }
 
   if (!res.ok) {
     const body = await res.json().catch(() => ({ error: res.statusText }))
-    throw new Error(body.error ?? 'Request failed')
+    // status/code let callers distinguish transient failures (retry) from
+    // definitive rejections (show the server message and stop).
+    throw Object.assign(new Error(body.error ?? 'Request failed'), { status: res.status, code: body.code })
   }
   return res.json()
 }
