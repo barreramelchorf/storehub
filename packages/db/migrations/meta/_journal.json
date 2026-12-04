@@ -223,6 +223,13 @@
       "when": 1796300000000,
       "tag": "0031_add_loyalty_card_birth_year_unknown",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1796327813000,
+      "tag": "0032_add_point_order_id",
+      "breakpoints": true
     }
   ]
 }

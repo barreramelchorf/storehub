@@ -5,6 +5,7 @@ import { api } from '@/lib/api'
 import { getAuthStore } from '@/lib/store'
 import { useParams } from 'next/navigation'
 import { DatePicker } from '@/components/DatePicker'
+import { computePosTotal } from '@/lib/pos-totals'
 
 interface CartItem { productId: string; name: string; price: number; quantity: number; modifiers?: Array<{ id: string; name: string; price: number; quantity?: number }> }
 interface Comanda { id: string; name: string; cart: CartItem[]; discount: number; tip: number; paymentMethod: string; fromSplit?: boolean }
@@ -364,7 +365,7 @@ export default function POSPage() {
   const campaignResult = (multicomandaEnabled && activeComanda?.fromSplit)
     ? { totalDiscount: 0, applied: [] }
     : calculateCampaignDiscount(cart, campaigns ?? [])
-  const total = subtotal - discount - campaignResult.totalDiscount + tip
+  const total = computePosTotal(subtotal, discount, campaignResult.totalDiscount, tip)
   const itemCount = cart.reduce((s, i) => s + i.quantity, 0)
 
   const handleCheckout = () => {
@@ -1029,7 +1030,7 @@ export default function POSPage() {
             </div>
             <div className="mb-4">
               <input type="number" value={tipReminderAmount} onChange={e => setTipReminderAmount(e.target.value)} className="input w-full text-center" placeholder="$ Otro monto" />
-              {tipReminderAmount && <p className="text-xs text-[var(--color-text)] text-center mt-1">Total: ${(subtotal - discount + Number(tipReminderAmount)).toFixed(2)}</p>}
+              {tipReminderAmount && <p className="text-xs text-[var(--color-text)] text-center mt-1">Total: ${computePosTotal(subtotal, discount, campaignResult.totalDiscount, Number(tipReminderAmount)).toFixed(2)}</p>}
             </div>
             <div className="space-y-2">
               {tipReminderAmount && Number(tipReminderAmount) > 0 && (
@@ -1040,7 +1041,7 @@ export default function POSPage() {
                   setTimeout(async () => {
                     if (tipReminderAction === 'point') {
                       try {
-                        const newTotal = subtotal - discount + Number(tipReminderAmount)
+                        const newTotal = computePosTotal(subtotal, discount, campaignResult.totalDiscount, Number(tipReminderAmount))
                         const res = await api('/api/admin/point/charge', { method: 'POST', token, body: JSON.stringify({ amount: newTotal, description: `Venta POS - ${itemCount} productos`, items: cart }) })
                         setPointModal({ orderId: res.orderId, status: 'created' })
                       } catch (e: any) { alert(e.message ?? 'Error') }
@@ -1114,11 +1115,31 @@ function PointPaymentModal({ orderId, token, cart, total, discount, tip, tenantN
         if (!active) return
         setStatus(res.status)
         if (res.status === 'processed' || res.paymentStatus === 'processed') {
-          // Register the sale immediately
-          api('/api/admin/point/register-sale', {
-            method: 'POST', token,
-            body: JSON.stringify({ orderId, items: cart.map(i => ({ productId: i.productId, name: i.name, quantity: i.quantity, price: i.price, modifiers: i.modifiers })), total, discount, tip, ...(onBehalfOfUserId && { onBehalfOfUserId }) }),
-          }).catch(() => {})
+          // Register the sale. The server verifies the order with Mercado Pago
+          // and is idempotent, so retrying is safe. Retry only transient
+          // failures (409 still-processing, 502 MP unreachable, network) —
+          // a definitive rejection (400 canceled/mismatch/unknown order) shows
+          // the server's message immediately.
+          const register = async (): Promise<{ ok: boolean; message?: string }> => {
+            for (let attempt = 0; attempt < 5; attempt++) {
+              try {
+                await api('/api/admin/point/register-sale', {
+                  method: 'POST', token,
+                  body: JSON.stringify({ orderId, items: cart.map(i => ({ productId: i.productId, name: i.name, quantity: i.quantity, price: i.price, modifiers: i.modifiers })), total, discount, tip, ...(onBehalfOfUserId && { onBehalfOfUserId }) }),
+                })
+                return { ok: true }
+              } catch (e: any) {
+                const transient = e?.status === undefined || e?.status === 409 || e?.status === 502
+                if (!transient) return { ok: false, message: e?.message }
+                await new Promise(r => setTimeout(r, 2000))
+              }
+            }
+            return { ok: false }
+          }
+          register().then(result => {
+            if (result.ok || !active) return
+            setError(result.message ?? 'El pago se acreditó en la terminal, pero no se pudo registrar la venta. Avísale al administrador para registrarla manualmente.')
+          })
           setPaid(true)
           return
         }

@@ -5,6 +5,7 @@ import { authenticate } from '../middleware/auth.js'
 import { requirePermission } from '../middleware/permissions.js'
 import crypto from 'crypto'
 import { pointMockEnabled, createMockOrder, getMockOrder, resolveMockOrder, cancelMockOrder } from '../lib/point-mock.js'
+import { verifyPointOrder } from '../lib/point-orders.js'
 
 export async function pointRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate)
@@ -174,14 +175,57 @@ export async function pointRoutes(app: FastifyInstance) {
       effectiveUserId = onBehalfOfUserId
     }
 
-    // Idempotency: check if already registered
+    // Idempotency: a Point order can only be registered once. The unique index
+    // on sales.point_order_id is the hard guarantee; this lookup is the fast path.
     const existing = await db.query.sales.findFirst({
-      where: (s, { eq, and }) => and(eq(s.tenantId, request.tenant.id), eq(s.notes, `point:${orderId}`)),
+      where: (s, { eq, and }) => and(eq(s.tenantId, request.tenant.id), eq(s.pointOrderId, orderId)),
     })
     if (existing) return { ok: true, saleId: existing.id, duplicate: true }
 
     const tenantId = request.tenant.id
+
+    // SEC-005: verify the order with Mercado Pago before writing anything.
+    // The lookup uses the tenant's own access token, so an order id from
+    // another MP account simply doesn't resolve here.
+    const config = request.tenant.config as any
+    const verification = await verifyPointOrder({
+      orderId,
+      accessToken: config?.payments?.pointAccessToken,
+      terminalId: config?.payments?.pointTerminalId,
+      expectedTotal: Number(total),
+    })
+    if (!verification.ok) {
+      if (verification.reason !== 'pending') {
+        request.log.warn({ orderId, reason: verification.reason }, '[point] register-sale rejected by order verification')
+      }
+      switch (verification.reason) {
+        case 'pending':
+          return reply.code(409).send({ error: 'El pago aún se está procesando. Espera unos segundos y vuelve a intentarlo.', code: 'POINT_ORDER_PENDING' })
+        case 'rejected':
+          return reply.code(400).send({ error: 'El pago fue cancelado o rechazado en la terminal.' })
+        case 'amount_mismatch':
+          return reply.code(400).send({ error: 'El monto cobrado no coincide con el total de la venta. Avísale al administrador.' })
+        case 'unavailable':
+          return reply.code(502).send({ error: 'No pudimos verificar el pago con Mercado Pago. Espera unos segundos y vuelve a intentarlo.' })
+        default:
+          return reply.code(400).send({ error: 'No encontramos la orden de pago en Mercado Pago. Si el cobro sí se realizó, avísale al administrador.' })
+      }
+    }
+
     const tz = 'America/Mexico_City'
+
+    // If the terminal collected MORE than the sale total (e.g. a tip prompt on
+    // the device), keep the sale consistent with the money received: record
+    // the difference as tip and raise the total accordingly.
+    let finalTotal = Number(total)
+    let finalTip = Number(tip ?? 0)
+    const overpaid = Math.round((verification.amount - finalTotal) * 100) / 100
+    if (overpaid > 0) {
+      request.log.warn({ orderId, expected: finalTotal, paid: verification.amount, overpaid }, '[point] Paid amount exceeds sale total; recording difference as tip')
+      finalTip = Math.round((finalTip + overpaid) * 100) / 100
+      finalTotal = Math.round((finalTotal + overpaid) * 100) / 100
+    }
+
     const today = new Date().toLocaleDateString('en-CA', { timeZone: tz })
 
     // If cash sessions module is on, link this terminal sale to the open session
@@ -194,51 +238,64 @@ export async function pointRoutes(app: FastifyInstance) {
       cashSessionId = openSession?.id ?? null
     }
 
-    const [sale] = await db.insert(sales).values({
-      tenantId,
-      userId: effectiveUserId,
-      total: String(total),
-      discount: String(discount ?? 0),
-      tip: String(tip ?? 0),
-      paymentMethod: 'card',
-      notes: `point:${orderId}`,
-      status: 'approved',
-      cashSessionId,
-      saleDate: new Date(today + 'T00:00:00.000Z'),
-    }).returning()
+    try {
+      const [sale] = await db.insert(sales).values({
+        tenantId,
+        userId: effectiveUserId,
+        total: String(finalTotal),
+        discount: String(discount ?? 0),
+        tip: String(finalTip),
+        paymentMethod: 'card',
+        notes: `point:${orderId}`,
+        pointOrderId: orderId,
+        status: 'approved',
+        cashSessionId,
+        saleDate: new Date(today + 'T00:00:00.000Z'),
+      }).returning()
 
-    for (const item of items) {
-      // Merge repeated entries of the same option into one with summed quantity
-      // (a modifier without quantity counts as 1, for older clients).
-      const merged = new Map<string, { id: string; name: string; price: number; quantity: number }>()
-      for (const m of item.modifiers ?? []) {
-        const qty = Number.isInteger(m.quantity) && m.quantity >= 1 ? m.quantity : 1
-        const existing = merged.get(m.id)
-        if (existing) existing.quantity += qty
-        else merged.set(m.id, { id: m.id, name: m.name, price: m.price, quantity: qty })
+      for (const item of items) {
+        // Merge repeated entries of the same option into one with summed quantity
+        // (a modifier without quantity counts as 1, for older clients).
+        const merged = new Map<string, { id: string; name: string; price: number; quantity: number }>()
+        for (const m of item.modifiers ?? []) {
+          const qty = Number.isInteger(m.quantity) && m.quantity >= 1 ? m.quantity : 1
+          const existing = merged.get(m.id)
+          if (existing) existing.quantity += qty
+          else merged.set(m.id, { id: m.id, name: m.name, price: m.price, quantity: qty })
+        }
+        const modifiers = [...merged.values()]
+        const modifiersTotal = modifiers.reduce((s, m) => s + m.price * m.quantity, 0)
+        await db.insert(saleItems).values({
+          saleId: sale.id,
+          productId: item.productId,
+          quantity: item.quantity,
+          unitPrice: String(item.price),
+          originalPrice: String(item.price - modifiersTotal),
+          subtotal: String(item.price * item.quantity),
+          modifiers,
+        })
       }
-      const modifiers = [...merged.values()]
-      const modifiersTotal = modifiers.reduce((s, m) => s + m.price * m.quantity, 0)
-      await db.insert(saleItems).values({
-        saleId: sale.id,
-        productId: item.productId,
-        quantity: item.quantity,
-        unitPrice: String(item.price),
-        originalPrice: String(item.price - modifiersTotal),
-        subtotal: String(item.price * item.quantity),
-        modifiers,
-      })
-    }
 
-    // Deduct stock
-    for (const item of items) {
-      if (item.productId) {
-        await db.update(products).set({ stock: sql`${products.stock} - ${item.quantity}` }).where(eq(products.id, item.productId))
+      // Deduct stock
+      for (const item of items) {
+        if (item.productId) {
+          await db.update(products).set({ stock: sql`${products.stock} - ${item.quantity}` }).where(eq(products.id, item.productId))
+        }
       }
-    }
 
-    request.log.info({ orderId, saleId: sale.id, total }, '[point] Sale registered from POS')
-    return { ok: true, saleId: sale.id }
+      request.log.info({ orderId, saleId: sale.id, total: finalTotal }, '[point] Sale registered from POS')
+      return { ok: true, saleId: sale.id }
+    } catch (e: any) {
+      // Unique index on point_order_id: a concurrent or retried registration of
+      // the same order is not an error — return the sale that already exists.
+      if (e?.code === '23505') {
+        const dup = await db.query.sales.findFirst({
+          where: (s, { eq, and }) => and(eq(s.tenantId, tenantId), eq(s.pointOrderId, orderId)),
+        })
+        if (dup) return { ok: true, saleId: dup.id, duplicate: true }
+      }
+      throw e
+    }
   })
 
   // Print custom ticket on terminal (after payment, or a pre-payment bill/cuenta)
