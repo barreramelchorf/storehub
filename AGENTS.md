@@ -17,14 +17,20 @@ loyalty program with Apple Wallet / Google Wallet passes. **It is live in produc
 
 ## Production facts you must not break
 
-These come from real production data. If your change touches these flows, say so explicitly.
+These come from real production data (verify numbers again if they matter to your change). If your change
+touches these flows, say so explicitly.
 
 - **Point (Mercado Pago terminal) is used every day** by the main tenant (Xalli): dozens of card sales
   per month go through `/api/admin/point/*`. Never disable, contain or gate Point without the owner's
   explicit decision.
-- **About 40% of Point sales include a tip**, and **campaign discounts are active**. Every payment path
-  (cash, card, Point with and without the tip reminder, with and without campaigns) must charge and
-  register **the same total**.
+- **About 40% of Point sales include a tip.** Campaign discounts are a supported feature: no production
+  tenant has one configured today (checked 2026-12-04), but stores can create them at any time. Every
+  payment path (cash, card, Point with and without the tip reminder, with and without campaigns) must
+  charge and register **the same total**.
+- **A Point charge is final once the terminal approves it.** After that, the server must never reject the
+  sale for reasons the customer can't fix (stock, a product or extra deactivated mid-sale, a price change):
+  register it and log the discrepancy. Any error shown after a Point charge must say the payment went
+  through and must not tell the cashier to charge again.
 - **Online checkout (Mercado Pago Checkout Pro) is not used in production** and is contained
   (SEC-004/006). Don't re-enable it without the agreed rebuild.
 - **Loyalty passes are installed on customers' phones.** Changing what a pass contains can trigger
