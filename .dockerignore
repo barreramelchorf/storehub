@@ -1,0 +1,8 @@
+# Keep host (macOS) artifacts out of the build context: native modules must be built for Linux.
+**/node_modules
+**/.next
+**/dist
+.git
+.turbo
+.env
+.env.local

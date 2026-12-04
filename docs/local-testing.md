@@ -1,0 +1,86 @@
+# Pruebas locales con Docker Compose
+
+Levanta StoreHub completo en tu Mac (Postgres 17, Redis, Garage, migraciones, API y web) y corre una suite
+de pruebas de punta a punta contra él. No toca staging ni prod.
+
+## Levantar
+
+```bash
+docker compose up --build -d      # la primera vez tarda unos minutos
+docker compose ps -a              # migrate debe quedar en "Exited (0)"; los demás, Up
+curl localhost:3001/health        # {"status":"ok","db":"connected"}
+```
+
+- API: http://localhost:3001 · Web: http://localhost:3000 · Postgres: localhost:5432 (usuario, clave y base `storehub`)
+  · Garage S3: localhost:9000.
+- `migrate` aplica todas las migraciones y, con `RUN_SEED=true`, crea la tienda `demo-cafe`
+  (`admin@demo-cafe.com`; la clave está en `packages/db/src/seed.ts`). El seed es idempotente.
+- La API corre con `POINT_MOCK=true` (simulador de Point) y `PLATFORM_API_KEY=dev-platform-key-not-a-secret`
+  (valor falso, permitido en `.gitleaks.toml`).
+- `api` y `web` montan el código de tu Mac y recargan solos al guardar. `node_modules` va en volúmenes
+  anónimos, así que los módulos nativos (`sharp`) son los de Linux del contenedor, no los de macOS.
+
+## Reiniciar
+
+| Quieres | Comando |
+|---|---|
+| Reiniciar la API (borra el estado del simulador de Point) | `docker compose restart api` |
+| Reconstruir tras cambiar `package.json` o un Dockerfile | `docker compose up --build -d` |
+| Aplicar una migración nueva | `docker compose run --rm migrate` |
+| Empezar de cero (borra la base, Redis y Garage) | `docker compose down -v && docker compose up --build -d` |
+| Apagar sin borrar datos | `docker compose down` |
+| Ver logs | `docker compose logs -f api` |
+
+Si cambias dependencias, usa `down -v` o `up --build -V` para que los volúmenes anónimos de `node_modules`
+se vuelvan a crear.
+
+## Correr la suite e2e
+
+```bash
+pnpm e2e
+```
+
+Los archivos están en `apps/api/e2e/*.e2e.test.ts`, con su propia config (`apps/api/vitest.e2e.config.ts`).
+`pnpm --filter @storehub/api test` no los corre.
+
+Qué hace:
+
+1. **Arranque** (`global-setup.ts`): borra tiendas `e2e-*` que hayan quedado de una corrida rota, y crea dos tiendas
+   aisladas con la API de plataforma. Cada una tiene un admin, un cajero, una categoría, dos productos y un extra
+   (`+5`), con lealtad activada.
+2. **Pruebas**:
+   - `smoke`: API, web, simulador de Point activo, y subida de imagen (sharp → Garage → URL pública).
+   - `tenants`: un token de otra tienda recibe 403; no se cruzan productos ni extras.
+   - `pricing` (SEC-021): precio alterado sin permiso, mensajes en español, extras ×2, stock.
+   - `point`: venta normal, misma orden dos veces (y en paralelo), cobro de menos, cobro de más (va a propina),
+     cancelada, en proceso (409), orden inventada, y mismo total por efectivo, tarjeta y Point con y sin propina.
+   - `loyalty`: inscripción, duplicado, recuperación con celular y fecha faltantes, y «Entregar tarjeta»
+     (admin sí, cajero 403, un solo uso, vence a los 10 minutos, reemplazo, tarjeta bloqueada).
+3. **Limpieza**: quita las imágenes subidas, borra las ventas y las tiendas de prueba, y falla si queda alguna.
+
+Se puede correr las veces que quieras, sin reiniciar nada. Para ver una sola parte:
+`pnpm --filter @storehub/api exec vitest run --config vitest.e2e.config.ts e2e/point.e2e.test.ts`.
+
+Seguridad de la suite: se niega a correr si la API o la base no están en `localhost`, porque la limpieza borra filas
+directo en Postgres. Los clientes de prueba usan correos `@loyalty-test.invalid`.
+
+Variables opcionales: `E2E_API_URL`, `E2E_WEB_URL`, `E2E_DATABASE_URL`, `PLATFORM_API_KEY`.
+
+## Agregar un caso
+
+Crea `apps/api/e2e/<tema>.e2e.test.ts`. Usa `world()` para obtener las tiendas `a` y `b` (tokens e ids),
+`as(tienda, 'admin' | 'cashier')` para llamar la API y `publicOf(tienda)` para rutas sin login. Revisa los tipos con
+`pnpm --filter @storehub/api typecheck:e2e`.
+
+## Qué NO cubre
+
+- **Apple Wallet**: sin certificados no se genera ningún `.pkpass` ni hay notificaciones push (APNs). La inscripción
+  devuelve `appleUrl: null`.
+- **Google Wallet**: sin cuenta de servicio no hay clases, objetos ni enlaces de guardado. `googleUrl: null`.
+- **Mercado Pago real**: Point usa el simulador en memoria. No se prueba el formato real de la API de MP, ni la
+  verificación contra el token y la terminal de la tienda (el simulador no distingue tiendas), ni Checkout Pro
+  (contenido, SEC-004/006).
+- **Correo (Resend)**: no se envía nada; las pruebas leen el token de recuperación de la base.
+- **Navegador**: la suite solo llama la API (y comprueba que la web responde). No hay pruebas de UI.
+- **Infraestructura**: k3s, Pulumi, ingress, TLS, dominios propios y el rolling deploy.
+- Datos reales de producción: la base local solo tiene el seed y las tiendas de prueba.

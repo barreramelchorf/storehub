@@ -64,11 +64,22 @@ services:
       JWT_SECRET: dev-secret-change-in-production
       PLATFORM_DOMAIN: localhost
       PORT: "3001"
+      # Local end-to-end testing: Point simulator, fake platform key (public dev value,
+      # allowlisted in .gitleaks.toml), and public links that work from the host browser.
+      POINT_MOCK: "true"
+      PLATFORM_API_KEY: dev-platform-key-not-a-secret
+      LOYALTY_WEB_SERVICE_URL: http://localhost:3001
     ports:
       - "3001:3001"
     volumes:
       - ./apps/api:/app/apps/api
       - ./packages:/app/packages
+      # Anonymous volumes keep the Linux node_modules (sharp etc.) from the image
+      # instead of the macOS ones from the host.
+      - /app/apps/api/node_modules
+      - /app/packages/db/node_modules
+      - /app/packages/schemas/node_modules
+      - /app/packages/types/node_modules
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -83,6 +94,7 @@ services:
       dockerfile: docker/migrate.Dockerfile
     environment:
       DATABASE_URL: postgres://storehub:storehub@postgres:5432/storehub
+      RUN_SEED: "true"
     depends_on:
       postgres:
         condition: service_healthy
@@ -102,6 +114,10 @@ services:
     volumes:
       - ./apps/web:/app/apps/web
       - ./packages:/app/packages
+      - /app/apps/web/node_modules
+      - /app/apps/web/.next
+      - /app/packages/schemas/node_modules
+      - /app/packages/types/node_modules
     depends_on:
       - api
 
