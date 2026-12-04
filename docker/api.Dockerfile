@@ -12,8 +12,20 @@ COPY packages/schemas/package.json packages/schemas/
 COPY packages/types/package.json packages/types/
 RUN pnpm install --frozen-lockfile --prod=false
 
+# --- Build (bundle to plain JS; see apps/api/build.mjs) ---
+FROM base AS build
+COPY --from=deps /app/node_modules ./node_modules
+COPY --from=deps /app/apps/api/node_modules ./apps/api/node_modules
+COPY --from=deps /app/packages/db/node_modules ./packages/db/node_modules
+COPY --from=deps /app/packages/schemas/node_modules ./packages/schemas/node_modules
+COPY --from=deps /app/packages/types/node_modules ./packages/types/node_modules
+COPY apps/api ./apps/api
+COPY packages ./packages
+RUN pnpm --filter @storehub/api build
+
 # --- Production ---
 FROM node:22-alpine AS production
+# tsx stays for one-off ops scripts (src/scripts/*.ts); the server and worker run compiled JS.
 RUN npm install -g tsx@4.19.2
 WORKDIR /app
 ENV NODE_ENV=production
@@ -33,10 +45,11 @@ COPY packages/schemas/package.json packages/schemas/
 COPY packages/types/src ./packages/types/src
 COPY packages/types/package.json packages/types/
 COPY package.json pnpm-workspace.yaml ./
+COPY --from=build /app/apps/api/dist ./apps/api/dist
 
 EXPOSE 3001
 USER node
-CMD ["tsx", "apps/api/src/server.ts"]
+CMD ["node", "--enable-source-maps", "apps/api/dist/server.js"]
 
 # --- Dev (hot-reload) ---
 FROM base AS dev

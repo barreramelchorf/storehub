@@ -177,7 +177,7 @@ export function createAppResources(args: AppResourcesArgs) {
             name: "worker",
             image: args.apiImage,
             imagePullPolicy: "Always",
-            command: ["tsx", "apps/api/src/worker.ts"],
+            command: ["node", "--enable-source-maps", "apps/api/dist/worker.js"],
             envFrom,
             resources: args.containers.api.resources,
           }],

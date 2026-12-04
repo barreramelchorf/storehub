@@ -110,3 +110,16 @@ E2E_DATABASE_URL=postgres://storehub:storehub@localhost:45432/storehub pnpm e2e
 Request limits live in the API process memory (enrollment: 60 per hour per IP). Running the suite several
 times within an hour from localhost hits them (HTTP 429). Restart the API before re-running:
 `docker compose restart api`.
+
+## Probar la imagen de producción
+
+`docker compose up` usa la imagen de desarrollo (`tsx watch` con el código montado). Para probar cambios en el build o en
+cómo arranca el API/worker (Dockerfile, `apps/api/build.mjs`, comando del worker), usa la imagen de producción:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.prod-image.yml up --build -d
+pnpm e2e
+```
+
+El API y el worker corren JS compilado con `node` (`apps/api/dist/server.js` y `worker.js`). Los scripts de operación
+siguen corriendo con tsx dentro del contenedor: `cd /app/apps/api && tsx src/scripts/<script>.ts`.
