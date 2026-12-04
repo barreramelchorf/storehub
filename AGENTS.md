@@ -43,6 +43,9 @@ touches these flows, say so explicitly.
 
 ## Hard rules
 
+0. **Start from the latest `main`:** `git pull --rebase --autostash origin main` before you start and
+   before you hand off; resolve conflicts yourself. Migrations are numbered in order: check the last
+   file in `packages/db/migrations/` before creating one.
 1. **Do not commit or push.** Leave changes in the working tree. A reviewer verifies and deploys.
    One finding / feature per batch, so each can be reviewed and deployed alone.
 2. **Never apply anything to the servers** (kubectl, pulumi up, ssh, DB writes). Propose a plan instead.
@@ -69,6 +72,12 @@ touches these flows, say so explicitly.
   amount registered". Tests for the failure and retry cases. Mocks must not be shaped to match the code.
 - **Checks run and passing:** `npx tsc --noEmit -p apps/api/tsconfig.json`, `pnpm --filter @storehub/api test`,
   `pnpm --filter @storehub/web test`, `pnpm --filter @storehub/web build`; infra: `npx tsc --noEmit` in `infra/`.
+- **Tested end to end in Docker Compose, with evidence.** Unit tests are not enough. Run the stack with
+  `docker compose` (migrations applied, `POINT_MOCK=true` for Point), exercise the change with real HTTP
+  calls (and a headless browser for UI changes), and paste the commands and the key outputs in the
+  hand-off. Cover the failure cases, not only the happy path. Create test data with `@loyalty-test.invalid`
+  emails and delete it afterwards. What Compose cannot cover (real Apple/Google Wallet, real Mercado Pago)
+  must be listed as not verified. Never test against staging or production.
 - **Assumptions about production:** a short list of what your change assumes about real data or usage
   (e.g. "no duplicate Point orders", "terminal never charges more than the total"), so the reviewer can
   verify it against production.
