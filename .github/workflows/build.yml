@@ -63,8 +63,10 @@ jobs:
           push: true
           platforms: linux/amd64
           tags: ${{ env.IMAGE_PREFIX }}/storehub-api:${{ steps.tag.outputs.tag }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # One cache scope per image: with a shared scope each image overwrote the
+          # others' cache index and builds missed the cache (see TECH_DEBT).
+          cache-from: type=gha,scope=api
+          cache-to: type=gha,mode=max,scope=api
 
       - name: Build & push Web
         uses: docker/build-push-action@v5
@@ -75,8 +77,10 @@ jobs:
           push: true
           platforms: linux/amd64
           tags: ${{ env.IMAGE_PREFIX }}/storehub-web:${{ steps.tag.outputs.tag }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # One cache scope per image: with a shared scope each image overwrote the
+          # others' cache index and builds missed the cache (see TECH_DEBT).
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,mode=max,scope=web
 
       - name: Build & push Migrate
         uses: docker/build-push-action@v5
@@ -86,8 +90,10 @@ jobs:
           push: true
           platforms: linux/amd64
           tags: ${{ env.IMAGE_PREFIX }}/storehub-migrate:${{ steps.tag.outputs.tag }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # One cache scope per image: with a shared scope each image overwrote the
+          # others' cache index and builds missed the cache (see TECH_DEBT).
+          cache-from: type=gha,scope=migrate
+          cache-to: type=gha,mode=max,scope=migrate
 
   deploy-staging:
     needs: build
