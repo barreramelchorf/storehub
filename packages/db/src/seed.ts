@@ -52,7 +52,7 @@ async function seed() {
   await db.insert(roles).values({
     tenantId: tenant.id,
     name: 'cajero',
-    permissions: ['sales.create','sales.delete'],
+    permissions: ['sales.create','sales.delete', 'loyalty.scan'],
     isDefault: true,
   })
 
@@ -68,7 +68,7 @@ async function seed() {
   await db.insert(roles).values({
     tenantId: tenant.id,
     name: 'cajero_almacenista',
-    permissions: ['sales.create', 'sales.delete', 'inventory.view', 'inventory.restock'],
+    permissions: ['sales.create', 'sales.delete', 'inventory.view', 'inventory.restock', 'loyalty.scan'],
     isDefault: true,
   })
 

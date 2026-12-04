@@ -4,11 +4,14 @@
 
 | Rol | Permisos |
 |-----|----------|
-| **administrador** | `sales.create`, `sales.view`, `sales.delete`, `sales.override_price`, `sales.backdate`, `inventory.view`, `inventory.manage`, `inventory.restock`, `analytics.view`, `audit.view`, `settings.manage`, `users.manage`, `documents.manage`, `cash.view` |
-| **gerente** | `sales.create`, `sales.view`, `sales.delete`, `sales.override_price`, `sales.backdate`, `inventory.view`, `inventory.manage`, `inventory.restock`, `analytics.view`, `audit.view`, `documents.manage`, `cash.view` |
-| **cajero** | `sales.create`, `sales.delete` |
+| **administrador** | `sales.create`, `sales.view`, `sales.delete`, `sales.override_price`, `sales.backdate`, `inventory.view`, `inventory.manage`, `inventory.restock`, `analytics.view`, `audit.view`, `settings.manage`, `users.manage`, `documents.manage`, `cash.view`, `loyalty.scan`, `loyalty.manage` |
+| **gerente** | `sales.create`, `sales.view`, `sales.delete`, `sales.override_price`, `sales.backdate`, `inventory.view`, `inventory.manage`, `inventory.restock`, `analytics.view`, `audit.view`, `documents.manage`, `cash.view`, `loyalty.scan`, `loyalty.manage` |
+| **cajero** | `sales.create`, `sales.delete`, `loyalty.scan` |
 | **almacenista** | `inventory.view`, `inventory.restock` |
-| **cajero_almacenista** | `sales.create`, `sales.delete`, `inventory.view`, `inventory.restock` |
+| **cajero_almacenista** | `sales.create`, `sales.delete`, `inventory.view`, `inventory.restock`, `loyalty.scan` |
+
+`loyalty.scan` = escáner de lealtad (sumar visita, buscar por teléfono); `loyalty.manage` = tarjetas,
+"Entregar tarjeta", campañas y programa. Los cajeros solo ven la pestaña Escáner (migración 0034).
 
 ## Qué puede hacer cada rol
 

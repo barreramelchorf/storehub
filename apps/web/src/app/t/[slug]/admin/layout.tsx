@@ -58,7 +58,8 @@ export default function TenantAdminLayout({ children }: { children: React.ReactN
     { href: `${base}/cash`, label: 'Caja', icon: '🧰', permission: 'cash.view', module: 'cashSessions' },
     { href: `${base}/inventory`, label: 'Inventario', icon: '📦', permission: 'inventory.view' },
     { href: `${base}/campaigns`, label: 'Campañas', icon: '🎁', permission: 'inventory.manage' },
-    { href: `${base}/loyalty`, label: 'Lealtad', icon: '🎟️', permission: 'loyalty.manage', module: 'loyalty' },
+    // Cashiers (loyalty.scan) see Lealtad too, with only the scanner tab.
+    { href: `${base}/loyalty`, label: 'Lealtad', icon: '🎟️', permission: 'loyalty.manage', alsoPermissions: ['loyalty.scan'], module: 'loyalty' },
     { href: `${base}/analytics`, label: 'Analytics', icon: '📈', permission: 'analytics.view' },
     { href: `${base}/approvals`, label: 'Aprobaciones', icon: '✅', permission: 'users.manage' },
     { href: `${base}/documents`, label: 'Documentos', icon: '📄', permission: 'documents.manage' },
@@ -67,7 +68,7 @@ export default function TenantAdminLayout({ children }: { children: React.ReactN
     { href: `${base}/settings`, label: 'Configuración', icon: '⚙️', permission: 'settings.manage' },
   ]
 
-  const nav = allNav.filter(n => userPermissions.includes(n.permission))
+  const nav = allNav.filter(n => userPermissions.includes(n.permission) || ((n as { alsoPermissions?: string[] }).alsoPermissions ?? []).some(p => userPermissions.includes(p)))
 
   // Redirect to first allowed section if user is on a page they can't access
   const isProfilePage = pathname.endsWith('/profile')

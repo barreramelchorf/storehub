@@ -32,9 +32,9 @@ export async function platformRoutes(app: FastifyInstance) {
     }).returning()
 
     await db.insert(roles).values({ tenantId: tenant.id, name: 'gerente', isDefault: true, permissions: ['sales.create','sales.view','sales.delete','sales.override_price','sales.backdate','inventory.view','inventory.manage','inventory.restock','analytics.view','audit.view','documents.manage','cash.view','loyalty.scan','loyalty.manage'] })
-    await db.insert(roles).values({ tenantId: tenant.id, name: 'cajero', isDefault: true, permissions: ['sales.create','sales.delete'] })
+    await db.insert(roles).values({ tenantId: tenant.id, name: 'cajero', isDefault: true, permissions: ['sales.create','sales.delete','loyalty.scan'] })
     await db.insert(roles).values({ tenantId: tenant.id, name: 'almacenista', isDefault: true, permissions: ['inventory.view', 'inventory.restock'] })
-    await db.insert(roles).values({ tenantId: tenant.id, name: 'cajero_almacenista', isDefault: true, permissions: ['sales.create', 'sales.delete', 'inventory.view', 'inventory.restock'] })
+    await db.insert(roles).values({ tenantId: tenant.id, name: 'cajero_almacenista', isDefault: true, permissions: ['sales.create', 'sales.delete', 'inventory.view', 'inventory.restock', 'loyalty.scan'] })
 
     const [admin] = await db.insert(users).values({
       tenantId: tenant.id, email: adminEmail, passwordHash: await bcrypt.hash(adminPassword, 10), roleId: adminRole.id,
