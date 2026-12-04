@@ -95,7 +95,10 @@ Pendientes a resolver en siguientes iteraciones.
   imagen (sharp → Garage → lectura webp); correo de bienvenida por Resend. El cobro real de Point usa `fetch` directo
   (el paquete `mercadopago` no se importa), así que no cambia.
 - Si se agrega una dependencia que lea archivos junto a su código (`__dirname`), va en `EXTERNAL` de `build.mjs`.
-- Siguiente: bajar los límites de CPU de los pods con los números de staging.
+- En staging (`d622216`, pods reales, límite 300m): API ~5 s al límite y lista en ~7.4 s (antes ~8 s al límite y ~20 s);
+  worker sin pico visible, listo en ~4 s. La medición (kubectl exec cada segundo) suma algo de CPU propia.
+- Siguiente: bajar los límites de CPU de los pods con estos números. Ojo con el HPA de prod (objetivo 70% del request
+  de 100m): el pico de arranque lo dispara en cada despliegue.
 
 ### CI/CD completo con Pulumi ✅
 - **Implementado**: push main → build SHA tag → auto deploy staging; tag v* → re-tag → auto deploy prod
