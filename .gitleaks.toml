@@ -15,6 +15,10 @@ description = "Local dev Garage secret key (docker-compose / .env.example defaul
 regexes = ['''0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef''']
 
 [[allowlists]]
+description = "Local dev platform API key (docker-compose, obviously fake)"
+regexes = ['''dev-platform-key-not-a-secret''']
+
+[[allowlists]]
 description = "Test fixture token in apps/api/src/__tests__/google-class-sync.test.ts"
 regexes = ['''tok-1234567890abcdef''']
 

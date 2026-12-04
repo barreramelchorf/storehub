@@ -42,6 +42,9 @@ CMD ["/app/entrypoint.sh"]
 FROM base AS dev
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
+COPY --from=deps /app/apps/web/node_modules ./apps/web/node_modules
+COPY --from=deps /app/packages/schemas/node_modules ./packages/schemas/node_modules
+COPY --from=deps /app/packages/types/node_modules ./packages/types/node_modules
 COPY . .
 EXPOSE 3000
 CMD ["pnpm", "--filter", "@storehub/web", "dev"]

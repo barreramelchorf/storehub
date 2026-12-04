@@ -8,7 +8,8 @@
     "lint": "turbo lint",
     "test": "turbo test",
     "db:migrate": "pnpm --filter @storehub/db migrate",
-    "db:seed": "pnpm --filter @storehub/db seed"
+    "db:seed": "pnpm --filter @storehub/db seed",
+    "e2e": "pnpm --filter @storehub/api e2e"
   },
   "pnpm": {
     "overrides": {
