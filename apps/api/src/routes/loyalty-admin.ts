@@ -13,8 +13,10 @@ import type { FastifyInstance } from 'fastify'
 import { getWebServiceBaseUrl } from '../lib/loyalty/config.js'
 import { logoUrlProblem } from '../lib/loyalty/logo-url.js'
 import { syncGoogleClassSafely } from '../lib/loyalty/google-pass.js'
-import { db, loyaltyPrograms, loyaltyCards, loyaltyTransactions, loyaltyCampaigns, applePassRegistrations, loyaltyRecoveryTokens } from '@storehub/db'
-import { eq, and, sql, gte, isNotNull } from 'drizzle-orm'
+import { db, loyaltyPrograms, loyaltyCards, loyaltyTransactions, loyaltyCampaigns, applePassRegistrations, loyaltyRecoveryTokens, auditLog } from '@storehub/db'
+import { eq, and, sql, gte, gt, isNull, isNotNull } from 'drizzle-orm'
+import crypto from 'node:crypto'
+import { HANDOFF_TTL_MS, handoffStatus, handoffBlockedReason } from '../lib/loyalty/card-handoff.js'
 import { loyaltyProgramSchema, loyaltyScanSchema, loyaltyAdjustSchema, loyaltyCampaignSchema, normalizeMxPhone, normalizeMemberCode, earnedPrizeNow } from '@storehub/schemas'
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission } from '../middleware/permissions.js'
@@ -253,6 +255,56 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
   // Block a customer (ban). Like void, the pass is invalidated on the device, but a
   // BLOCKED card still counts as a duplicate: the same email/phone can't register
   // again in this program (see duplicateAction). Reversible with /unblock.
+  // "Entregar tarjeta": a single-use, 10-minute link to the card shown as a QR at the counter. Opens the
+  // same page as the recovery email (completes missing data, then the Wallet buttons). Only
+  // admins/managers (loyalty.manage): cashiers don't get access to customers' cards.
+  app.post('/api/admin/loyalty/cards/:id/handoff', { preHandler: requirePermission('loyalty.manage') }, async (request, reply) => {
+    const { id } = request.params as { id: string }
+    if (!/^[0-9a-f-]{36}$/i.test(id)) return reply.code(404).send({ error: 'Tarjeta no encontrada' })
+    const tenantId = request.tenant.id
+    const card = await db.query.loyaltyCards.findFirst({
+      where: (c, { eq, and }) => and(eq(c.id, id), eq(c.tenantId, tenantId)),
+      columns: { id: true, status: true },
+    })
+    if (!card) return reply.code(404).send({ error: 'Tarjeta no encontrada' })
+    const blocked = handoffBlockedReason(card.status)
+    if (blocked) return reply.code(409).send({ error: blocked })
+
+    const now = new Date()
+    const expiresAt = new Date(now.getTime() + HANDOFF_TTL_MS)
+    const token = crypto.randomBytes(24).toString('hex')
+    const created = await db.transaction(async (tx) => {
+      // Only one live link per card: any earlier unused link (email or counter) stops working.
+      await tx.update(loyaltyRecoveryTokens).set({ expiresAt: now })
+        .where(and(eq(loyaltyRecoveryTokens.cardId, card.id), isNull(loyaltyRecoveryTokens.usedAt), gt(loyaltyRecoveryTokens.expiresAt, now)))
+      const [row] = await tx.insert(loyaltyRecoveryTokens).values({
+        tenantId, cardId: card.id, token, expiresAt, channel: 'counter', createdBy: request.user.id,
+      }).returning({ id: loyaltyRecoveryTokens.id })
+      await tx.insert(auditLog).values({
+        tenantId, userId: request.user.id, eventType: 'loyalty_card_handoff', entityType: 'loyalty_card', entityId: card.id,
+        payload: { handoffId: row.id, expiresAt: expiresAt.toISOString() },
+      })
+      return row
+    })
+    return reply.code(201).send({
+      handoffId: created.id,
+      url: `${getWebServiceBaseUrl()}/t/${request.tenant.slug}/loyalty/recover/${token}`,
+      expiresAt: expiresAt.toISOString(),
+    })
+  })
+
+  // State of a counter link (the panel polls it to show "the customer already has it"). Never returns the token.
+  app.get('/api/admin/loyalty/cards/:id/handoff/:handoffId', { preHandler: requirePermission('loyalty.manage') }, async (request, reply) => {
+    const { id, handoffId } = request.params as { id: string; handoffId: string }
+    if (!/^[0-9a-f-]{36}$/i.test(id) || !/^[0-9a-f-]{36}$/i.test(handoffId)) return reply.code(404).send({ error: 'Enlace no encontrado' })
+    const row = await db.query.loyaltyRecoveryTokens.findFirst({
+      where: (t, { eq, and }) => and(eq(t.id, handoffId), eq(t.cardId, id), eq(t.tenantId, request.tenant.id), eq(t.channel, 'counter')),
+      columns: { usedAt: true, expiresAt: true },
+    })
+    if (!row) return reply.code(404).send({ error: 'Enlace no encontrado' })
+    return { status: handoffStatus(row) }
+  })
+
   app.post('/api/admin/loyalty/cards/:id/block', { preHandler: requirePermission('loyalty.manage') }, async (request, reply) => {
     const { id } = request.params as { id: string }
     const card = await db.query.loyaltyCards.findFirst({
