@@ -28,6 +28,35 @@ proyecto, para retomar sin perder contexto. Para el arranque rápido ver
 
 ## ESTADO AL 2026-12-01 (leer primero)
 
+- **Estado 2026-12-04:**
+  - **Prod:** v0.46.0, sin promover desde entonces.
+  - **Staging / `main`, pendiente de promover:**
+    - SEC-005 (verificación de la orden Point e idempotencia, migración 0032).
+    - "Entregar tarjeta" (QR de un solo uso de 10 min para admin/gerente, migración 0033).
+    - Cajeros con `loyalty.scan` (migración 0034).
+    - Notas por comanda en el POS.
+- **Cómo se trabaja con agentes:**
+  - Kimi (otro agente) implementa los lotes de seguridad en el árbol de trabajo de `main`
+    (`/Users/fernando/Code/storehub`), sin commit. Kiro revisa, verifica y despliega.
+  - Las tareas de Kiro van en `git worktree` con su propia rama (p. ej. `../storehub-entregar`), y se integran a `main`
+    con avance directo o rebase.
+  - Siguiente migración libre: **0035**.
+- **Tarea abierta (sesión nueva de Kiro): que Docker Compose sirva para pruebas de punta a punta.**
+  - `docker-compose.yml` nunca se corrió completo. Docker Desktop ya está activo en la Mac.
+  - Falta:
+    - `POINT_MOCK=true` y una `PLATFORM_API_KEY` de desarrollo en `api` (agregarla a `.gitleaks.toml` como valor exacto).
+    - `RUN_SEED=true` en `migrate`.
+    - Comprobar los módulos nativos (`sharp`) con las carpetas montadas desde macOS: usar volúmenes anónimos para `node_modules`.
+    - Comprobar Garage (`--single-node --default-bucket`, v2.5.0).
+    - Lo que necesite `getWebServiceBaseUrl()` para enlaces locales.
+  - Entregable:
+    - Suite e2e reutilizable contra Compose (`apps/api/e2e/`, `pnpm e2e`): tienda de prueba aislada vía la API de
+      plataforma; tiendas cruzadas; precios SEC-021; Point con el simulador; inscripción y recuperación; "Entregar
+      tarjeta"; limpieza al final.
+    - `docs/local-testing.md`.
+  - Investigación para simular Apple, Google y Mercado Pago: `docs/research/integration-testing.md` (sin commit, en el
+    árbol de `main`). Orden recomendado: URLs de proveedores configurables, servidor falso de Mercado Pago, Google, APNs.
+
 - **Prod v0.46.0 (2026-12-03) — seguridad.** Hecho por otro agente, revisado y desplegado por este. Registro completo en `SECURITY.md`.
   - SEC-003: aislamiento por tienda.
   - SEC-021: precios y extras calculados en el servidor; extras repetibles ×N.
