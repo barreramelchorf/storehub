@@ -84,12 +84,12 @@ export function QrScanner({ onScan, active }: { onScan: (text: string) => void; 
       {!error && (
         <>
           <p className="text-xs text-gray-400 text-center mt-3">
-            Apunta la cámara al código QR de la tarjeta. Con webcam, acerca el celular (unos 20 a 30 cm),
-            con el brillo al máximo y sin reflejos.
+            Con webcam: pide al cliente que ponga su QR de frente a la cámara, sin moverlo, con el brillo al
+            máximo y sin reflejos. Si no lo lee, que lo acerque un poco.
           </p>
           {info && info.width > 0 && (
             <p className="text-[11px] text-gray-300 text-center mt-1">
-              {info.label || 'Cámara'} · {info.width}×{info.height}
+              {info.label || 'Cámara'} · {info.width}×{info.height} · {info.engine === 'native' ? 'lector del navegador' : 'lector jsQR'}
             </p>
           )}
         </>

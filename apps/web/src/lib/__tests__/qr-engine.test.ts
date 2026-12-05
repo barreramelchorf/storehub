@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import QRCode from 'qrcode'
 import {
   buildVideoConstraints, scaledSize, cameraErrorMessage, decodeRgba, MAX_JS_DECODE_WIDTH,
+  isLikelyMobile, centerRegion, outputSize, decodePasses, MAX_NATIVE_DECODE_WIDTH,
 } from '../qr-engine'
 
 const CARD_ID = '3f2b8c1e-9a47-4d6b-8e15-72c0a9d4b6f1' // the pass QR encodes the card UUID
@@ -68,6 +69,15 @@ describe('buildVideoConstraints', () => {
     expect(v.facingMode).toEqual({ ideal: 'environment' })
     expect(v.deviceId).toBeUndefined()
   })
+  it('en computadora pide la resolución máxima (4K ideal: una webcam 2K entrega 2560x1440)', () => {
+    const v = buildVideoConstraints(null, { mobile: false }).video as MediaTrackConstraints
+    expect(v.width).toEqual({ ideal: 3840 })
+    expect(v.height).toEqual({ ideal: 2160 })
+  })
+  it('en celular se queda en 1080p (la cámara trasera ya lee bien y 4K gasta batería)', () => {
+    const v = buildVideoConstraints(null, { mobile: true }).video as MediaTrackConstraints
+    expect(v.width).toEqual({ ideal: 1920 })
+  })
   it('con una cámara elegida usa su id y no el facingMode', () => {
     const v = buildVideoConstraints('cam-123').video as MediaTrackConstraints
     expect(v.deviceId).toEqual({ exact: 'cam-123' })
@@ -82,5 +92,59 @@ describe('cameraErrorMessage', () => {
     expect(cameraErrorMessage({ name: 'NotReadableError' })).toMatch(/en uso/)
     expect(cameraErrorMessage(new Error('x'))).toBe('No se pudo iniciar la cámara.')
     expect(cameraErrorMessage(null)).toBe('No se pudo iniciar la cámara.')
+  })
+})
+
+describe('isLikelyMobile', () => {
+  it('reconoce celulares y iPad (que se presenta como Mac con pantalla táctil)', () => {
+    expect(isLikelyMobile('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)')).toBe(true)
+    expect(isLikelyMobile('Mozilla/5.0 (Linux; Android 14; Pixel 8)')).toBe(true)
+    expect(isLikelyMobile('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', 5)).toBe(true)
+  })
+  it('una Mac o PC con webcam no es celular', () => {
+    expect(isLikelyMobile('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', 0)).toBe(false)
+    expect(isLikelyMobile('Mozilla/5.0 (Windows NT 10.0; Win64; x64)', 0)).toBe(false)
+  })
+})
+
+describe('región central y tamaño de salida', () => {
+  it('toma la mitad central del cuadro', () => {
+    expect(centerRegion(2560, 1440)).toEqual({ sx: 640, sy: 360, sw: 1280, sh: 720 })
+    expect(centerRegion(1920, 1080)).toEqual({ sx: 480, sy: 270, sw: 960, sh: 540 })
+  })
+  it('amplía respetando el tope de cada lector y la proporción', () => {
+    expect(outputSize(1280, 720, 2, MAX_NATIVE_DECODE_WIDTH)).toEqual({ w: 2560, h: 1440 })
+    expect(outputSize(1280, 720, 2, MAX_JS_DECODE_WIDTH)).toEqual({ w: 1600, h: 900 })
+    expect(outputSize(960, 540, 1, MAX_JS_DECODE_WIDTH)).toEqual({ w: 960, h: 540 })
+  })
+})
+
+describe('decodePasses', () => {
+  it('con lector nativo: cuadro completo y centro ampliado', () => {
+    expect(decodePasses(true)).toEqual([
+      { decoder: 'native', region: 'full', scale: 1 },
+      { decoder: 'native', region: 'center', scale: 2 },
+    ])
+  })
+  it('sin lector nativo (Chrome en Windows): solo jsQR, completo y centro', () => {
+    const p = decodePasses(false)
+    expect(p.every((x) => x.decoder === 'jsqr')).toBe(true)
+    expect(p.map((x) => `${x.region}x${x.scale}`)).toEqual(['fullx1', 'centerx1', 'centerx2'])
+  })
+  it('un QR chico que solo ocupa el centro se lee recortando el centro a resolución completa', async () => {
+    // QR de 3 px/módulo dentro de un cuadro 2560x1440 gris: reducir el cuadro completo a 1600 px lo deja en ~1.9 px/módulo.
+    const { modules } = QRCode.create('K7Q2M9XD', { errorCorrectionLevel: 'M' })
+    const n = modules.size, px = 3, side = (n + 8) * px, W = 2560, H = 1440
+    const frame = new Uint8ClampedArray(W * H * 4).fill(150)
+    const ox = Math.round(W / 2 - side / 2), oy = Math.round(H / 2 - side / 2)
+    for (let y = 0; y < side; y++) for (let x = 0; x < side; x++) {
+      const mx = Math.floor(x / px) - 4, my = Math.floor(y / px) - 4
+      const dark = mx >= 0 && my >= 0 && mx < n && my < n && modules.data[my * n + mx]
+      const i = ((oy + y) * W + ox + x) * 4; const v = dark ? 0 : 255; frame[i] = frame[i + 1] = frame[i + 2] = v
+    }
+    const r = centerRegion(W, H)
+    const crop = new Uint8ClampedArray(r.sw * r.sh * 4)
+    for (let y = 0; y < r.sh; y++) crop.set(frame.subarray(((r.sy + y) * W + r.sx) * 4, ((r.sy + y) * W + r.sx + r.sw) * 4), y * r.sw * 4)
+    expect(await decodeRgba(crop, r.sw, r.sh)).toBe('K7Q2M9XD')
   })
 })
