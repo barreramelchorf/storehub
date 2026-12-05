@@ -20,7 +20,8 @@ export interface AppResourcesArgs {
   ghcrToken: pulumi.Input<string>;
   nextPublicApiUrl?: string;
   platformApiKey: pulumi.Input<string>;
-  containers: { api: { resources: any }; web: { resources: any }; migrate: { resources: any } };
+  // worker is optional: falls back to the API's resources.
+  containers: { api: { resources: any }; web: { resources: any }; migrate: { resources: any }; worker?: { resources: any } };
   hpa: {
     api: { minReplicas: number; maxReplicas: number; cpuTarget: number };
     web: { minReplicas: number; maxReplicas: number; cpuTarget: number };
@@ -141,6 +142,8 @@ export function createAppResources(args: AppResourcesArgs) {
   const apiDeployment = new k8s.apps.v1.Deployment("api", {
     metadata: { namespace: args.namespace },
     spec: {
+      // Never fewer Ready pods than wanted during a rollout: start the new one first.
+      strategy: { type: "RollingUpdate", rollingUpdate: { maxSurge: 1, maxUnavailable: 0 } },
       selector: { matchLabels: apiLabels },
       template: {
         metadata: { labels: apiLabels },
@@ -179,7 +182,7 @@ export function createAppResources(args: AppResourcesArgs) {
             imagePullPolicy: "Always",
             command: ["node", "--enable-source-maps", "apps/api/dist/worker.js"],
             envFrom,
-            resources: args.containers.api.resources,
+            resources: args.containers.worker?.resources ?? args.containers.api.resources,
           }],
           imagePullSecrets: [{ name: "ghcr-secret" }],
         },
@@ -201,6 +204,7 @@ export function createAppResources(args: AppResourcesArgs) {
   const webDeployment = new k8s.apps.v1.Deployment("web", {
     metadata: { namespace: args.namespace },
     spec: {
+      strategy: { type: "RollingUpdate", rollingUpdate: { maxSurge: 1, maxUnavailable: 0 } },
       selector: { matchLabels: webLabels },
       template: {
         metadata: { labels: webLabels },
@@ -300,6 +304,14 @@ export function createAppResources(args: AppResourcesArgs) {
       minReplicas: args.hpa.api.minReplicas,
       maxReplicas: args.hpa.api.maxReplicas,
       metrics: [{ type: "Resource", resource: { name: "cpu", target: { type: "Utilization", averageUtilization: args.hpa.api.cpuTarget } } }],
+      // A new pod's start-up CPU (Next.js / Node loading) must not look like load: scale up only after
+      // CPU stays above target for 3 minutes, one pod per minute; scale down one pod per minute after
+      // 5 minutes below. Without this, every deploy scaled web to 4-6 replicas and each new pod's start
+      // spike kept the average high (a loop). Real sustained load still scales.
+      behavior: {
+        scaleUp: { stabilizationWindowSeconds: 180, selectPolicy: "Max", policies: [{ type: "Pods", value: 1, periodSeconds: 60 }] },
+        scaleDown: { stabilizationWindowSeconds: 300, selectPolicy: "Max", policies: [{ type: "Pods", value: 1, periodSeconds: 60 }] },
+      },
     },
   });
 
@@ -311,8 +323,28 @@ export function createAppResources(args: AppResourcesArgs) {
       minReplicas: args.hpa.web.minReplicas,
       maxReplicas: args.hpa.web.maxReplicas,
       metrics: [{ type: "Resource", resource: { name: "cpu", target: { type: "Utilization", averageUtilization: args.hpa.web.cpuTarget } } }],
+      // A new pod's start-up CPU (Next.js / Node loading) must not look like load: scale up only after
+      // CPU stays above target for 3 minutes, one pod per minute; scale down one pod per minute after
+      // 5 minutes below. Without this, every deploy scaled web to 4-6 replicas and each new pod's start
+      // spike kept the average high (a loop). Real sustained load still scales.
+      behavior: {
+        scaleUp: { stabilizationWindowSeconds: 180, selectPolicy: "Max", policies: [{ type: "Pods", value: 1, periodSeconds: 60 }] },
+        scaleDown: { stabilizationWindowSeconds: 300, selectPolicy: "Max", policies: [{ type: "Pods", value: 1, periodSeconds: 60 }] },
+      },
     },
   });
+
+  // --- PodDisruptionBudgets (only where there is more than one replica) ---
+  // Voluntary evictions (node drain, k3s upgrade) take at most one API/web pod at a time. Rollouts are
+  // covered by the Deployment strategy above, not by the PDB. On a single-replica stack a PDB would only
+  // block drains without protecting anything, so it is skipped there.
+  for (const [name, labels, hpa] of [["api", apiLabels, args.hpa.api], ["web", webLabels, args.hpa.web]] as const) {
+    if (hpa.minReplicas < 2) continue
+    new k8s.policy.v1.PodDisruptionBudget(`${name}-pdb`, {
+      metadata: { namespace: args.namespace },
+      spec: { maxUnavailable: 1, selector: { matchLabels: labels } },
+    });
+  }
 
   // --- Custom Domain Ingresses ---
   const customDomainIngresses = (args.customDomains ?? []).map((cd) => {
