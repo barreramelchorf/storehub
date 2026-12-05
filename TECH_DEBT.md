@@ -742,6 +742,12 @@ Pendientes a resolver en siguientes iteraciones.
   iPhone (12 dispositivos). Cada escaneo con push hace que cada dispositivo pida el pase y el API lo arme completo.
 - Un pod del API (600m) sostiene ~3 pases/s. El riesgo no es el volumen diario sino las ráfagas (evento con muchos
   alta de tarjetas a la vez, campaña masiva): 100 pases simultáneos ≈ 15 s de CPU.
+- (1) Precalentamiento al arrancar: HECHO en staging (`6b5bd58`). `lib/loyalty/warmup.ts` arma pases sintéticos (sin datos
+  de clientes, nada se guarda) antes de `listen`: uno base y, por programa activo, 0 sellos y los de bienvenida. Nunca
+  lanza; tope de 25 s. Log `wallet warm-up listo` con pases, programas y ms. Medido en staging (pods reales, 600m):
+  primer pase en un pod nuevo 1.3-3.0 s → ~1.0-1.1 s (reinicio y réplica nueva por escalado); el pod tarda 5-10 s más
+  en estar listo (6-7 s → 13-22 s), dentro del margen de la startupProbe (60 s). Pase ya caliente: 90-590 ms.
+  `lib/loyalty/slow-log.ts`: warning `wallet: operación lenta` si un pase tarda > 1.5 s (visible con LOG_LEVEL=warn).
 - Ideas, en orden: (1) precalentar al arrancar (renderizar las tiras de los programas activos y firmar un pase de
   prueba) para quitar los ~5 s del primer pase tras cada despliegue; (2) caché corta del `.pkpass` por tarjeta+estado
   para las consultas repetidas de Apple; (3) generar en el worker al crear/cambiar la tarjeta (opción B) solo si las
