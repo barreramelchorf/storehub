@@ -4,11 +4,16 @@
  * Why not html5-qrcode: it draws the scan region into a canvas the size of the on-screen
  * viewfinder (~240px) and decodes THAT, so a phone-screen QR that is small in the camera
  * frame (webcam on a desk) is downscaled below what any decoder can read, even from a 1080p
- * stream. Here the decoder always sees the full-resolution video frame.
+ * stream. Here the decoder always sees full-resolution pixels.
  *
- *  - asks for 1080p (the browser default is usually 640x480),
+ *  - asks for the camera's highest resolution on desktops (4K ideal → a 2K webcam gives 2560x1440)
+ *    and 1080p on phones (their back camera already reads well, and 4K costs battery),
  *  - continuous autofocus when the camera exposes it,
  *  - native `BarcodeDetector` (Chrome/Edge/Safari on supported OS) with a jsQR fallback,
+ *  - several decode passes in rotation (full frame, the center region enlarged, the other
+ *    decoder): a QR held at arm's length in front of a counter webcam is only ~100-150 px
+ *    wide and slightly blurred; enlarging the center gives the decoders bigger modules.
+ *    See `decodePasses`. One pass per loop tick keeps each tick short.
  *  - an explicit camera choice (desktops often have several cameras).
  */
 
@@ -41,14 +46,26 @@ export interface QrEngine {
 
 /** The jsQR fallback decodes at most this wide (it is CPU-bound). */
 export const MAX_JS_DECODE_WIDTH = 1600
-const IDEAL_WIDTH = 1920
-const IDEAL_HEIGHT = 1080
+/** Largest canvas handed to the native detector (it runs in the OS, much faster than jsQR). */
+export const MAX_NATIVE_DECODE_WIDTH = 2560
+/** Share of the frame width/height taken by the "center" pass (customers hold the QR in front of the camera). */
+export const CENTER_FRACTION = 0.5
+const MOBILE_IDEAL = { width: 1920, height: 1080 }
+const DESKTOP_IDEAL = { width: 3840, height: 2160 }
 const LOOP_MS = 120
 
-export function buildVideoConstraints(deviceId?: string | null): MediaStreamConstraints {
+/** Phones and tablets (their camera is close to the QR and 4K would only cost battery/CPU). */
+export function isLikelyMobile(userAgent: string, maxTouchPoints = 0): boolean {
+  if (/Android|iPhone|iPad|iPod/i.test(userAgent)) return true
+  return /Macintosh/i.test(userAgent) && maxTouchPoints > 1 // iPadOS reports a Mac with touch
+}
+
+export function buildVideoConstraints(deviceId?: string | null, opts: { mobile?: boolean } = {}): MediaStreamConstraints {
+  const ideal = opts.mobile === false ? DESKTOP_IDEAL : MOBILE_IDEAL
   const video: MediaTrackConstraints = {
-    width: { ideal: IDEAL_WIDTH },
-    height: { ideal: IDEAL_HEIGHT },
+    // "ideal": the browser picks the closest mode the camera has (a 2K webcam → 2560x1440).
+    width: { ideal: ideal.width },
+    height: { ideal: ideal.height },
     frameRate: { ideal: 30 },
   }
   if (deviceId) video.deviceId = { exact: deviceId }
@@ -61,6 +78,51 @@ export function scaledSize(w: number, h: number, maxWidth = MAX_JS_DECODE_WIDTH)
   if (w <= maxWidth) return { w, h }
   const k = maxWidth / w
   return { w: maxWidth, h: Math.max(1, Math.round(h * k)) }
+}
+
+export interface Region { sx: number; sy: number; sw: number; sh: number }
+
+/** Centered region covering `fraction` of the width and height. */
+export function centerRegion(w: number, h: number, fraction = CENTER_FRACTION): Region {
+  const sw = Math.max(1, Math.round(w * fraction))
+  const sh = Math.max(1, Math.round(h * fraction))
+  return { sx: Math.round((w - sw) / 2), sy: Math.round((h - sh) / 2), sw, sh }
+}
+
+/** Output size for drawing a region enlarged `scale` times, capped at `maxWidth` (keeps the aspect ratio). */
+export function outputSize(sw: number, sh: number, scale: number, maxWidth: number): { w: number; h: number } {
+  const w = Math.min(Math.round(sw * scale), maxWidth)
+  return { w: Math.max(1, w), h: Math.max(1, Math.round(sh * (w / sw))) }
+}
+
+export interface QrPass {
+  decoder: QrDecoderName
+  region: 'full' | 'center'
+  /** Enlargement applied before decoding (capped by the decoder's max width). */
+  scale: number
+}
+
+/**
+ * Decode passes, run one per loop tick in rotation. With the native detector: the full frame (fast, any
+ * position) and the center enlarged 2x (small QR held in front of the camera). Without it (Chrome on
+ * Windows/Linux): jsQR on the whole frame (reduced to 1600 px wide) and on the center at full resolution and
+ * enlarged. Chosen with a browser benchmark of synthetic webcam frames (2026-12-05, 168 frames: QR 60-200 px,
+ * blur 0-3 px, tilt, low contrast, noise): native 60% → 71% read, jsQR 35% → 63%, vs the previous 1080p
+ * single pass. A jsQR pass on top of the native ones added no read and cost ~50 ms. What still fails is heavy
+ * blur (2-3 px): light and a steady hand, not software.
+ */
+export function decodePasses(hasNative: boolean): QrPass[] {
+  if (hasNative) {
+    return [
+      { decoder: 'native', region: 'full', scale: 1 },
+      { decoder: 'native', region: 'center', scale: 2 },
+    ]
+  }
+  return [
+    { decoder: 'jsqr', region: 'full', scale: 1 },
+    { decoder: 'jsqr', region: 'center', scale: 1 },
+    { decoder: 'jsqr', region: 'center', scale: 2 },
+  ]
 }
 
 /** Spanish message for a getUserMedia failure. */
@@ -79,55 +141,70 @@ export async function decodeRgba(data: Uint8ClampedArray, width: number, height:
   return found?.data || null
 }
 
-interface FrameDecoder {
-  name: QrDecoderName
-  decode(video: HTMLVideoElement): Promise<string | null>
+/** Anything that can be drawn: the video element in the app, a canvas in the browser benchmark. */
+export interface FrameSource {
+  el: CanvasImageSource
+  width: number
+  height: number
 }
 
-async function createJsQrDecoder(): Promise<FrameDecoder> {
-  const canvas = document.createElement('canvas')
-  const ctx = canvas.getContext('2d', { willReadFrequently: true })
-  if (!ctx) throw new Error('canvas 2d no disponible')
-  return {
-    name: 'jsqr',
-    async decode(video) {
-      const { w, h } = scaledSize(video.videoWidth, video.videoHeight)
-      if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h }
-      ctx.drawImage(video, 0, 0, w, h)
-      const img = ctx.getImageData(0, 0, w, h)
-      return decodeRgba(img.data, w, h)
-    },
-  }
+/** Runs decode passes on frames. Exported for the browser benchmark (same code as the scanner). */
+export interface PassRunner {
+  readonly hasNative: boolean
+  run(pass: QrPass, src: FrameSource): Promise<string | null>
 }
 
-async function createDecoder(mode: 'auto' | 'jsqr'): Promise<FrameDecoder> {
+export async function createPassRunner(mode: 'auto' | 'jsqr' = 'auto'): Promise<PassRunner> {
+  let detector: { detect(src: unknown): Promise<{ rawValue?: string }[]> } | null = null
   const BD = (globalThis as any).BarcodeDetector
   if (mode === 'auto' && BD) {
     try {
       const formats: string[] | undefined = await BD.getSupportedFormats?.()
-      if (!formats || formats.includes('qr_code')) {
-        const detector = new BD({ formats: ['qr_code'] })
-        return {
-          name: 'native',
-          async decode(video) {
-            const codes = await detector.detect(video) // full-resolution frame
-            return codes?.[0]?.rawValue || null
-          },
-        }
-      }
-    } catch { /* fall through to jsQR */ }
+      if (!formats || formats.includes('qr_code')) detector = new BD({ formats: ['qr_code'] })
+    } catch { detector = null }
   }
-  return createJsQrDecoder()
+  const canvas = document.createElement('canvas')
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })
+  if (!ctx) throw new Error('canvas 2d no disponible')
+
+  const draw = (src: FrameSource, r: Region, out: { w: number; h: number }) => {
+    if (canvas.width !== out.w || canvas.height !== out.h) { canvas.width = out.w; canvas.height = out.h }
+    ctx.imageSmoothingEnabled = true
+    ctx.imageSmoothingQuality = 'high'
+    ctx.drawImage(src.el, r.sx, r.sy, r.sw, r.sh, 0, 0, out.w, out.h)
+  }
+
+  return {
+    get hasNative() { return detector !== null },
+    async run(pass, src) {
+      if (!src.width || !src.height) return null
+      const r: Region = pass.region === 'full' ? { sx: 0, sy: 0, sw: src.width, sh: src.height } : centerRegion(src.width, src.height)
+      if (pass.decoder === 'native') {
+        if (!detector) return null
+        if (pass.region === 'full' && pass.scale === 1) {
+          const codes = await detector.detect(src.el) // full-resolution frame, no copy
+          return codes?.[0]?.rawValue || null
+        }
+        draw(src, r, outputSize(r.sw, r.sh, pass.scale, MAX_NATIVE_DECODE_WIDTH))
+        const codes = await detector.detect(canvas)
+        return codes?.[0]?.rawValue || null
+      }
+      const out = outputSize(r.sw, r.sh, pass.scale, MAX_JS_DECODE_WIDTH)
+      draw(src, r, out)
+      const img = ctx.getImageData(0, 0, out.w, out.h)
+      return decodeRgba(img.data, out.w, out.h)
+    },
+  }
 }
 
-async function openCamera(deviceId?: string | null): Promise<MediaStream> {
+async function openCamera(deviceId: string | null | undefined, mobile: boolean): Promise<MediaStream> {
   try {
-    return await navigator.mediaDevices.getUserMedia(buildVideoConstraints(deviceId))
+    return await navigator.mediaDevices.getUserMedia(buildVideoConstraints(deviceId, { mobile }))
   } catch (err) {
     // The saved camera is gone (unplugged): retry with the default one.
     const name = (err as { name?: string })?.name
     if (deviceId && (name === 'OverconstrainedError' || name === 'NotFoundError')) {
-      return navigator.mediaDevices.getUserMedia(buildVideoConstraints(null))
+      return navigator.mediaDevices.getUserMedia(buildVideoConstraints(null, { mobile }))
     }
     throw err
   }
@@ -144,7 +221,8 @@ export async function listCameras(): Promise<{ id: string; label: string }[]> {
 export async function startQrEngine(opts: QrEngineOptions): Promise<QrEngine> {
   const { video, onCode, onInfo, deviceId = null, decoder: mode = 'auto', dedupeMs = 2500 } = opts
 
-  const stream = await openCamera(deviceId)
+  const mobile = isLikelyMobile(navigator.userAgent, navigator.maxTouchPoints)
+  const stream = await openCamera(deviceId, mobile)
   const track = stream.getVideoTracks()[0]
 
   // Continuous autofocus where the camera supports it (best effort).
@@ -162,7 +240,9 @@ export async function startQrEngine(opts: QrEngineOptions): Promise<QrEngine> {
   video.setAttribute('playsinline', 'true')
   try { await video.play() } catch { /* autoplay is allowed after the user gesture; ignore */ }
 
-  let decoder = await createDecoder(mode)
+  let runner = await createPassRunner(mode)
+  let passes = decodePasses(runner.hasNative)
+  let tick = 0
   let stopped = false
   let timer: ReturnType<typeof setTimeout> | null = null
   let lastText = ''
@@ -174,7 +254,7 @@ export async function startQrEngine(opts: QrEngineOptions): Promise<QrEngine> {
       label: track.label,
       width: video.videoWidth || s.width || 0,
       height: video.videoHeight || s.height || 0,
-      engine: decoder.name,
+      engine: runner.hasNative ? 'native' : 'jsqr',
       continuousFocus,
       deviceId: s.deviceId ?? null,
     })
@@ -183,9 +263,10 @@ export async function startQrEngine(opts: QrEngineOptions): Promise<QrEngine> {
   const loop = async () => {
     if (stopped) return
     const started = performance.now()
+    const pass = passes[tick++ % passes.length]
     try {
       if (video.readyState >= 2 && video.videoWidth > 0) {
-        const text = await decoder.decode(video)
+        const text = await runner.run(pass, { el: video, width: video.videoWidth, height: video.videoHeight })
         if (text && !stopped) {
           const now = Date.now()
           if (text !== lastText || now - lastAt > dedupeMs) {
@@ -197,9 +278,9 @@ export async function startQrEngine(opts: QrEngineOptions): Promise<QrEngine> {
       }
     } catch {
       // The native detector can throw on platforms that expose it without a backend:
-      // switch to jsQR for the rest of the session.
-      if (decoder.name === 'native') {
-        try { decoder = await createJsQrDecoder(); publish() } catch { /* keep trying */ }
+      // switch to jsQR-only passes for the rest of the session.
+      if (pass.decoder === 'native') {
+        try { runner = await createPassRunner('jsqr'); passes = decodePasses(false); publish() } catch { /* keep trying */ }
       }
     }
     if (stopped) return
