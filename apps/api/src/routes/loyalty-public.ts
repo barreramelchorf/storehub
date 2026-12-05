@@ -33,8 +33,12 @@ function loyaltyEnabled(tenantConfig: unknown): boolean {
  *   active program — but only when there's exactly one, to avoid ambiguity.
  * Returns null if it can't resolve unambiguously.
  */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+// An id from a URL that is not a UUID cannot exist: answer 'not found' instead of letting Postgres reject it.
 async function resolveProgram(tenantId: string, programId?: string) {
   if (programId) {
+    if (!UUID_RE.test(programId)) return null
     return db.query.loyaltyPrograms.findFirst({
       where: (p, { eq, and }) => and(eq(p.id, programId), eq(p.tenantId, tenantId), eq(p.active, true)),
     })
@@ -46,6 +50,7 @@ async function resolveProgram(tenantId: string, programId?: string) {
 }
 
 async function toCardRow(id: string): Promise<CardRow | null> {
+  if (!UUID_RE.test(id)) return null
   const card = await db.query.loyaltyCards.findFirst({ where: (c, { eq }) => eq(c.id, id) })
   if (!card) return null
   return {

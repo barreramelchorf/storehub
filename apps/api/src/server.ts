@@ -79,7 +79,14 @@ await app.register(rateLimit, {
   }),
 })
 
-app.setErrorHandler((error, _request, reply) => {
+app.setErrorHandler((error, request, reply) => {
+  // Postgres 22P02 (invalid_text_representation): a malformed id or value from the request, e.g. "x" where a
+  // UUID goes. It is the client's mistake, not a server failure: answer 400 without the database message.
+  const pgCode = (error as any)?.code ?? (error as any)?.cause?.code
+  if (pgCode === '22P02') {
+    request.log.warn({ url: request.url }, 'invalid input value (22P02)')
+    return reply.code(400).send({ error: 'Dato inválido' })
+  }
   app.log.error(error)
   reply.code(error.statusCode ?? 500).send({ error: error.message })
 })
