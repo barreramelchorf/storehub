@@ -10,7 +10,7 @@ interface EnrollResult {
   googleUrl: string | null
 }
 
-export function LoyaltyEnrollClient({ slug, programId }: { slug: string; programId?: string }) {
+export function LoyaltyEnrollClient({ slug, programId, walletPendingMs }: { slug: string; programId?: string; walletPendingMs?: number }) {
   const [customerName, setCustomerName] = useState('')
   const [customerEmail, setCustomerEmail] = useState('')
   const [customerPhone, setCustomerPhone] = useState('')
@@ -104,7 +104,7 @@ export function LoyaltyEnrollClient({ slug, programId }: { slug: string; program
         <h2 className="text-xl font-bold text-gray-800">¡Listo, {customerName.split(' ')[0]}!</h2>
         <p className="text-gray-500 mt-1 mb-6">Agrega tu tarjeta a tu teléfono para no perderla.</p>
 
-        <WalletButtons appleUrl={result.appleUrl} googleUrl={result.googleUrl} />
+        <WalletButtons appleUrl={result.appleUrl} googleUrl={result.googleUrl} pendingMs={walletPendingMs} />
 
         <div className="mt-6 text-left bg-gray-50 rounded-xl p-4">
           <p className="text-sm font-semibold text-gray-700 mb-2">¿Cómo guardarla?</p>

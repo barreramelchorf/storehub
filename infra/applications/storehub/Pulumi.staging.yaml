@@ -2,6 +2,8 @@ config:
   kubernetes:context: default
   storehub:platformDomain: barreramelchorf.top
   storehub:ingressHost: storehub-staging.barreramelchorf.top
+  # Max ms "Agregar a Wallet" shows "Preparando tu tarjeta…" (web WALLET_PENDING_MS, 1000-30000).
+  storehub:walletPendingMs: "6000"
   storehub:version: 6b5bd58
   storehub:migrationsVersion: 6b5bd58
   storehub:defaultTenantSlug: ""

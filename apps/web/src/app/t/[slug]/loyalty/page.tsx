@@ -1,6 +1,7 @@
 import { api } from '@/lib/api'
 import { LoyaltyEnrollClient } from './LoyaltyEnrollClient'
 import type { Metadata } from 'next'
+import { walletPendingMs } from '@/lib/wallet-config'
 
 export const dynamic = 'force-dynamic'
 
@@ -57,7 +58,7 @@ export default async function LoyaltyEnrollPage({ params, searchParams }: { para
       </header>
 
       <div className="max-w-md mx-auto px-6 py-8">
-        <LoyaltyEnrollClient slug={params.slug} programId={program.programId} />
+        <LoyaltyEnrollClient slug={params.slug} programId={program.programId} walletPendingMs={walletPendingMs()} />
       </div>
     </main>
   )
