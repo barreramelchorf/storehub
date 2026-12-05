@@ -313,6 +313,33 @@ function RedeemBox({ reward, customerName, scannedCode, confirming, redeeming, o
   )
 }
 
+// ─── Install state (where the customer has the card) ─────────────────────────
+type InstallInfo = { installed: 'yes' | 'no' | 'unknown'; iphone: boolean; android: boolean; appleDevices: number } | undefined
+
+function installLabel(i: InstallInfo) {
+  if (!i) return '—'
+  return i.installed === 'yes' ? 'Sí' : i.installed === 'no' ? 'No' : 'Por confirmar'
+}
+function systemLabel(i: InstallInfo) {
+  if (!i || i.installed !== 'yes') return '—'
+  const parts = []
+  if (i.iphone) parts.push(`iPhone${i.appleDevices > 1 ? ` (${i.appleDevices} dispositivos)` : ''}`)
+  if (i.android) parts.push('Android')
+  return parts.join(' y ')
+}
+function InstallBadges({ install }: { install: InstallInfo }) {
+  if (!install) return null
+  const badge = 'inline-block mt-1 mr-1 text-xs rounded-full px-2 py-0.5'
+  if (install.installed === 'unknown') return <span className={`${badge} bg-gray-100 text-gray-500`}>por confirmar</span>
+  if (install.installed === 'no') return <span className={`${badge} bg-gray-100 text-gray-500`}>sin instalar</span>
+  return (
+    <>
+      {install.iphone && <span className={`${badge} bg-gray-900 text-white`}>iPhone</span>}
+      {install.android && <span className={`${badge} bg-green-50 text-green-700`}>Android</span>}
+    </>
+  )
+}
+
 // ─── Cards tab ───────────────────────────────────────────────────────────────
 /**
  * "Entregar tarjeta": a single-use QR (10 min) that opens the same page as the recovery email, for
@@ -461,11 +488,8 @@ function CardDetail({ token, cardId, onClose, onHandOff, onVoid, onBlock, onUnbl
                 <Row label="Celular">{card.customerPhone || '—'}</Row>
                 <Row label="Cumpleaños">{formatBirthday(card.birthDate, card.birthYearUnknown)}</Row>
                 <Row label="Código de miembro"><span className="font-mono">{card.memberCode}</span></Row>
-                <Row label="Tarjeta en iPhone">
-                  {card.appleDevices > 0
-                    ? `Instalada (${card.appleDevices} ${card.appleDevices === 1 ? 'dispositivo' : 'dispositivos'})`
-                    : 'No instalada'}
-                </Row>
+                <Row label="Tarjeta instalada">{installLabel(card.install)}</Row>
+                <Row label="Sistema">{systemLabel(card.install)}</Row>
               </div>
               <div>
                 <Row label="Programa">{card.program?.name ?? '—'}</Row>
@@ -548,6 +572,7 @@ function CardsTab({ token }: { token: string }) {
   const qc = useQueryClient()
   const [search, setSearch] = useState('')
   const [programFilter, setProgramFilter] = useState('')
+  const [installedFilter, setInstalledFilter] = useState('')
   const [toVoid, setToVoid] = useState<any | null>(null)
   const [toBlock, setToBlock] = useState<any | null>(null)
   const [toUnblock, setToUnblock] = useState<any | null>(null)
@@ -559,8 +584,8 @@ function CardsTab({ token }: { token: string }) {
   })
   const multiple = (programs?.length ?? 0) > 1
   const { data, isLoading } = useQuery({
-    queryKey: ['loyalty-cards', search, programFilter],
-    queryFn: () => api(`/api/admin/loyalty/cards?search=${encodeURIComponent(search)}${programFilter ? `&program=${programFilter}` : ''}`, { token }),
+    queryKey: ['loyalty-cards', search, programFilter, installedFilter],
+    queryFn: () => api(`/api/admin/loyalty/cards?search=${encodeURIComponent(search)}${programFilter ? `&program=${programFilter}` : ''}${installedFilter ? `&installed=${installedFilter}` : ''}`, { token }),
   })
 
   const voidCard = useMutation({
@@ -594,9 +619,16 @@ function CardsTab({ token }: { token: string }) {
             {programs.map((p: any) => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
         )}
+        <select
+          value={installedFilter} onChange={(e) => setInstalledFilter(e.target.value)} aria-label="Filtrar por instalación"
+          className="border border-gray-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-gray-400 sm:w-48">
+          <option value="">Todas</option>
+          <option value="yes">Instaladas</option>
+          <option value="no">Sin instalar</option>
+        </select>
       </div>
       {isLoading && <p className="text-gray-500">Cargando…</p>}
-      {data?.items?.length === 0 && <p className="text-gray-400 text-center py-8">No hay tarjetas{programFilter ? ' en este programa' : ''}.</p>}
+      {data?.items?.length === 0 && <p className="text-gray-400 text-center py-8">No hay tarjetas{installedFilter === 'yes' ? ' instaladas' : installedFilter === 'no' ? ' sin instalar' : ''}{programFilter ? ' en este programa' : ''}.</p>}
       <div className="space-y-2">
         {data?.items?.map((c: any) => {
           const voided = c.status === 'voided'
@@ -614,6 +646,7 @@ function CardsTab({ token }: { token: string }) {
                 {blocked && <span className="ml-2 text-xs bg-amber-50 text-amber-700 rounded-full px-2 py-0.5 align-middle">bloqueado</span>}
               </p>
               <p className="text-sm text-gray-400">{c.customerPhone || c.customerEmail || '—'}</p>
+              <InstallBadges install={c.install} />
               {multiple && c.program?.name && (
                 <span className="inline-block mt-1 text-xs bg-gray-100 text-gray-600 rounded-full px-2 py-0.5">
                   🎟️ {c.program.name}
@@ -726,17 +759,28 @@ function CampaignsTab({ token }: { token: string }) {
   const activePrograms = (programs ?? []).filter((p: any) => p.active)
   // Auto-select when there's exactly one program.
   const effectiveProgramId = programId || (activePrograms.length === 1 ? activePrograms[0].id : '')
+  const { data: audience } = useQuery<{ reachable: number; total: number }>({
+    queryKey: ['loyalty-campaign-audience', effectiveProgramId],
+    queryFn: () => api(`/api/admin/loyalty/campaigns/audience?program=${effectiveProgramId}`, { token }),
+    enabled: !!effectiveProgramId,
+  })
 
   const create = useMutation({
     mutationFn: () => api('/api/admin/loyalty/campaigns', { method: 'POST', token, body: JSON.stringify({ message, programId: effectiveProgramId || undefined }) }),
-    onSuccess: () => { setMessage(''); qc.invalidateQueries({ queryKey: ['loyalty-campaigns'] }) },
+    onSuccess: () => { setMessage(''); qc.invalidateQueries({ queryKey: ['loyalty-campaigns'] }); qc.invalidateQueries({ queryKey: ['loyalty-campaign-audience'] }) },
   })
 
   return (
     <div className="space-y-6">
       <div className="bg-white rounded-xl border border-gray-100 p-5">
         <h3 className="font-bold text-gray-800 mb-1">Nueva oferta</h3>
-        <p className="text-sm text-gray-500 mb-3">Se enviará a todas las tarjetas activas del programa (notificación discreta en el pase).</p>
+        <p className="text-sm text-gray-500 mb-3">
+          {audience
+            ? <>Se enviará a <strong>{audience.reachable}</strong> de {audience.total} {audience.total === 1 ? 'tarjeta' : 'tarjetas'}: las que están instaladas en un celular.
+                {audience.total > audience.reachable ? ` Las otras ${audience.total - audience.reachable} no tienen dónde recibirla; verán la oferta si instalan su tarjeta.` : ''}</>
+            : 'Se enviará a las tarjetas instaladas en un celular.'}
+          {' '}Llega como notificación discreta en el pase.
+        </p>
         {activePrograms.length > 1 && (
           <select
             value={effectiveProgramId} onChange={(e) => setProgramId(e.target.value)}

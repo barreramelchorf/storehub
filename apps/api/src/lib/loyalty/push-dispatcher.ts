@@ -1,28 +1,23 @@
 /**
- * PushDispatcher — the single seam between business logic and pass-update
- * delivery. The scan and campaign routes ONLY call this interface; they never
- * know whether delivery happens inline (Option A, today) or via a queue/worker
- * (Option B, future). See spec "Arquitectura de ejecución".
- *
- * Migration path to a worker (documented, intentional):
- *   - `sendCardUpdate(cardId, offer)` is a PURE, standalone function: it does
- *     the actual Apple-push + Google-PATCH for one card. A future BullMQ job
- *     handler calls THIS unchanged.
- *   - `PushDispatcher` is the interface. `InlinePushDispatcher` runs work in the
- *     API process (background for single scans; rate-limited loop for mass ops,
- *     persisting progress to `loyalty_campaigns`). A future `QueuePushDispatcher`
- *     implements the SAME interface by enqueuing jobs. Swap by config, no changes
- *     to routes or to `sendCardUpdate`.
+ * PushDispatcher — the single seam between business logic and pass-update delivery.
+ *  - `sendCardUpdate(cardId, …)`: the unit of work for ONE card (Google PATCH/message + Apple pushes). Used inline by
+ *    the API for single-card events (scan, redeem, adjust: the customer is at the counter and must see it now) and by
+ *    the worker for mass operations and scheduled notices.
+ *  - Mass operations (campaigns, program re-issue) are queued jobs run by the worker (lib/loyalty/campaigns.ts):
+ *    they survive API restarts and autoscaling, retry, and do not take API CPU.
+ * Each platform is only contacted when the card may be there (lib/loyalty/install-state.ts).
  */
-import { db, loyaltyCards, applePassRegistrations, loyaltyCampaigns } from '@storehub/db'
-import { eq, and } from 'drizzle-orm'
-import { getRateConfig } from './config.js'
+import { db, loyaltyCards, applePassRegistrations } from '@storehub/db'
+import { eq, sql } from 'drizzle-orm'
 import { buildPassData, type CardRow } from './pass-builder.js'
 import { sendApplePushes } from './apns.js'
 import { updateGoogleObject } from './google-pass.js'
+import { googleMaybeInstalled } from './install-state.js'
 import { nextNoticeValue } from '@storehub/schemas'
+import { JOBS } from '../jobs/definitions.js'
+import { getProducer } from '../jobs/producer.js'
 
-// ─── Pure, reusable unit of work (future worker calls this unchanged) ────────
+// ─── Unit of work for one card ───────────────────────────────────────────────
 
 /**
  * Deliver an update for ONE card: PATCH the Google object and push to all of the
@@ -74,9 +69,18 @@ export async function sendCardUpdate(cardId: string, offer?: string | null, opts
       }
     }
 
-    // Google: PATCH the object (safe no-op if unconfigured).
-    // A non-empty offer comes from a campaign run -> notify Android via AddMessage.
-    await updateGoogleObject(data, card.programId, { notify: typeof offer === 'string' && offer.length > 0, prizeEarned: opts.prizeEarned, earned: opts.earned, redeemed: opts.redeemed }).catch(() => false)
+    // Google: only when Android may have the card (never ruled out by a best-effort callback). A non-empty offer
+    // comes from a campaign run -> notify Android via AddMessage. The answer also refreshes the install state.
+    if (googleMaybeInstalled(card)) {
+      const state = await updateGoogleObject(data, card.programId, { notify: typeof offer === 'string' && offer.length > 0, prizeEarned: opts.prizeEarned, earned: opts.earned, redeemed: opts.redeemed }).catch(() => null)
+      if (state) {
+        await db.update(loyaltyCards).set({
+          googleCheckedAt: new Date(),
+          googleHasUsers: state.found ? (state.hasUsers ?? card.googleHasUsers) : false,
+          ...(state.found ? { googleLinkOpenedAt: sql`coalesce(${loyaltyCards.googleLinkOpenedAt}, now())` } : {}),
+        }).where(eq(loyaltyCards.id, cardId)).catch(() => {})
+      }
+    }
 
     // Apple: push to every registered device for this card.
     const regs = await db.query.applePassRegistrations.findMany({
@@ -100,100 +104,30 @@ export async function sendCardUpdate(cardId: string, offer?: string | null, opts
   }
 }
 
-/**
- * Rate-limited re-issue of every active card of a program (same pacing as campaigns).
- * Keeps each card's current offer. Returns how many cards were updated.
- */
-export async function refreshProgramCards(programId: string): Promise<number> {
-  const { pushRateMax, pushRateMs } = getRateConfig()
-  const cards = await db.query.loyaltyCards.findMany({
-    where: (c, { eq, and }) => and(eq(c.programId, programId), eq(c.status, 'active')),
-    columns: { id: true },
-  })
-  for (let i = 0; i < cards.length; i += pushRateMax) {
-    await Promise.all(cards.slice(i, i + pushRateMax).map((c) => sendCardUpdate(c.id)))
-    if (i + pushRateMax < cards.length) await new Promise((r) => setTimeout(r, pushRateMs))
-  }
-  return cards.length
-}
-
 // ─── Dispatcher interface ────────────────────────────────────────────────────
 
 export interface PushDispatcher {
-  /** Immediate update for a single card (e.g. after a scan). Non-blocking. */
+  /** Immediate update for a single card (e.g. after a scan). Non-blocking, in this process. */
   updateCard(cardId: string, offer?: string | null, opts?: { prizeEarned?: boolean; earned?: boolean; redeemed?: boolean }): void
-  /** Mass update for a campaign: update the offer field on all active cards. */
-  runCampaign(campaignId: string): void
-  /** Re-issue every active card of a program (look changed: colors, reward, QR format). */
-  refreshProgram(programId: string): void
+  /** Queue a campaign broadcast for the worker. Rejects if the job could not be queued. */
+  runCampaign(campaignId: string): Promise<void>
+  /** Queue a re-issue of every reachable card of a program (look changed: colors, reward, QR format). */
+  refreshProgram(programId: string): Promise<void>
 }
 
-// ─── Option A: inline implementation (no worker) ─────────────────────────────
-
-class InlinePushDispatcher implements PushDispatcher {
+class DefaultPushDispatcher implements PushDispatcher {
   updateCard(cardId: string, offer?: string | null, opts?: { prizeEarned?: boolean; earned?: boolean; redeemed?: boolean }): void {
     // Fire-and-forget in the same process, after the HTTP response is sent.
     setImmediate(() => { void sendCardUpdate(cardId, offer, opts) })
   }
 
-  runCampaign(campaignId: string): void {
-    setImmediate(() => { void this.processCampaign(campaignId) })
+  async runCampaign(campaignId: string): Promise<void> {
+    await (await getProducer()).send(JOBS.campaignSend, { campaignId })
   }
 
-  refreshProgram(programId: string): void {
-    setImmediate(() => { void refreshProgramCards(programId) })
-  }
-
-  /**
-   * Mass operation with rate limiting + DB-persisted progress (resumable).
-   * Updates the "Oferta" field on every active card of the campaign's program.
-   */
-  private async processCampaign(campaignId: string): Promise<void> {
-    const { pushRateMax, pushRateMs } = getRateConfig()
-    try {
-      const campaign = await db.query.loyaltyCampaigns.findFirst({
-        where: (c, { eq }) => eq(c.id, campaignId),
-      })
-      if (!campaign) return
-
-      const cards = await db.query.loyaltyCards.findMany({
-        where: (c, { eq, and }) => and(
-          eq(c.programId, campaign.programId),
-          eq(c.status, 'active'),
-        ),
-        columns: { id: true },
-      })
-
-      await db.update(loyaltyCampaigns)
-        .set({ status: 'sending', targetCount: cards.length, sentCount: 0 })
-        .where(eq(loyaltyCampaigns.id, campaignId))
-
-      // Rate-limited batches: pushRateMax cards per pushRateMs window.
-      let sent = 0
-      for (let i = 0; i < cards.length; i += pushRateMax) {
-        const batch = cards.slice(i, i + pushRateMax)
-        await Promise.all(batch.map((c) => sendCardUpdate(c.id, campaign.message)))
-        sent += batch.length
-        await db.update(loyaltyCampaigns)
-          .set({ sentCount: sent })
-          .where(eq(loyaltyCampaigns.id, campaignId))
-        if (i + pushRateMax < cards.length) {
-          await new Promise((r) => setTimeout(r, pushRateMs))
-        }
-      }
-
-      await db.update(loyaltyCampaigns)
-        .set({ status: 'sent', sentCount: sent })
-        .where(eq(loyaltyCampaigns.id, campaignId))
-    } catch {
-      await db.update(loyaltyCampaigns)
-        .set({ status: 'failed' })
-        .where(eq(loyaltyCampaigns.id, campaignId))
-        .catch(() => {})
-    }
+  async refreshProgram(programId: string): Promise<void> {
+    await (await getProducer()).send(JOBS.programRefresh, { programId })
   }
 }
 
-// Singleton. To migrate to a worker, swap this for QueuePushDispatcher (same
-// interface) behind a config flag — nothing else changes.
-export const pushDispatcher: PushDispatcher = new InlinePushDispatcher()
+export const pushDispatcher: PushDispatcher = new DefaultPushDispatcher()

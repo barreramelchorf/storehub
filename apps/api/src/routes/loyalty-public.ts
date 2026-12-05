@@ -9,7 +9,7 @@ import { warnIfSlow } from '../lib/loyalty/slow-log.js'
 import type { FastifyInstance } from 'fastify'
 import crypto from 'node:crypto'
 import { db, loyaltyCards, loyaltyRecoveryTokens, loyaltyTransactions } from '@storehub/db'
-import { eq, and, gt, desc, isNull } from 'drizzle-orm'
+import { eq, and, gt, desc, isNull, sql } from 'drizzle-orm'
 import { loyaltyEnrollSchema, loyaltyRecoverRequestSchema, loyaltyRecoverCompleteSchema, missingCardData } from '@storehub/schemas'
 import { ENROLL_IP_LIMIT, RECOVER_IP_LIMIT } from '../lib/rate-limits.js'
 import { duplicateAction, welcomePointsFor, shouldSendRecovery } from '../lib/loyalty/enroll-logic.js'
@@ -422,6 +422,10 @@ export async function loyaltyPassRoutes(app: FastifyInstance) {
     const cardRow = await toCardRow(id)
     if (!cardRow) return reply.code(404).send({ error: 'Tarjeta no encontrada' })
 
+    // From now on Android may have this card: campaigns and notices include it on Google (see install-state.ts).
+    // Recorded before building the link, so even if Google fails right now the card is not left out later.
+    await db.update(loyaltyCards).set({ googleLinkOpenedAt: sql`coalesce(${loyaltyCards.googleLinkOpenedAt}, now())` })
+      .where(eq(loyaltyCards.id, id))
     const data = await buildPassData(cardRow)
     const url = await warnIfSlow(request.log, 'google.save', { cardId: id }, () => buildGoogleSaveUrl(data, cardRow.programId))
     return reply.redirect(url)

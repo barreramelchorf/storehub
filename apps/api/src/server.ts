@@ -29,10 +29,12 @@ import { storageRoutes } from './routes/storage.js'
 import { loyaltyPublicRoutes, loyaltyPassRoutes } from './routes/loyalty-public.js'
 import { loyaltyAdminRoutes } from './routes/loyalty-admin.js'
 import { loyaltyAppleWsRoutes } from './routes/loyalty-apple-ws.js'
+import { loyaltyGoogleCallbackRoutes } from './routes/loyalty-google-callback.js'
 import { syncAllGoogleClasses } from './lib/loyalty/google-pass.js'
 import { resolveTenant } from './middleware/tenant.js'
 import { GENERAL_LIMIT, TRUST_PROXY, formatWait } from './lib/rate-limits.js'
 import { warmUpWallet } from './lib/loyalty/warmup.js'
+import { stopProducer } from './lib/jobs/producer.js'
 
 const app = Fastify({
   // Real client IP from X-Forwarded-For, trusted ONLY from the pod network (Traefik).
@@ -109,6 +111,9 @@ await app.register(webhookRoutes)
 // serialNumber; auth is the per-pass ApplePass token). Contract fixed by Apple.
 await app.register(loyaltyAppleWsRoutes)
 
+// Google Wallet save/delete callbacks (no tenant scope: the card comes from the signed object id).
+await app.register(loyaltyGoogleCallbackRoutes)
+
 // Loyalty pass downloads (no tenant scope: opened directly by the browser from
 // the platform domain; tenant is resolved from the card id, not the host).
 await app.register(loyaltyPassRoutes)
@@ -147,6 +152,6 @@ await app.listen({ port, host: '0.0.0.0' })
 // Bring Google Wallet classes in line with their programs (idempotent; never blocks startup).
 void syncAllGoogleClasses(app.log).catch((err) => app.log.error({ err }, 'google wallet: sync inicial falló'))
 
-const shutdown = async () => { await app.close(); process.exit(0) }
+const shutdown = async () => { await app.close(); await stopProducer().catch(() => {}); process.exit(0) }
 process.on('SIGTERM', shutdown)
 process.on('SIGINT', shutdown)

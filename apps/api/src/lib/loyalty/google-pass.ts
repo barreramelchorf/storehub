@@ -101,7 +101,15 @@ export function buildClassPayload(data: ClassData, issuerId: string, programId: 
     // programLogo is REQUIRED by Google. Without a logo: one pending stamp of the program
     // (same fallback as the Apple pass), a content-addressed file (see resolveClassImages).
     programLogo: { sourceUri: { uri: images.logoUri } },
+    // Google calls this URL when a customer saves or deletes a card of this class (best-effort; see
+    // routes/loyalty-google-callback.ts). Only used to show "Instalada en Android"; sending never depends on it.
+    callbackOptions: { url: googleCallbackUrl() },
   }
+}
+
+/** Public URL of our Google Wallet save/delete callback (same base as the Apple web service). */
+export function googleCallbackUrl(): string {
+  return `${getWebServiceBaseUrl()}/api/wallet/google/callback`
 }
 
 export function buildObjectPayload(
@@ -202,7 +210,7 @@ export function buildClassPatch(payload: ReturnType<typeof buildClassPayload>) {
 
 /** Fields of the class we own; anything else in Google's copy is left alone. */
 export function classFieldsDiffer(
-  current: { issuerName?: string; programName?: string; hexBackgroundColor?: string; programLogo?: { sourceUri?: { uri?: string } } },
+  current: { issuerName?: string; programName?: string; hexBackgroundColor?: string; programLogo?: { sourceUri?: { uri?: string } }; callbackOptions?: { url?: string } },
   desired: ReturnType<typeof buildClassPayload>,
 ): string[] {
   const diffs: string[] = []
@@ -210,6 +218,7 @@ export function classFieldsDiffer(
   if ((current.programName ?? '') !== desired.programName) diffs.push('programName')
   if ((current.hexBackgroundColor ?? '').toLowerCase() !== desired.hexBackgroundColor.toLowerCase()) diffs.push('hexBackgroundColor')
   if ((current.programLogo?.sourceUri?.uri ?? '') !== desired.programLogo.sourceUri.uri) diffs.push('programLogo')
+  if ((current.callbackOptions?.url ?? '') !== desired.callbackOptions.url) diffs.push('callbackOptions')
   return diffs
 }
 
@@ -355,28 +364,59 @@ export async function updateGoogleObject(
   data: PassData,
   programId: string,
   opts: { notify?: boolean; prizeEarned?: boolean; earned?: boolean; redeemed?: boolean } = {},
-): Promise<boolean> {
+): Promise<GoogleObjectState | null> {
   const cfg = getGoogleConfig()
-  if (!cfg) return false
+  if (!cfg) return null
   const token = await getAccessToken()
-  if (!token) return false
+  if (!token) return null
   const notify = !!opts.notify && !!data.offer && data.offer.length > 0
   const obj = buildObjectPayload(data, cfg.issuerId, programId, await resolveObjectImages(data), { omitMessages: notify })
   const res = await apiRequest('PATCH', `/loyaltyObject/${obj.id}`, token, obj)
-  // 404 = the customer never saved the pass to Google Wallet; not an error.
+  // 404 = the customer never opened the Google link (the object is created then); not an error.
+  if (res.status === 404) return { found: false, hasUsers: false }
   if (!res.ok) {
-    if (res.status !== 404) {
-      console.warn(`[google-wallet] PATCH objeto falló (${res.status})`, (await res.text().catch(() => '')).slice(0, 300))
-    }
-    return false
+    console.warn(`[google-wallet] PATCH objeto falló (${res.status})`, (await res.text().catch(() => '')).slice(0, 300))
+    return null
   }
+  const state: GoogleObjectState = { found: true, hasUsers: hasUsersOf(await res.json().catch(() => null)) }
   if (notify) await addOfferMessage(obj.id, data.offer as string, token)
   // Visit notices (only from a real scan, never on a re-issue), with the program's texts:
   // the visit that reaches the reward sends the prize notice, other visits the visit notice, a redemption its own.
   // Google allows 3 notifying messages per pass per 24h (addOfferMessage degrades to TEXT).
   const visitNotice = opts.redeemed ? data.notices?.redeem : opts.prizeEarned ? data.notices?.prize : opts.earned ? data.notices?.earn : null
   if (visitNotice) await addOfferMessage(obj.id, visitNotice, token)
-  return true
+  return state
+}
+
+/** found: Google has the object (the customer opened our link at least once); hasUsers: Google's flag, null if absent. */
+export interface GoogleObjectState { found: boolean; hasUsers: boolean | null }
+
+function hasUsersOf(obj: unknown): boolean | null {
+  const v = (obj as { hasUsers?: unknown } | null)?.hasUsers
+  return typeof v === 'boolean' ? v : null
+}
+
+/** Ask Google about one card's object (reconcile job). null = not configured or Google failed (try again later). */
+export async function getGoogleObjectState(cardId: string, token?: string): Promise<GoogleObjectState | null> {
+  const cfg = getGoogleConfig()
+  if (!cfg) return null
+  const t = token ?? await getAccessToken()
+  if (!t) return null
+  const res = await apiRequest('GET', `/loyaltyObject/${objectId(cfg.issuerId, cardId)}`, t)
+  if (res.status === 404) return { found: false, hasUsers: false }
+  if (!res.ok) return null
+  return { found: true, hasUsers: hasUsersOf(await res.json().catch(() => null)) }
+}
+
+/** One access token for a batch of calls (valid 1 h). */
+export async function googleAccessToken(): Promise<string | null> {
+  return getGoogleConfig() ? getAccessToken() : null
+}
+
+/** Card id from a Google object id ("<issuer>.card_<uuid>"), only for our issuer. */
+export function cardIdFromObjectId(objectIdFull: string, issuerId: string): string | null {
+  const m = /^(\d+)\.card_([0-9a-f-]{36})$/i.exec(objectIdFull)
+  return m && m[1] === issuerId ? m[2] : null
 }
 
 /** AddMessage with notification; degrades to TEXT when the 24h quota is hit. */
