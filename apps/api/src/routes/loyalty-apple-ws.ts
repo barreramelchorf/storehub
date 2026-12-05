@@ -43,7 +43,16 @@ export async function loyaltyAppleWsRoutes(app: FastifyInstance) {
     const existing = await db.query.applePassRegistrations.findFirst({
       where: (r, { eq, and }) => and(eq(r.cardId, card.id), eq(r.deviceLibraryId, deviceLibraryId)),
     })
-    if (existing) return reply.code(200).send() // already registered
+    if (existing) {
+      // Already registered: keep the push token the device sends NOW. iOS can hand out a new token (pass
+      // removed and added again, device restored); keeping the old one made Apple accept our pushes (200) while
+      // the pass never updated by itself (seen 2026-12-05 after a card was blocked, unblocked and re-added).
+      if (existing.pushToken !== pushToken) {
+        await db.update(applePassRegistrations).set({ pushToken }).where(eq(applePassRegistrations.id, existing.id))
+        request.log.info({ cardId: card.id }, 'apple wallet: push token actualizado al volver a registrar el dispositivo')
+      }
+      return reply.code(200).send()
+    }
     await db.insert(applePassRegistrations).values({ cardId: card.id, deviceLibraryId, pushToken })
     return reply.code(201).send()
   })
