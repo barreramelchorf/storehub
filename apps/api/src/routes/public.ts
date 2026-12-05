@@ -122,18 +122,21 @@ export async function publicRoutes(app: FastifyInstance) {
     const filePath = `tenants/${request.tenant.id}/docs/${slug}.pdf`
 
     try {
-      const stream = await storageClient.getObject(BUCKET, filePath)
       const etag = doc.contentHash ?? undefined
       reply.header('Content-Type', 'application/pdf')
       reply.header('Content-Disposition', `inline; filename="${slug}.pdf"`)
       if (etag) {
         reply.header('ETag', `"${etag}"`)
-        // If client has same version, return 304
+        // Same version as the client's: answer 304 before opening the file (no stream left unread).
         const ifNoneMatch = request.headers['if-none-match']
         if (ifNoneMatch === `"${etag}"`) {
           return reply.code(304).send()
         }
       }
+      // Size up front so clients can show download progress (a stream alone is sent chunked, size unknown).
+      const stat = await storageClient.statObject(BUCKET, filePath)
+      reply.header('Content-Length', stat.size)
+      const stream = await storageClient.getObject(BUCKET, filePath)
       return reply.send(stream)
     } catch (e: any) {
       return reply.code(404).send({ error: 'File not found in storage' })
