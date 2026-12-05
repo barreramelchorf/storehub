@@ -46,3 +46,20 @@ describe('firma nativa de pases (fast-sign)', () => {
     expect(ok).toBe(true)
   })
 })
+
+describe('memo de llaves y certificados', () => {
+  it('reutiliza la llave y el certificado ya leídos, y sigue firmando igual', () => {
+    installNativePassSigning()
+    const keys = forge.pki.rsa.generateKeyPair(1024)
+    const pem = forge.pki.privateKeyToPem(keys.privateKey)
+    const cert = forge.pki.createCertificate(); cert.publicKey = keys.publicKey; cert.serialNumber = '02'
+    cert.validity.notBefore = new Date(); cert.validity.notAfter = new Date(Date.now() + 86400000); cert.sign(keys.privateKey)
+    const certPem = forge.pki.certificateToPem(cert)
+    expect(forge.pki.decryptRsaPrivateKey(pem)).toBe(forge.pki.decryptRsaPrivateKey(pem))
+    expect(forge.pki.certificateFromPem(certPem)).toBe(forge.pki.certificateFromPem(certPem))
+    const md = forge.md.sha1.create(); md.update('y')
+    const expected = keys.privateKey.sign(md)
+    const md2 = forge.md.sha1.create(); md2.update('y')
+    expect((forge.pki.decryptRsaPrivateKey(pem) as any).sign(md2, 'RSASSA-PKCS1-V1_5')).toBe(expected)
+  })
+})
