@@ -4,7 +4,7 @@
  *  - GET      /api/admin/loyalty/cards              loyalty.manage
  *  - GET      /api/admin/loyalty/cards/:id          loyalty.manage
  *  - POST     /api/admin/loyalty/scan               loyalty.scan
- *  - POST     /api/admin/loyalty/cards/:id/redeem   loyalty.scan
+ *  - POST     /api/admin/loyalty/redeem             loyalty.scan (only with the QR's member code)
  *  - POST     /api/admin/loyalty/cards/:id/adjust   loyalty.manage
  *  - GET|POST /api/admin/loyalty/campaigns          loyalty.manage
  *  - GET      /api/admin/loyalty/campaigns/:id      loyalty.manage
@@ -17,7 +17,7 @@ import { db, loyaltyPrograms, loyaltyCards, loyaltyTransactions, loyaltyCampaign
 import { eq, and, sql, gte, gt, isNull, isNotNull } from 'drizzle-orm'
 import crypto from 'node:crypto'
 import { HANDOFF_TTL_MS, handoffStatus, handoffBlockedReason } from '../lib/loyalty/card-handoff.js'
-import { loyaltyProgramSchema, loyaltyScanSchema, loyaltyAdjustSchema, loyaltyCampaignSchema, normalizeMxPhone, normalizeMemberCode, earnedPrizeNow } from '@storehub/schemas'
+import { loyaltyProgramSchema, loyaltyScanSchema, loyaltyRedeemSchema, loyaltyAdjustSchema, loyaltyCampaignSchema, normalizeMxPhone, normalizeMemberCode, earnedPrizeNow } from '@storehub/schemas'
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission } from '../middleware/permissions.js'
 import { canEarnToday, hasReachedReward, pointsToReward, countScansOnBusinessDay } from '../lib/loyalty/scan-logic.js'
@@ -33,6 +33,24 @@ function passLookChanged(
     || before.rewardThreshold !== after.rewardThreshold
     || before.rewardDescription !== after.rewardDescription
     || JSON.stringify(before.branding ?? {}) !== JSON.stringify(after.branding ?? {})
+}
+
+/** Card fields the scanner needs. Never the pass auth token or serial (credentials of the Apple web service). */
+function scanCardView(card: typeof loyaltyCards.$inferSelect) {
+  return {
+    id: card.id, programId: card.programId, customerName: card.customerName, points: card.points,
+    totalVisits: card.totalVisits, status: card.status, lastScanAt: card.lastScanAt,
+  }
+}
+
+/** What the scanner shows about the prize: description and how many are ready to redeem. */
+function rewardView(points: number, program: { rewardThreshold: number | null; rewardDescription: string | null }) {
+  const threshold = program.rewardThreshold && program.rewardThreshold > 0 ? program.rewardThreshold : null
+  return {
+    description: program.rewardDescription?.trim() || null,
+    threshold,
+    available: threshold ? Math.floor(points / threshold) : 0,
+  }
 }
 
 export async function loyaltyAdminRoutes(app: FastifyInstance) {
@@ -416,100 +434,161 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
     const scanned = parsed.data.cardId
     const code = normalizeMemberCode(scanned)
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(scanned)
-    const card = await db.query.loyaltyCards.findFirst({
-      where: (c, { eq, and }) => and(isUuid ? eq(c.id, scanned) : eq(c.memberCode, code ?? ''), eq(c.tenantId, tenantId)),
-    })
-    if (!card) return reply.code(404).send({ error: 'Tarjeta no encontrada' })
-    if (card.status === 'voided') return reply.code(409).send({ error: 'Tarjeta anulada. Pide al cliente que se registre de nuevo.' })
-    if (card.status !== 'active') return reply.code(409).send({ error: 'Tarjeta bloqueada' })
-
-    const program = await db.query.loyaltyPrograms.findFirst({ where: (p, { eq }) => eq(p.id, card.programId) })
-    if (!program || !program.active) return reply.code(409).send({ error: 'Programa inactivo' })
-
     const now = new Date()
-    // Count earn-scans already registered TODAY (business day) for this card.
-    // Only scans (performedBy not null) count toward the cap; welcome points and
-    // manual adjustments are excluded.
-    // Read the last 48h with typed Drizzle operators (a raw Date inside sql`` isn't
-    // serializable by the driver) and bucket them by BUSINESS day in code, so the
-    // day boundary is midnight in BUSINESS_TIMEZONE, not midnight UTC.
-    const since = new Date(now.getTime() - 48 * 60 * 60 * 1000)
-    const recentScans = await db.select({ createdAt: loyaltyTransactions.createdAt })
-      .from(loyaltyTransactions)
-      .where(and(
-        eq(loyaltyTransactions.cardId, card.id),
-        eq(loyaltyTransactions.type, 'earn'),
-        isNotNull(loyaltyTransactions.performedBy),
-        gte(loyaltyTransactions.createdAt, since),
-      ))
-    const scansToday = countScansOnBusinessDay(recentScans.map((r) => r.createdAt), now)
 
-    if (!canEarnToday(scansToday, program.maxScansPerDay)) {
-      const limitMsg = program.maxScansPerDay === 1
-        ? 'Ya se registró una visita hoy'
-        : `Ya se registró el máximo de ${program.maxScansPerDay} visitas hoy`
-      return reply.send({
-        card,
-        earned: 0,
-        alreadyScannedToday: true,
-        reachedReward: hasReachedReward(card.points, program.rewardThreshold),
-        pointsToReward: pointsToReward(card.points, program.rewardThreshold),
-        message: limitMsg,
+    // One transaction with the card row locked: two scans of the same card at the same time (two cashiers,
+    // a double read) are serialized, so the daily cap and the points are counted once each.
+    const out = await db.transaction(async (tx) => {
+      const [card] = await tx.select().from(loyaltyCards)
+        .where(and(isUuid ? eq(loyaltyCards.id, scanned) : eq(loyaltyCards.memberCode, code ?? ''), eq(loyaltyCards.tenantId, tenantId)))
+        .for('update')
+      if (!card) return { status: 404, body: { error: 'Tarjeta no encontrada' } }
+      if (card.status === 'voided') return { status: 409, body: { error: 'Tarjeta anulada. Pide al cliente que se registre de nuevo.' } }
+      if (card.status !== 'active') return { status: 409, body: { error: 'Tarjeta bloqueada' } }
+
+      const program = await tx.query.loyaltyPrograms.findFirst({ where: (p, { eq }) => eq(p.id, card.programId) })
+      if (!program || !program.active) return { status: 409, body: { error: 'Programa inactivo' } }
+
+      // Count earn-scans already registered TODAY (business day) for this card.
+      // Only scans (performedBy not null) count toward the cap; welcome points and
+      // manual adjustments are excluded.
+      // Read the last 48h with typed Drizzle operators (a raw Date inside sql`` isn't
+      // serializable by the driver) and bucket them by BUSINESS day in code, so the
+      // day boundary is midnight in BUSINESS_TIMEZONE, not midnight UTC.
+      const since = new Date(now.getTime() - 48 * 60 * 60 * 1000)
+      const recentScans = await tx.select({ createdAt: loyaltyTransactions.createdAt })
+        .from(loyaltyTransactions)
+        .where(and(
+          eq(loyaltyTransactions.cardId, card.id),
+          eq(loyaltyTransactions.type, 'earn'),
+          isNotNull(loyaltyTransactions.performedBy),
+          gte(loyaltyTransactions.createdAt, since),
+        ))
+      const scansToday = countScansOnBusinessDay(recentScans.map((r) => r.createdAt), now)
+
+      if (!canEarnToday(scansToday, program.maxScansPerDay)) {
+        const limitMsg = program.maxScansPerDay === 1
+          ? 'Ya se registró una visita hoy'
+          : `Ya se registró el máximo de ${program.maxScansPerDay} visitas hoy`
+        return {
+          status: 200,
+          body: {
+            card: scanCardView(card),
+            earned: 0,
+            alreadyScannedToday: true,
+            reachedReward: hasReachedReward(card.points, program.rewardThreshold),
+            pointsToReward: pointsToReward(card.points, program.rewardThreshold),
+            reward: rewardView(card.points, program),
+            message: limitMsg,
+          },
+        }
+      }
+
+      const earned = program.pointsPerVisit
+      const [updated] = await tx.update(loyaltyCards).set({
+        points: sql`${loyaltyCards.points} + ${earned}`,
+        totalVisits: sql`${loyaltyCards.totalVisits} + 1`,
+        lastScanAt: now,
+      }).where(and(eq(loyaltyCards.id, card.id), eq(loyaltyCards.tenantId, tenantId))).returning()
+
+      await tx.insert(loyaltyTransactions).values({
+        tenantId, cardId: card.id, type: 'earn', points: earned, balanceAfter: updated.points,
+        performedBy: request.user.id,
+        // Audit: visits registered by phone lookup (no QR) are flagged.
+        note: parsed.data.via === 'phone' ? 'Visita por teléfono' : null,
       })
-    }
 
-    const earned = program.pointsPerVisit
-    const newPoints = card.points + earned
-
-    const [updated] = await db.update(loyaltyCards).set({
-      points: newPoints,
-      totalVisits: card.totalVisits + 1,
-      lastScanAt: now,
-    }).where(and(eq(loyaltyCards.id, card.id), eq(loyaltyCards.tenantId, tenantId))).returning()
-
-    await db.insert(loyaltyTransactions).values({
-      tenantId, cardId: card.id, type: 'earn', points: earned, balanceAfter: newPoints,
-      performedBy: request.user.id,
-      // Audit: visits registered by phone lookup (no QR) are flagged.
-      note: parsed.data.via === 'phone' ? 'Visita por teléfono' : null,
+      return {
+        status: 200,
+        body: {
+          card: scanCardView(updated),
+          earned,
+          alreadyScannedToday: false,
+          reachedReward: hasReachedReward(updated.points, program.rewardThreshold),
+          pointsToReward: pointsToReward(updated.points, program.rewardThreshold),
+          reward: rewardView(updated.points, program),
+        },
+        push: { cardId: card.id, prizeEarned: earnedPrizeNow(card.points, updated.points, program.rewardThreshold) },
+      }
     })
 
-    // Immediate pass update (background, non-blocking). Android gets the "visit" or "prize"
+    // Immediate pass update (background, non-blocking), after the commit. Android gets the "visit" or "prize"
     // notice (if enabled in the program); Apple reads it from the last movement.
-    pushDispatcher.updateCard(card.id, undefined, { prizeEarned: earnedPrizeNow(card.points, newPoints, program.rewardThreshold), earned: true })
-
-    return reply.send({
-      card: updated,
-      earned,
-      alreadyScannedToday: false,
-      reachedReward: hasReachedReward(newPoints, program.rewardThreshold),
-      pointsToReward: pointsToReward(newPoints, program.rewardThreshold),
-    })
+    if (out.push) pushDispatcher.updateCard(out.push.cardId, undefined, { prizeEarned: out.push.prizeEarned, earned: true })
+    return reply.code(out.status).send(out.body)
   })
 
-  // ─── Redeem a reward (subtract threshold points) ───────────────────────────
-  app.post('/api/admin/loyalty/cards/:id/redeem', { preHandler: requirePermission('loyalty.scan') }, async (request, reply) => {
-    const { id } = request.params as { id: string }
+  // ─── Redeem a prize: ONLY with the card's QR ──────────────────────────────
+  // The body carries the member code read from the QR; the phone lookup never returns it, so a cashier who only
+  // knows a customer's phone number cannot redeem their prize (decision 2026-12-05). One transaction with the card
+  // row locked: two redemptions at the same time cannot both pass the points check. `requestId` (one per attempt,
+  // unique index, migration 0036) makes a retry or a double tap return the first result instead of redeeming twice.
+  // No undo by design (for now): a wrong redemption is corrected by an administrator with a manual adjustment.
+  app.post('/api/admin/loyalty/redeem', { preHandler: requirePermission('loyalty.scan') }, async (request, reply) => {
+    const parsed = loyaltyRedeemSchema.safeParse(request.body)
+    if (!parsed.success) return reply.code(400).send({ error: parsed.error.errors[0]?.message ?? 'Datos inválidos' })
     const tenantId = request.tenant.id
-    const card = await db.query.loyaltyCards.findFirst({
-      where: (c, { eq, and }) => and(eq(c.id, id), eq(c.tenantId, tenantId)),
-    })
-    if (!card) return reply.code(404).send({ error: 'Tarjeta no encontrada' })
-    if (card.status !== 'active') return reply.code(409).send({ error: 'La tarjeta no está activa; no se puede canjear' })
+    const code = normalizeMemberCode(parsed.data.code)!
+    const { requestId } = parsed.data
 
-    const program = await db.query.loyaltyPrograms.findFirst({ where: (p, { eq }) => eq(p.id, card.programId) })
-    if (!program?.rewardThreshold) return reply.code(409).send({ error: 'El programa no tiene recompensa configurada' })
-    if (card.points < program.rewardThreshold) return reply.code(409).send({ error: 'Puntos insuficientes para canjear' })
+    const replay = async () => {
+      const [prev] = await db.select().from(loyaltyTransactions)
+        .where(and(eq(loyaltyTransactions.requestId, requestId), eq(loyaltyTransactions.tenantId, tenantId)))
+      if (!prev) return null
+      const card = await db.query.loyaltyCards.findFirst({ where: (c, { eq, and }) => and(eq(c.id, prev.cardId), eq(c.tenantId, tenantId)) })
+      const program = card ? await db.query.loyaltyPrograms.findFirst({ where: (p, { eq }) => eq(p.id, card.programId) }) : null
+      if (!card || !program) return null
+      return { card: scanCardView(card), redeemed: { description: prev.note }, reward: rewardView(card.points, program), replay: true }
+    }
 
-    const newPoints = card.points - program.rewardThreshold
-    const [updated] = await db.update(loyaltyCards).set({ points: newPoints })
-      .where(and(eq(loyaltyCards.id, id), eq(loyaltyCards.tenantId, tenantId))).returning()
-    await db.insert(loyaltyTransactions).values({
-      tenantId, cardId: id, type: 'redeem', points: -program.rewardThreshold, balanceAfter: newPoints,
-      performedBy: request.user.id, note: program.rewardDescription ?? 'Canje de recompensa',
-    })
-    pushDispatcher.updateCard(id)
-    return reply.send({ card: updated })
+    const earlier = await replay()
+    if (earlier) return reply.send(earlier)
+
+    let out: { status: number; body: Record<string, unknown>; cardId?: string }
+    try {
+      out = await db.transaction(async (tx) => {
+        const [card] = await tx.select().from(loyaltyCards)
+          .where(and(eq(loyaltyCards.memberCode, code), eq(loyaltyCards.tenantId, tenantId)))
+          .for('update')
+        if (!card) return { status: 404, body: { error: 'Tarjeta no encontrada' } }
+        if (card.status === 'voided') return { status: 409, body: { error: 'Tarjeta anulada; no se puede canjear' } }
+        if (card.status !== 'active') return { status: 409, body: { error: 'Tarjeta bloqueada; no se puede canjear' } }
+
+        const program = await tx.query.loyaltyPrograms.findFirst({ where: (p, { eq }) => eq(p.id, card.programId) })
+        const threshold = program?.rewardThreshold
+        if (!program || !threshold) return { status: 409, body: { error: 'El programa no tiene premio configurado' } }
+        if (card.points < threshold) {
+          return { status: 409, body: { error: 'Esta tarjeta todavía no tiene un premio disponible', reward: rewardView(card.points, program) } }
+        }
+
+        const description = program.rewardDescription?.trim() || 'Premio'
+        const [updated] = await tx.update(loyaltyCards).set({ points: sql`${loyaltyCards.points} - ${threshold}` })
+          .where(and(eq(loyaltyCards.id, card.id), eq(loyaltyCards.tenantId, tenantId))).returning()
+        await tx.insert(loyaltyTransactions).values({
+          tenantId, cardId: card.id, type: 'redeem', points: -threshold, balanceAfter: updated.points,
+          performedBy: request.user.id, note: description, requestId,
+        })
+        await tx.insert(auditLog).values({
+          tenantId, userId: request.user.id, eventType: 'loyalty_redeem', entityType: 'loyalty_card', entityId: card.id,
+          payload: { requestId, reward: description, pointsBefore: card.points, pointsAfter: updated.points },
+        })
+        return {
+          status: 200,
+          body: { card: scanCardView(updated), redeemed: { description }, reward: rewardView(updated.points, program), replay: false },
+          cardId: card.id,
+        }
+      })
+    } catch (e: any) {
+      // Same requestId committed by a concurrent request (unique index): answer with that redemption.
+      if (e?.code === '23505' || e?.cause?.code === '23505') {
+        const same = await replay()
+        if (same) return reply.send(same)
+      }
+      throw e
+    }
+
+    if (out.cardId) pushDispatcher.updateCard(out.cardId) // stamps go back on the pass; no notification (redemption)
+    return reply.code(out.status).send(out.body)
   })
 
   // ─── Manual adjustment (admin) ─────────────────────────────────────────────

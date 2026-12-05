@@ -8,7 +8,7 @@ import { QrScanner } from './QrScanner'
 import QRCode from 'qrcode'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { PassPreview } from './PassPreview'
-import { normalizeMxPhone, MAX_STAMPS, DEFAULT_STAMP_COLORS, STAMP_ICONS, DEFAULT_STAMP_ICON, getStampIcon,
+import { normalizeMxPhone, normalizeMemberCode, MAX_STAMPS, DEFAULT_STAMP_COLORS, STAMP_ICONS, DEFAULT_STAMP_ICON, getStampIcon,
   resolveNotifications, resolveNoticeSendHour, DEFAULT_NOTICE_SEND_HOUR, renderNotification, DEFAULT_NOTIFICATIONS, NOTIFICATION_VARIABLES, NOTIFICATION_MESSAGE_MAX,
   type LoyaltyNotifications, type NotificationContext } from '@storehub/schemas'
 
@@ -71,23 +71,51 @@ function ScannerTab({ token }: { token: string }) {
   const [phone, setPhone] = useState('')
   const [matches, setMatches] = useState<any[] | null>(null)
   const [searching, setSearching] = useState(false)
+  // Prize redemption: only with the code read from the card's QR (never after a phone lookup).
+  const [scannedCode, setScannedCode] = useState<string | null>(null)
+  const [redeemRequestId, setRedeemRequestId] = useState<string | null>(null) // set while confirming
+  const [redeeming, setRedeeming] = useState(false)
+  const [redeemed, setRedeemed] = useState<string | null>(null)
 
   async function handleScan(cardId: string, via: 'qr' | 'phone' = 'qr') {
     if (busy) return
     setBusy(true)
     setScanning(false)
     setError(null)
+    setRedeemRequestId(null)
+    setRedeemed(null)
     try {
       const res = await api('/api/admin/loyalty/scan', {
         method: 'POST', token, body: JSON.stringify({ cardId, via }),
       })
       setResult(res)
+      setScannedCode(via === 'qr' ? cardId : null)
       setMatches(null)
       if (via === 'phone') setPhone('')
     } catch (err: any) {
       setError(err.message ?? 'No se pudo registrar el escaneo')
     } finally {
       setBusy(false)
+    }
+  }
+
+  async function confirmRedeem() {
+    if (!scannedCode || !redeemRequestId || redeeming) return
+    setRedeeming(true)
+    setError(null)
+    try {
+      // Same requestId on a retry: the server answers with the first redemption instead of redeeming twice.
+      const res = await api('/api/admin/loyalty/redeem', {
+        method: 'POST', token, body: JSON.stringify({ code: scannedCode, requestId: redeemRequestId }),
+      })
+      setResult((prev: any) => ({ ...prev, card: res.card, reward: res.reward, reachedReward: res.reward?.available > 0 }))
+      setRedeemed(res.redeemed?.description ?? 'Premio')
+      setRedeemRequestId(null)
+    } catch (err: any) {
+      setError(err.message ?? 'No se pudo canjear el premio')
+      if (err?.status && err.status < 500) setRedeemRequestId(null) // definitive answer: close the confirmation
+    } finally {
+      setRedeeming(false)
     }
   }
 
@@ -174,16 +202,87 @@ function ScannerTab({ token }: { token: string }) {
             <p className="text-green-600 text-sm mt-1">+{result.earned} punto(s)</p>
           )}
           <p className="text-2xl font-bold text-gray-900 mt-3">{result.card.points} pts</p>
-          {result.reachedReward && (
-            <p className="mt-2 inline-block bg-green-50 text-green-700 rounded-full px-3 py-1 text-sm font-medium">
-              🎁 ¡Recompensa disponible!
+          {redeemed && (
+            <p className="mt-3 bg-green-50 text-green-800 rounded-lg px-3 py-2 text-sm font-medium" role="status">
+              🎁 Premio entregado: {redeemed}
             </p>
           )}
-          {!result.reachedReward && result.pointsToReward > 0 && (
+          {result.reward?.available > 0 && (
+            <RedeemBox
+              reward={result.reward}
+              customerName={result.card.customerName}
+              scannedCode={scannedCode}
+              confirming={!!redeemRequestId}
+              redeeming={redeeming}
+              onStart={() => { setError(null); setRedeemRequestId(crypto.randomUUID()) }}
+              onCancel={() => setRedeemRequestId(null)}
+              onConfirm={confirmRedeem}
+            />
+          )}
+          {!(result.reward?.available > 0) && !redeemed && result.pointsToReward > 0 && (
             <p className="text-gray-400 text-sm mt-2">Le faltan {result.pointsToReward} pts para la recompensa</p>
           )}
         </div>
       )}
+    </div>
+  )
+}
+
+/**
+ * Prize redemption in the scanner result. Only offered when the card was read from its QR: a phone lookup is not
+ * enough to give a product away. Cards whose QR still holds the card id (old passes) must update the pass first.
+ */
+function RedeemBox({ reward, customerName, scannedCode, confirming, redeeming, onStart, onCancel, onConfirm }: {
+  reward: { description: string | null; threshold: number | null; available: number }
+  customerName: string
+  scannedCode: string | null
+  confirming: boolean
+  redeeming: boolean
+  onStart: () => void
+  onCancel: () => void
+  onConfirm: () => void
+}) {
+  const prize = reward.description || 'Premio'
+  const count = reward.available === 1 ? '1 disponible' : `${reward.available} disponibles`
+  const prizes = reward.available === 1 ? '1 premio disponible' : `${reward.available} premios disponibles`
+  if (!scannedCode) {
+    return (
+      <p className="mt-3 bg-amber-50 text-amber-800 rounded-lg px-3 py-2 text-sm">
+        🎁 Tiene {prizes}. Para canjearlo, escanea el QR de su tarjeta.
+      </p>
+    )
+  }
+  if (!normalizeMemberCode(scannedCode)) {
+    return (
+      <p className="mt-3 bg-amber-50 text-amber-800 rounded-lg px-3 py-2 text-sm">
+        🎁 Tiene {prizes}, pero su tarjeta es de una versión anterior y no se puede canjear. Pide al cliente que la
+        actualice con &quot;Recuperar tarjeta&quot; en la página de registro.
+      </p>
+    )
+  }
+  if (!confirming) {
+    return (
+      <button onClick={onStart}
+        className="mt-3 w-full bg-green-600 text-white rounded-xl py-3 font-medium hover:bg-green-700">
+        🎁 Canjear: {prize} ({count})
+      </button>
+    )
+  }
+  return (
+    <div className="mt-3 border border-green-200 bg-green-50 rounded-xl p-3 text-left">
+      <p className="text-sm text-green-900">
+        ¿Entregar <strong>{prize}</strong> a {customerName}? Se descontarán {reward.threshold} sellos y no se puede deshacer.
+      </p>
+      <div className="flex gap-2 mt-3">
+        <button onClick={onConfirm} disabled={redeeming}
+          className="flex-1 bg-green-600 text-white rounded-lg py-2 text-sm font-medium hover:bg-green-700 disabled:opacity-50">
+          {redeeming ? 'Canjeando…' : 'Confirmar canje'}
+        </button>
+        <button onClick={onCancel} disabled={redeeming}
+          className="flex-1 bg-white border border-gray-200 text-gray-700 rounded-lg py-2 text-sm hover:bg-gray-50 disabled:opacity-50">
+          Cancelar
+        </button>
+      </div>
     </div>
   )
 }

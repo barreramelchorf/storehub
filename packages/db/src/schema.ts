@@ -335,10 +335,13 @@ export const loyaltyTransactions = pgTable('loyalty_transactions', {
   balanceAfter: integer('balance_after').notNull(),
   performedBy: uuid('performed_by').references(() => users.id),
   note: text('note'),
+  // Idempotency key sent by the panel (prize redemptions): one movement per key (migration 0036).
+  requestId: uuid('request_id'),
   createdAt: timestamp('created_at').notNull().defaultNow(),
 }, (t) => [
   index('loyalty_transactions_card_idx').on(t.cardId),
   index('loyalty_transactions_tenant_idx').on(t.tenantId),
+  uniqueIndex('loyalty_transactions_request_id_unique').on(t.requestId).where(sql`${t.requestId} IS NOT NULL`),
 ])
 
 // Apple Pass Registrations (dispositivos para push, requerido por el web service de Apple)

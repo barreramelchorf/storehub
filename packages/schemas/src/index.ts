@@ -261,6 +261,14 @@ export const loyaltyScanSchema = z.object({
   via: z.enum(['qr', 'phone']).default('qr'),
 })
 
+// Prize redemption: ONLY from the card's QR. `code` must be the member code the QR carries (the phone lookup never
+// returns it), so knowing a customer's phone number is not enough to redeem their prize. Old passes whose QR holds the
+// card UUID cannot redeem until the pass is updated. `requestId`: one random UUID per attempt (idempotency).
+export const loyaltyRedeemSchema = z.object({
+  code: z.string().trim().refine((v) => normalizeMemberCode(v) !== null, { message: 'Escanea el QR de la tarjeta para canjear el premio' }),
+  requestId: z.string().uuid({ message: 'requestId inválido' }),
+})
+
 // Manual points adjustment (admin) — note required for auditability
 export const loyaltyAdjustSchema = z.object({
   points: z.number().int().refine((n) => n !== 0, { message: 'El ajuste no puede ser 0' }),
