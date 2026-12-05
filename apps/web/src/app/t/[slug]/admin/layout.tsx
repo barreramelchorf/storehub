@@ -147,11 +147,24 @@ export default function TenantAdminLayout({ children }: { children: React.ReactN
     if (tenantName) document.title = `${tenantName} — Admin`
   }, [tenantName, pathname])
 
+  // Preload every menu section in the background once the panel is idle, so the first visit to each one
+  // does not wait for its code (Next only prefetches links visible on screen, and the mobile menu is
+  // hidden until opened). Runs before the early returns below (hooks must run on every render).
+  const navKey = nav.map(n => n.href).join('|')
+  useEffect(() => {
+    if (!token || !hydrated || isLoginPage || pathname.endsWith('/change-password') || nav.length === 0) return
+    const run = () => nav.forEach(n => router.prefetch(n.href))
+    const w = window as Window & { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number; cancelIdleCallback?: (id: number) => void }
+    if (w.requestIdleCallback) { const id = w.requestIdleCallback(run, { timeout: 3000 }); return () => w.cancelIdleCallback?.(id) }
+    const t = setTimeout(run, 1500); return () => clearTimeout(t)
+  }, [navKey, token, hydrated, isLoginPage, pathname, router])
+
   if (isLoginPage) return <>{children}</>
   if (!hydrated || !token) return null
 
   // Check if user must change password
   const isChangePasswordPage = pathname.endsWith('/change-password')
+
   const mustChangePassword = (() => {
     try {
       const payload = token.split('.')[1]
