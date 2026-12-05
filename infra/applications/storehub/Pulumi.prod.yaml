@@ -2,8 +2,8 @@ config:
   storehub:platformDomain: barreramelchorf.top
   # Max ms "Agregar a Wallet" shows "Preparando tu tarjeta…" (web WALLET_PENDING_MS, 1000-30000).
   storehub:walletPendingMs: "3000"
-  storehub:version: v0.47.7
-  storehub:migrationsVersion: v0.47.7
+  storehub:version: v0.47.8
+  storehub:migrationsVersion: v0.47.8
   storehub:logLevel: warn
   storehub:pointMock: "false"
   storehub:runSeed: "false"
