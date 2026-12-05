@@ -5,12 +5,14 @@ import { currentWalletPlatform } from '@/lib/wallet-platform'
 interface Props {
   appleUrl: string | null
   googleUrl: string | null
+  /** Max time in "Preparando…" (ms). Comes from WALLET_PENDING_MS via the server page; see lib/wallet-config.ts. */
+  pendingMs?: number
 }
 
 type Wallet = 'apple' | 'google'
 
-/** How long the button stays in "Preparando…" if the page never loses focus (desktop, a blocked download). */
-const PENDING_RESET_MS = 15000
+/** Fallback when no value is passed (same default as lib/wallet-config.ts). */
+const PENDING_RESET_MS = 6000
 
 /**
  * Shows only the wallet button that matches the visitor's device (iPhone ->
@@ -20,9 +22,9 @@ const PENDING_RESET_MS = 15000
  * Building the pass takes a few seconds on the server, so a tap shows
  * "Preparando tu tarjeta…" right away and ignores further taps (customers
  * thought the button did nothing and tapped again). It resets when the visitor
- * comes back to the page (Wallet sheet closed) or after PENDING_RESET_MS.
+ * comes back to the page (Wallet sheet closed) or after `pendingMs`.
  */
-export function WalletButtons({ appleUrl, googleUrl }: Props) {
+export function WalletButtons({ appleUrl, googleUrl, pendingMs = PENDING_RESET_MS }: Props) {
   const [platform] = useState(currentWalletPlatform)
   const [pending, setPending] = useState<Wallet | null>(null)
   const showApple = !!appleUrl && platform !== 'google'
@@ -31,7 +33,7 @@ export function WalletButtons({ appleUrl, googleUrl }: Props) {
   useEffect(() => {
     if (!pending) return
     const reset = () => setPending(null)
-    const timer = setTimeout(reset, PENDING_RESET_MS)
+    const timer = setTimeout(reset, pendingMs)
     // Back from the Wallet sheet / Google page: the browser shows this page again.
     const onVisible = () => { if (document.visibilityState === 'visible') setTimeout(reset, 1500) }
     document.addEventListener('visibilitychange', onVisible)
@@ -41,7 +43,7 @@ export function WalletButtons({ appleUrl, googleUrl }: Props) {
       document.removeEventListener('visibilitychange', onVisible)
       window.removeEventListener('pageshow', reset)
     }
-  }, [pending])
+  }, [pending, pendingMs])
 
   const onTap = (wallet: Wallet) => (e: React.MouseEvent<HTMLAnchorElement>) => {
     if (pending) { e.preventDefault(); return } // already on its way: ignore double taps

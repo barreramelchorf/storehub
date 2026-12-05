@@ -65,6 +65,7 @@ const app = createAppResources({
   tlsSecretName: config.getBoolean("useWildcardTls") ? "wildcard-tls" : undefined,
   ghcrToken,
   nextPublicApiUrl: config.get("nextPublicApiUrl") ?? "",
+  walletPendingMs: config.getNumber("walletPendingMs"),
   platformApiKey: config.requireSecret("platformApiKey"),
   defaultTenantSlug: config.get("defaultTenantSlug") ?? "",
   resendApiKey: config.getSecret("resendApiKey"),

@@ -19,6 +19,8 @@ export interface AppResourcesArgs {
   tlsSecretName?: string; // wildcard TLS secret name (config-driven via useWildcardTls)
   ghcrToken: pulumi.Input<string>;
   nextPublicApiUrl?: string;
+  /** Max ms the "Agregar a Wallet" button shows "Preparando…" (web WALLET_PENDING_MS). Unset = web default. */
+  walletPendingMs?: number;
   platformApiKey: pulumi.Input<string>;
   // worker is optional: falls back to the API's resources.
   containers: { api: { resources: any }; web: { resources: any }; migrate: { resources: any }; worker?: { resources: any } };
@@ -225,6 +227,8 @@ export function createAppResources(args: AppResourcesArgs) {
             env: [
               { name: "API_URL", value: pulumi.interpolate`http://${apiService.metadata.name}:3001` },
               { name: "NEXT_PUBLIC_API_URL", value: args.nextPublicApiUrl ?? "" },
+              // Read by the server at request time (not inlined at build), so each stack can set its own value.
+              ...(args.walletPendingMs !== undefined ? [{ name: "WALLET_PENDING_MS", value: String(args.walletPendingMs) }] : []),
               { name: "NEXT_PUBLIC_DOMAIN_MAP", value: (args.customDomains ?? []).map(cd => `${cd.host}=${cd.tenantSlug}`).join(',') },
               { name: "NEXT_PUBLIC_PLATFORM_HOST", value: args.ingressHost ?? `storehub.${args.platformDomain}` },
               { name: "HOSTNAME", value: "0.0.0.0" },

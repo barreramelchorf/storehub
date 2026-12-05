@@ -29,7 +29,7 @@ interface RecoverResult {
  * token is spent when the person presses the button (POST). That way email scanners
  * and browser prefetch can't burn the link before the customer sees it.
  */
-export function LoyaltyRecoverClient({ slug, token }: { slug: string; token: string }) {
+export function LoyaltyRecoverClient({ slug, token, walletPendingMs }: { slug: string; token: string; walletPendingMs?: number }) {
   const [checking, setChecking] = useState(true)
   const [firstName, setFirstName] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -159,7 +159,7 @@ export function LoyaltyRecoverClient({ slug, token }: { slug: string; token: str
       <p className="text-gray-500 mt-1 mb-1">Recuperamos tu tarjeta con tus puntos intactos.</p>
       <p className="text-2xl font-bold text-gray-900 mb-6">{result.points} pts</p>
 
-      <WalletButtons appleUrl={result.appleUrl} googleUrl={result.googleUrl} />
+      <WalletButtons appleUrl={result.appleUrl} googleUrl={result.googleUrl} pendingMs={walletPendingMs} />
 
       <div className="mt-6 text-left bg-gray-50 rounded-xl p-4">
         <p className="text-sm font-semibold text-gray-700 mb-2">¿Cómo guardarla?</p>
