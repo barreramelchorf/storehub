@@ -363,7 +363,7 @@ export async function buildGoogleSaveUrl(data: PassData, programId: string): Pro
 export async function updateGoogleObject(
   data: PassData,
   programId: string,
-  opts: { notify?: boolean; prizeEarned?: boolean; earned?: boolean; redeemed?: boolean } = {},
+  opts: { notify?: boolean; prizeEarned?: boolean; earned?: boolean; redeemed?: boolean; noticeText?: string } = {},
 ): Promise<GoogleObjectState | null> {
   const cfg = getGoogleConfig()
   if (!cfg) return null
@@ -383,7 +383,8 @@ export async function updateGoogleObject(
   // Visit notices (only from a real scan, never on a re-issue), with the program's texts:
   // the visit that reaches the reward sends the prize notice, other visits the visit notice, a redemption its own.
   // Google allows 3 notifying messages per pass per 24h (addOfferMessage degrades to TEXT).
-  const visitNotice = opts.redeemed ? data.notices?.redeem : opts.prizeEarned ? data.notices?.prize : opts.earned ? data.notices?.earn : null
+  // Scheduled notices (birthday, last visit) bring their own text.
+  const visitNotice = opts.noticeText || (opts.redeemed ? data.notices?.redeem : opts.prizeEarned ? data.notices?.prize : opts.earned ? data.notices?.earn : null)
   if (visitNotice) await addOfferMessage(obj.id, visitNotice, token)
   return state
 }

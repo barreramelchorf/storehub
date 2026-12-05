@@ -16,9 +16,9 @@ const TZ = 'America/Mexico_City'
 const today = localNow(new Date(), TZ)
 const birthdayToday = `1990-${String(today.month).padStart(2, '0')}-${String(today.day).padStart(2, '0')}`
 
-function runTick(): { programs: number; queued: number; skipped: number; delivered: Record<string, number> } {
+function runTick(extraEnv: Record<string, string> = {}): { programs: number; queued: number; skipped: number; delivered: Record<string, number> } {
   const out = execFileSync('npx', ['tsx', 'src/scripts/notices-tick.ts'], {
-    cwd: API_DIR, env: { ...process.env, DATABASE_URL, BUSINESS_TIMEZONE: TZ }, encoding: 'utf8',
+    cwd: API_DIR, env: { ...process.env, DATABASE_URL, BUSINESS_TIMEZONE: TZ, ...extraEnv }, encoding: 'utf8',
   })
   return JSON.parse(out.trim().split('\n').pop() as string)
 }
@@ -110,5 +110,25 @@ describe('avisos programados (worker)', () => {
     expect(r.body.inactive).toMatchObject({ sent: 2 })
     expect((await as(world().a, 'cashier').get(`/api/admin/loyalty/programs/${programId}/notice-stats`)).status).toBe(403)
     expect((await as(world().b).get(`/api/admin/loyalty/programs/${programId}/notice-stats`)).body.birthday).toMatchObject({ sent: 0 })
+  })
+})
+
+// Android (2026-12-05): with Google Wallet configured, cards that may be on Android also get scheduled notices
+// (same rule as campaigns). A throwaway service account: Google rejects its token, so nothing is really sent; what
+// matters here is who is selected.
+describe('avisos programados en Android', () => {
+  const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 })
+  const fakeGoogle = {
+    GOOGLE_WALLET_ISSUER_ID: '3388000000000000000', GOOGLE_WALLET_CLIENT_EMAIL: 'e2e@example.invalid',
+    GOOGLE_WALLET_PRIVATE_KEY: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+  }
+  it('sin iPhone pero abrió el enlace de Google: recibe el de cumpleaños; nunca lo abrió: se omite', async () => {
+    cards.E = await enroll('cumple-android')
+    cards.F = await enroll('cumple-nunca-abrio-google')
+    await sql`update loyalty_cards set birth_date = ${birthdayToday}, created_at = (now() at time zone 'UTC') - interval '20 days' where id in ${sql([cards.E, cards.F])}`
+    await sql`update loyalty_cards set google_link_opened_at = now() where id = ${cards.E}`
+    runTick(fakeGoogle)
+    expect((await logOf(cards.E)).map((x) => [x.kind, x.status])).toEqual([['birthday', 'sent']])
+    expect((await logOf(cards.F)).map((x) => [x.kind, x.status])).toEqual([['birthday', 'skipped_not_installed']])
   })
 })

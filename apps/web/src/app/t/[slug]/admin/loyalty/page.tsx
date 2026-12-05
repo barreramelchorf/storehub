@@ -1037,7 +1037,7 @@ function NotificationsSection({ value, onChange, example, sendHour, onSendHourCh
         <span className="text-xs text-gray-400">hora de la tienda</span>
       </label>
       <p className="text-xs text-gray-400 -mt-2">
-        Los avisos programados solo llegan a quien tiene la tarjeta instalada en su iPhone. En Android todavía no se envían.
+        Los avisos programados solo llegan a quien tiene la tarjeta instalada en su celular. En Android llegan como mensaje de la tarjeta (Google permite 3 avisos con notificación por tarjeta al día; los demás quedan en la tarjeta sin notificar).
       </p>
       {NOTIFICATION_ROWS.map(({ key, title, when, scheduled }) => {
         const item = value[key]

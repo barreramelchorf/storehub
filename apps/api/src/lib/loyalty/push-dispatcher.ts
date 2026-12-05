@@ -72,7 +72,7 @@ export async function sendCardUpdate(cardId: string, offer?: string | null, opts
     // Google: only when Android may have the card (never ruled out by a best-effort callback). A non-empty offer
     // comes from a campaign run -> notify Android via AddMessage. The answer also refreshes the install state.
     if (googleMaybeInstalled(card)) {
-      const state = await updateGoogleObject(data, card.programId, { notify: typeof offer === 'string' && offer.length > 0, prizeEarned: opts.prizeEarned, earned: opts.earned, redeemed: opts.redeemed }).catch(() => null)
+      const state = await updateGoogleObject(data, card.programId, { notify: typeof offer === 'string' && offer.length > 0, prizeEarned: opts.prizeEarned, earned: opts.earned, redeemed: opts.redeemed, noticeText: opts.noticeText }).catch(() => null)
       if (state) {
         await db.update(loyaltyCards).set({
           googleCheckedAt: new Date(),

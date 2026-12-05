@@ -142,6 +142,9 @@ describe('updateGoogleObject: avisos de visita con los textos del programa', () 
     expect(messages()).toEqual(['¡Ganaste Café!'])
     fakeGoogle(null); await updateGoogleObject(card as any, 'p1', { redeemed: true })
     expect(messages()).toEqual(['¡Disfruta tu Café!'])
+    // Scheduled notices (birthday, last visit) send their own text.
+    fakeGoogle(null); await updateGoogleObject(card as any, 'p1', { noticeText: '¡Feliz cumpleaños, Ana!' })
+    expect(messages()).toEqual(['¡Feliz cumpleaños, Ana!'])
   })
   it('aviso apagado (null) o re-emisión sin visita → no manda mensaje', async () => {
     fakeGoogle(null); await updateGoogleObject({ ...card, notices: { earn: null, prize: null, redeem: null } } as any, 'p1', { earned: true, prizeEarned: true })

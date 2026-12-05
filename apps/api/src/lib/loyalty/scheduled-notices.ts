@@ -4,16 +4,23 @@
  *
  * A tick (every 15 min) looks for cards that are due and records them in loyalty_notice_log, whose unique
  * key (card, kind, period) guarantees at most one notice per period: re-running the tick, retries or a
- * restarted worker never notify twice, and a tick after downtime catches up. Only installed cards
- * (an Apple device registration) get a notice; the rest are logged as skipped_not_installed.
- * Google Wallet doesn't tell us whether a pass was saved until save/delete callbacks are implemented,
- * so Android cards count as not installed for now.
+ * restarted worker never notify twice, and a tick after downtime catches up. Only cards a notice can reach get
+ * one (same rule as campaigns, lib/loyalty/install-state.ts: an iPhone registered, or Android not ruled out); the rest
+ * are logged as skipped_not_installed. On Android the text goes as a Google Wallet message.
  */
 import { db, loyaltyNoticeLog } from '@storehub/db'
 import { sql, eq, and } from 'drizzle-orm'
 import { resolveNotifications, resolveNoticeSendHour, renderNotification } from '@storehub/schemas'
 import { localNow, birthdayMonthDaysToday, birthdayPeriod, isBirthdayToday, isSendTime, type NoticeKind } from './scheduled-notices-logic.js'
 import { sendCardUpdate } from './push-dispatcher.js'
+import { getGoogleConfig } from './config.js'
+
+/** SQL (card alias `c`): a notice can reach the card. Twin of reachableSql in install-state-sql.ts. */
+function reachable() {
+  const apple = sql`exists (select 1 from apple_pass_registrations r where r.card_id = c.id)`
+  if (!getGoogleConfig()) return apple
+  return sql`(${apple} or c.google_link_opened_at is not null or c.google_has_users = true or c.google_checked_at is null)`
+}
 
 export const NOTICE_TIME_ZONE = process.env.BUSINESS_TIMEZONE ?? 'America/Mexico_City'
 
@@ -52,7 +59,7 @@ export async function runNoticesTick(opts: { enqueue: (job: NoticeJob) => Promis
       const days = birthdayMonthDaysToday(local)
       const match = sql.join(days.map((d) => sql`(extract(month from c.birth_date) = ${d.month} and extract(day from c.birth_date) = ${d.day})`), sql` or `)
       const rows = (await db.execute(sql`
-        select c.id, exists (select 1 from apple_pass_registrations r where r.card_id = c.id) as installed
+        select c.id, ${reachable()} as installed
         from loyalty_cards c
         where c.program_id = ${p.id} and c.status = 'active' and c.birth_date is not null and (${match})
           and not exists (select 1 from loyalty_notice_log l where l.card_id = c.id and l.kind = 'birthday' and l.period = ${period})`)) as unknown as Array<{ id: string; installed: boolean }>
@@ -66,7 +73,7 @@ export async function runNoticesTick(opts: { enqueue: (job: NoticeJob) => Promis
       // Period = local date of the last visit (enrollment if they never came): a new absence, a new period.
       const rows = (await db.execute(sql`
         select c.id, c.birth_date::text as birth_date,
-          exists (select 1 from apple_pass_registrations r where r.card_id = c.id) as installed,
+          ${reachable()} as installed,
           to_char((coalesce(c.last_scan_at, c.created_at) at time zone 'UTC') at time zone ${NOTICE_TIME_ZONE}, 'YYYY-MM-DD') as period
         from loyalty_cards c
         where c.program_id = ${p.id} and c.status = 'active'
