@@ -2,7 +2,8 @@
  * Per-program notification settings (admin "Notificaciones" section) and message rendering.
  * Shared by the API (what the passes send) and the admin panel (prefilled text + example).
  *
- * Sent today: `earn` (each counted visit) and `prize` (the visit that reaches the reward).
+ * Sent today: `earn` (each counted visit), `prize` (the visit that reaches the reward) and `redeem`
+ * (a prize handed over at the counter).
  * `birthday` and `inactive` are saved but NOT sent yet: they need the scheduled worker
  * (see TECH_DEBT "Lealtad — avisos programados").
  */
@@ -17,6 +18,7 @@ const item = z.object({ enabled: z.boolean(), message })
 export const loyaltyNotificationsSchema = z.object({
   earn: item.optional(),
   prize: item.optional(),
+  redeem: item.optional(),
   birthday: item.optional(),
   inactive: item.extend({ days: z.number().int().min(7).max(365) }).optional(),
   // Local hour (store time zone) when birthday / last-visit notices are sent. Default 10.
@@ -28,6 +30,7 @@ export interface NotificationSetting { enabled: boolean; message: string }
 export interface LoyaltyNotifications {
   earn: NotificationSetting
   prize: NotificationSetting
+  redeem: NotificationSetting
   birthday: NotificationSetting
   inactive: NotificationSetting & { days: number }
 }
@@ -35,6 +38,7 @@ export interface LoyaltyNotifications {
 export const DEFAULT_NOTIFICATIONS: LoyaltyNotifications = {
   earn: { enabled: true, message: '¡Gracias por tu visita! Llevas {progreso}.' },
   prize: { enabled: true, message: '¡Ganaste {premio}! Muestra tu tarjeta en caja para canjearlo.' },
+  redeem: { enabled: true, message: '¡Disfruta tu {premio}! Llevas {progreso} para el siguiente.' },
   birthday: { enabled: false, message: '¡Feliz cumpleaños, {nombre}! En {negocio} te esperamos para celebrarte.' },
   inactive: { enabled: false, days: 30, message: '{nombre}, ¡te extrañamos! Te faltan {faltan} para {premio}.' },
 }
@@ -66,7 +70,7 @@ export function resolveNotifications(raw: unknown): LoyaltyNotifications {
     const s = v[k] as Partial<LoyaltyNotifications[K]> | undefined
     return { ...d, ...(s ?? {}), message: s?.message?.trim() ? s.message.trim() : d.message }
   }
-  return { earn: pick('earn'), prize: pick('prize'), birthday: pick('birthday'), inactive: pick('inactive') }
+  return { earn: pick('earn'), prize: pick('prize'), redeem: pick('redeem'), birthday: pick('birthday'), inactive: pick('inactive') }
 }
 
 export interface NotificationContext {

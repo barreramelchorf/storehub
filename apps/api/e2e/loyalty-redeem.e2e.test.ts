@@ -235,6 +235,31 @@ describe('canje de premio (solo con el QR)', () => {
     expect(points).toBe(THRESHOLD)
   })
 
+  it('el canje manda el aviso "Al canjear el premio" (encendido por defecto) y respeta el apagado', async () => {
+    const lastNotice = async () => (await sql`select last_notice from loyalty_cards where id = ${cardId}`)[0].last_notice as string | null
+    const waitNotice = async (expected: string) => {
+      for (let i = 0; i < 40 && (await lastNotice())?.replace('\u200B', '') !== expected; i++) await new Promise((r) => setTimeout(r, 100))
+      return (await lastNotice())?.replace('\u200B', '')
+    }
+    const [{ notifications: saved }] = await sql`select notifications from loyalty_programs where id = ${programId}`
+    try {
+      await sql`update loyalty_programs set notifications = ${sql.json({})} where id = ${programId}`
+      await sql`update loyalty_cards set last_notice = null where id = ${cardId}`
+      await setPoints(THRESHOLD + 2)
+      expect((await redeem(memberCode)).status).toBe(200)
+      expect(await waitNotice('¡Disfruta tu Bebida gratis! Llevas 2 de 3 sellos para el siguiente.')).toBe('¡Disfruta tu Bebida gratis! Llevas 2 de 3 sellos para el siguiente.')
+
+      await sql`update loyalty_programs set notifications = ${sql.json({ redeem: { enabled: false, message: 'x' } })} where id = ${programId}`
+      await sql`update loyalty_cards set last_notice = 'antes' where id = ${cardId}`
+      await setPoints(THRESHOLD)
+      expect((await redeem(memberCode)).status).toBe(200)
+      await new Promise((r) => setTimeout(r, 1500))
+      expect(await lastNotice()).toBe('antes')
+    } finally {
+      await sql`update loyalty_programs set notifications = ${sql.json(saved ?? {})} where id = ${programId}`
+    }
+  })
+
   it('sin sesión no se puede canjear', async () => {
     const r = await publicOf(world().a).post('/api/admin/loyalty/redeem', { code: memberCode, requestId: randomUUID() })
     expect(r.status).toBe(401)

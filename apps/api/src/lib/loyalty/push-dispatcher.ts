@@ -29,7 +29,7 @@ import { nextNoticeValue } from '@storehub/schemas'
  * card's registered Apple devices. Prunes dead Apple tokens. Best-effort: never
  * throws (push failures must not break the caller's transaction).
  */
-export async function sendCardUpdate(cardId: string, offer?: string | null, opts: { prizeEarned?: boolean; earned?: boolean; noticeText?: string } = {}): Promise<void> {
+export async function sendCardUpdate(cardId: string, offer?: string | null, opts: { prizeEarned?: boolean; earned?: boolean; redeemed?: boolean; noticeText?: string } = {}): Promise<void> {
   try {
     const card = await db.query.loyaltyCards.findFirst({
       where: (c, { eq }) => eq(c.id, cardId),
@@ -64,8 +64,9 @@ export async function sendCardUpdate(cardId: string, offer?: string | null, opts
       await db.update(loyaltyCards).set({ lastNotice: value }).where(eq(loyaltyCards.id, cardId))
       data.lastNotice = value
     }
-    if (opts.earned) {
-      const text = opts.prizeEarned ? data.notices?.prize : data.notices?.earn
+    // A prize handed over at the counter: the "Al canjear el premio" notice, same field.
+    if (opts.earned || opts.redeemed) {
+      const text = opts.redeemed ? data.notices?.redeem : opts.prizeEarned ? data.notices?.prize : data.notices?.earn
       if (text) {
         const value = nextNoticeValue(card.lastNotice, text)
         await db.update(loyaltyCards).set({ lastNotice: value }).where(eq(loyaltyCards.id, cardId))
@@ -75,7 +76,7 @@ export async function sendCardUpdate(cardId: string, offer?: string | null, opts
 
     // Google: PATCH the object (safe no-op if unconfigured).
     // A non-empty offer comes from a campaign run -> notify Android via AddMessage.
-    await updateGoogleObject(data, card.programId, { notify: typeof offer === 'string' && offer.length > 0, prizeEarned: opts.prizeEarned, earned: opts.earned }).catch(() => false)
+    await updateGoogleObject(data, card.programId, { notify: typeof offer === 'string' && offer.length > 0, prizeEarned: opts.prizeEarned, earned: opts.earned, redeemed: opts.redeemed }).catch(() => false)
 
     // Apple: push to every registered device for this card.
     const regs = await db.query.applePassRegistrations.findMany({
@@ -120,7 +121,7 @@ export async function refreshProgramCards(programId: string): Promise<number> {
 
 export interface PushDispatcher {
   /** Immediate update for a single card (e.g. after a scan). Non-blocking. */
-  updateCard(cardId: string, offer?: string | null, opts?: { prizeEarned?: boolean; earned?: boolean }): void
+  updateCard(cardId: string, offer?: string | null, opts?: { prizeEarned?: boolean; earned?: boolean; redeemed?: boolean }): void
   /** Mass update for a campaign: update the offer field on all active cards. */
   runCampaign(campaignId: string): void
   /** Re-issue every active card of a program (look changed: colors, reward, QR format). */
@@ -130,7 +131,7 @@ export interface PushDispatcher {
 // ─── Option A: inline implementation (no worker) ─────────────────────────────
 
 class InlinePushDispatcher implements PushDispatcher {
-  updateCard(cardId: string, offer?: string | null, opts?: { prizeEarned?: boolean; earned?: boolean }): void {
+  updateCard(cardId: string, offer?: string | null, opts?: { prizeEarned?: boolean; earned?: boolean; redeemed?: boolean }): void {
     // Fire-and-forget in the same process, after the HTTP response is sent.
     setImmediate(() => { void sendCardUpdate(cardId, offer, opts) })
   }

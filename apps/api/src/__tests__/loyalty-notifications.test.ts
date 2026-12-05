@@ -4,9 +4,12 @@ import { resolveNotifications, renderNotification, nextNoticeValue, DEFAULT_NOTI
 const ctx = { customerName: 'Ana López', businessName: 'Café Demo', points: 3, rewardThreshold: 10, rewardDescription: 'Café gratis' }
 
 describe('avisos de lealtad', () => {
-  it('sin configuración: compra y premio encendidos, cumpleaños y última visita apagados', () => {
+  it('sin configuración: compra, premio y canje encendidos; cumpleaños y última visita apagados', () => {
     const n = resolveNotifications({})
-    expect([n.earn.enabled, n.prize.enabled, n.birthday.enabled, n.inactive.enabled]).toEqual([true, true, false, false])
+    expect([n.earn.enabled, n.prize.enabled, n.redeem.enabled, n.birthday.enabled, n.inactive.enabled]).toEqual([true, true, true, false, false])
+    // Programs saved before the redeem notice existed get it on with the default text.
+    expect(resolveNotifications({ earn: { enabled: false, message: 'x' } }).redeem).toEqual(DEFAULT_NOTIFICATIONS.redeem)
+    expect(renderNotification(n.redeem.message, { ...ctx, points: 6 })).toBe('¡Disfruta tu Café gratis! Llevas 6 de 10 sellos para el siguiente.')
     expect(n.inactive.days).toBe(30)
     expect(resolveNotifications(null)).toEqual(DEFAULT_NOTIFICATIONS)
   })
