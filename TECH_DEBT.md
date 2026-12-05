@@ -721,3 +721,15 @@ Pendientes a resolver en siguientes iteraciones.
   (`containers.worker`, opcional), límite del API en staging 300m → 250m.
 - 2026-12-04 21:2x: límites de CPU subidos (API 600m, web 500m, staging y prod). Entre 21:09 y 21:13 los pods de web
   de prod, con 200m, no contestaron su sonda de salud en 3 s (sin CPU); hubo peticiones sin respuesta.
+
+### PDFs públicos: caché y peso (2026-12-04)
+- Causa de "subí otro archivo con el mismo nombre y se sigue viendo el viejo": la ruta `/t/:slug/:doc.pdf` de la web
+  hacía `fetch` al API con la caché de datos de Next 14 (por defecto guarda la respuesta, hasta 2 MB, en cada pod hasta
+  que se reinicia). Arreglo: `dynamic = 'force-dynamic'` + `cache: 'no-store'`, y revalidación por ETag
+  (`If-None-Match` → 304). Prueba e2e `apps/api/e2e/documents.e2e.test.ts` (reproduce el defecto con la imagen de producción).
+- El API ahora responde 304 antes de abrir el archivo y manda `Content-Length` (progreso de descarga en el navegador).
+- `menu.pdf` de Xalli: 6.5 MB → 0.6 MB (Ghostscript 150 dpi + qpdf linealizado, mismo texto y diseño). 3-8 s → ~1.5 s.
+  Original respaldado en `~/storehub-backups/20261204-2211-prod-menu-pdf-original/` (y VPS).
+- Pendiente: los documentos `flyer` y (si no lo tiene) otros subidos antes de que existiera `content_hash` no mandan
+  ETag; se rellenan al volver a subir el archivo. Pendiente también: optimizar el PDF al subirlo (Ghostscript en la
+  imagen del API, ~50 MB más) o avisar en el panel cuando pese más de ~1 MB.
