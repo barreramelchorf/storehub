@@ -15,3 +15,6 @@ woncards*
 
 # Never version installed dependencies (pnpm symlinks under packages/* were tracked by mistake).
 **/node_modules/
+
+# Copied from node_modules at dev/build time (scripts/copy-zxing-wasm.mjs)
+apps/web/public/vendor/

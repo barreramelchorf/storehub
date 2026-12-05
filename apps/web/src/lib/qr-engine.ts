@@ -9,7 +9,10 @@
  *  - asks for the camera's highest resolution on desktops (4K ideal → a 2K webcam gives 2560x1440)
  *    and 1080p on phones (their back camera already reads well, and 4K costs battery),
  *  - continuous autofocus when the camera exposes it,
- *  - native `BarcodeDetector` (Chrome/Edge/Safari on supported OS) with a jsQR fallback,
+ *  - decoders, best first: native `BarcodeDetector` (Chrome/Edge on macOS, Android and ChromeOS only), then
+ *    ZXing compiled to WebAssembly (any browser: Chrome/Edge on Windows, Safari, Firefox), then jsQR if ZXing
+ *    cannot load. The ZXing .wasm is served from our own origin (/vendor/zxing, see scripts/copy-zxing-wasm.mjs),
+ *    never from a CDN,
  *  - several decode passes in rotation (full frame, the center region enlarged, the other
  *    decoder): a QR held at arm's length in front of a counter webcam is only ~100-150 px
  *    wide and slightly blurred; enlarging the center gives the decoders bigger modules.
@@ -17,7 +20,7 @@
  *  - an explicit camera choice (desktops often have several cameras).
  */
 
-export type QrDecoderName = 'native' | 'jsqr'
+export type QrDecoderName = 'native' | 'zxing' | 'jsqr'
 
 export interface QrEngineInfo {
   label: string
@@ -34,8 +37,8 @@ export interface QrEngineOptions {
   onInfo?: (info: QrEngineInfo) => void
   /** Specific camera (from `listCameras`). Falls back to the default if it is gone. */
   deviceId?: string | null
-  /** 'auto' = native BarcodeDetector when available, else jsQR. */
-  decoder?: 'auto' | 'jsqr'
+  /** 'auto' = native BarcodeDetector when available, else ZXing, else jsQR. */
+  decoder?: QrDecoderMode
   /** Ignore the same text again for this long (ms). */
   dedupeMs?: number
 }
@@ -43,6 +46,14 @@ export interface QrEngineOptions {
 export interface QrEngine {
   stop(): void
 }
+
+export type QrDecoderMode = 'auto' | 'zxing' | 'jsqr'
+
+/** zxing-wasm version whose reader .wasm is copied to public/ (query string = cache busting on upgrades). */
+export const ZXING_VERSION = '3.1.8'
+export const ZXING_WASM_URL = `/vendor/zxing/zxing_reader.wasm?v=${ZXING_VERSION}`
+/** ZXing decodes at most this wide (WebAssembly, several times faster than jsQR). */
+export const MAX_ZXING_DECODE_WIDTH = 1920
 
 /** The jsQR fallback decodes at most this wide (it is CPU-bound). */
 export const MAX_JS_DECODE_WIDTH = 1600
@@ -104,24 +115,24 @@ export interface QrPass {
 
 /**
  * Decode passes, run one per loop tick in rotation. With the native detector: the full frame (fast, any
- * position) and the center enlarged 2x (small QR held in front of the camera). Without it (Chrome on
- * Windows/Linux): jsQR on the whole frame (reduced to 1600 px wide) and on the center at full resolution and
- * enlarged. Chosen with a browser benchmark of synthetic webcam frames (2026-12-05, 168 frames: QR 60-200 px,
- * blur 0-3 px, tilt, low contrast, noise): native 60% → 71% read, jsQR 35% → 63%, vs the previous 1080p
- * single pass. A jsQR pass on top of the native ones added no read and cost ~50 ms. What still fails is heavy
- * blur (2-3 px): light and a steady hand, not software.
+ * position) and the center enlarged 2x (small QR held in front of the camera). ZXing and jsQR: the whole
+ * frame (reduced to their max width) and the center at full resolution and enlarged.
+ * Chosen with a browser benchmark of synthetic webcam frames (2026-12-05, 168 frames: QR 60-200 px, blur
+ * 0-3 px, tilt, low contrast, noise): native 60% → 71% read, jsQR 35% → 63%, vs the previous 1080p single
+ * pass. A jsQR pass on top of the native ones added no read and cost ~50 ms. What still fails is heavy blur
+ * (2-3 px): light and a steady hand, not software.
  */
-export function decodePasses(hasNative: boolean): QrPass[] {
-  if (hasNative) {
+export function decodePasses(engine: QrDecoderName): QrPass[] {
+  if (engine === 'native') {
     return [
       { decoder: 'native', region: 'full', scale: 1 },
       { decoder: 'native', region: 'center', scale: 2 },
     ]
   }
   return [
-    { decoder: 'jsqr', region: 'full', scale: 1 },
-    { decoder: 'jsqr', region: 'center', scale: 1 },
-    { decoder: 'jsqr', region: 'center', scale: 2 },
+    { decoder: engine, region: 'full', scale: 1 },
+    { decoder: engine, region: 'center', scale: 1 },
+    { decoder: engine, region: 'center', scale: 2 },
   ]
 }
 
@@ -150,11 +161,32 @@ export interface FrameSource {
 
 /** Runs decode passes on frames. Exported for the browser benchmark (same code as the scanner). */
 export interface PassRunner {
-  readonly hasNative: boolean
+  /** Best decoder available with the requested mode. */
+  readonly engine: QrDecoderName
   run(pass: QrPass, src: FrameSource): Promise<string | null>
 }
 
-export async function createPassRunner(mode: 'auto' | 'jsqr' = 'auto'): Promise<PassRunner> {
+type ZxingRead = (img: ImageData) => Promise<string | null>
+
+/** Loads the ZXing reader (WebAssembly from our own origin). Throws if it cannot be loaded. */
+async function loadZxing(): Promise<ZxingRead> {
+  const z = await import('zxing-wasm/reader')
+  await z.prepareZXingModule({
+    overrides: { locateFile: (path: string, prefix: string) => (path.endsWith('.wasm') ? ZXING_WASM_URL : prefix + path) },
+    fireImmediately: true,
+  })
+  return async (img) => {
+    const results = await z.readBarcodes(img, { formats: ['QRCode'], tryHarder: true, maxNumberOfSymbols: 1 })
+    const hit = results.find((r) => r.isValid && r.text)
+    return hit ? hit.text : null
+  }
+}
+
+/**
+ * mode 'auto': native → ZXing → jsQR, the first that works. 'zxing': ZXing → jsQR (skips the native detector,
+ * to test what Windows gets). 'jsqr': jsQR only.
+ */
+export async function createPassRunner(mode: QrDecoderMode = 'auto'): Promise<PassRunner> {
   let detector: { detect(src: unknown): Promise<{ rawValue?: string }[]> } | null = null
   const BD = (globalThis as any).BarcodeDetector
   if (mode === 'auto' && BD) {
@@ -163,6 +195,12 @@ export async function createPassRunner(mode: 'auto' | 'jsqr' = 'auto'): Promise<
       if (!formats || formats.includes('qr_code')) detector = new BD({ formats: ['qr_code'] })
     } catch { detector = null }
   }
+  let zxing: ZxingRead | null = null
+  if (!detector && mode !== 'jsqr') {
+    try { zxing = await loadZxing() } catch { zxing = null } // e.g. the .wasm could not be downloaded: use jsQR
+  }
+  const engine: QrDecoderName = detector ? 'native' : zxing ? 'zxing' : 'jsqr'
+
   const canvas = document.createElement('canvas')
   const ctx = canvas.getContext('2d', { willReadFrequently: true })
   if (!ctx) throw new Error('canvas 2d no disponible')
@@ -175,7 +213,7 @@ export async function createPassRunner(mode: 'auto' | 'jsqr' = 'auto'): Promise<
   }
 
   return {
-    get hasNative() { return detector !== null },
+    engine,
     async run(pass, src) {
       if (!src.width || !src.height) return null
       const r: Region = pass.region === 'full' ? { sx: 0, sy: 0, sw: src.width, sh: src.height } : centerRegion(src.width, src.height)
@@ -188,6 +226,12 @@ export async function createPassRunner(mode: 'auto' | 'jsqr' = 'auto'): Promise<
         draw(src, r, outputSize(r.sw, r.sh, pass.scale, MAX_NATIVE_DECODE_WIDTH))
         const codes = await detector.detect(canvas)
         return codes?.[0]?.rawValue || null
+      }
+      if (pass.decoder === 'zxing') {
+        if (!zxing) return null
+        const out = outputSize(r.sw, r.sh, pass.scale, MAX_ZXING_DECODE_WIDTH)
+        draw(src, r, out)
+        return zxing(ctx.getImageData(0, 0, out.w, out.h))
       }
       const out = outputSize(r.sw, r.sh, pass.scale, MAX_JS_DECODE_WIDTH)
       draw(src, r, out)
@@ -241,7 +285,7 @@ export async function startQrEngine(opts: QrEngineOptions): Promise<QrEngine> {
   try { await video.play() } catch { /* autoplay is allowed after the user gesture; ignore */ }
 
   let runner = await createPassRunner(mode)
-  let passes = decodePasses(runner.hasNative)
+  let passes = decodePasses(runner.engine)
   let tick = 0
   let stopped = false
   let timer: ReturnType<typeof setTimeout> | null = null
@@ -254,7 +298,7 @@ export async function startQrEngine(opts: QrEngineOptions): Promise<QrEngine> {
       label: track.label,
       width: video.videoWidth || s.width || 0,
       height: video.videoHeight || s.height || 0,
-      engine: runner.hasNative ? 'native' : 'jsqr',
+      engine: runner.engine,
       continuousFocus,
       deviceId: s.deviceId ?? null,
     })
@@ -277,10 +321,14 @@ export async function startQrEngine(opts: QrEngineOptions): Promise<QrEngine> {
         }
       }
     } catch {
-      // The native detector can throw on platforms that expose it without a backend:
-      // switch to jsQR-only passes for the rest of the session.
-      if (pass.decoder === 'native') {
-        try { runner = await createPassRunner('jsqr'); passes = decodePasses(false); publish() } catch { /* keep trying */ }
+      // A decoder that throws (the native detector on platforms that expose it without a backend, or ZXing
+      // failing at runtime) is replaced by the next one for the rest of the session: native → ZXing → jsQR.
+      if (pass.decoder !== 'jsqr') {
+        try {
+          runner = await createPassRunner(pass.decoder === 'native' ? 'zxing' : 'jsqr')
+          passes = decodePasses(runner.engine)
+          publish()
+        } catch { /* keep trying */ }
       }
     }
     if (stopped) return

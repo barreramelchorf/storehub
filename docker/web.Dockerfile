@@ -31,6 +31,8 @@ ENV NODE_ENV=production
 
 COPY --from=build /app/apps/web/.next/standalone ./
 COPY --from=build /app/apps/web/.next/static ./apps/web/.next/static
+# Static files served as-is (e.g. the ZXing WebAssembly file of the QR scanner).
+COPY --from=build /app/apps/web/public ./apps/web/public
 COPY docker/web-entrypoint.sh /app/entrypoint.sh
 RUN chmod +x /app/entrypoint.sh && chown -R node:node /app/apps/web/.next
 
