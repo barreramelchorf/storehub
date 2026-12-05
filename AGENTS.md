@@ -78,6 +78,18 @@ touches these flows, say so explicitly.
   hand-off. Cover the failure cases, not only the happy path. Create test data with `@loyalty-test.invalid`
   emails and delete it afterwards. What Compose cannot cover (real Apple/Google Wallet, real Mercado Pago)
   must be listed as not verified. Never test against staging or production.
+- **Tested in a real browser when the web can be affected.** API e2e tests alone are not enough: on
+  2026-12-04 a security fix (cache cleared on identity change, SEC-001) passed every API test and left the
+  admin dashboard stuck on "Cargando..." after any page reload with an open session. A browser pass is
+  required whenever the change touches `apps/web`, authentication, sessions/tokens, permissions, caching,
+  or the shape of an API response the web reads. Run it against the **production web image**
+  (`docker compose -f docker-compose.yml -f docker-compose.prod-image.yml up --build -d`; `next dev` behaves
+  differently, e.g. fetch caching) with the browser suite in `apps/web/e2e-browser` (`pnpm e2e:browser`).
+  Minimum cases: log in; open every menu section; **reload each section with the session open** and check it
+  does not stay on "Cargando..."; log out and log in as another user (no data from the first user, also with
+  a slow API response); a cashier only sees what its permissions allow; plus the screens your change touches.
+  Paste the results in the hand-off. Until the suite exists, a headless script with the same cases and its
+  output is acceptable.
 - **Assumptions about production:** a short list of what your change assumes about real data or usage
   (e.g. "no duplicate Point orders", "terminal never charges more than the total"), so the reviewer can
   verify it against production.
