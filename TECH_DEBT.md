@@ -733,3 +733,16 @@ Pendientes a resolver en siguientes iteraciones.
 - Pendiente: los documentos `flyer` y (si no lo tiene) otros subidos antes de que existiera `content_hash` no mandan
   ETag; se rellenan al volver a subir el archivo. Pendiente también: optimizar el PDF al subirlo (Ghostscript en la
   imagen del API, ~50 MB más) o avisar en el panel cuando pese más de ~1 MB.
+
+### Pases de Wallet: costo medido y capacidad (2026-12-05)
+- Con límites de CPU del API en 600m, firma nativa y cachés: pase de Apple = ~150 ms de CPU y ~260 ms dentro del
+  servidor (desde fuera ~0.9-1.0 s, de los cuales ~0.35-0.4 s son conexión/TLS); enlace de Google = ~80 ms de CPU,
+  1.2-2.1 s desde fuera. En frío (primera solicitud tras reiniciar el API): ~5 s para Apple.
+- Uso real en prod: ~1-3 tarjetas nuevas y ~6 escaneos al día (las 301 del 3-dic fueron la importación), 9 tarjetas con
+  iPhone (12 dispositivos). Cada escaneo con push hace que cada dispositivo pida el pase y el API lo arme completo.
+- Un pod del API (600m) sostiene ~3 pases/s. El riesgo no es el volumen diario sino las ráfagas (evento con muchos
+  alta de tarjetas a la vez, campaña masiva): 100 pases simultáneos ≈ 15 s de CPU.
+- Ideas, en orden: (1) precalentar al arrancar (renderizar las tiras de los programas activos y firmar un pase de
+  prueba) para quitar los ~5 s del primer pase tras cada despliegue; (2) caché corta del `.pkpass` por tarjeta+estado
+  para las consultas repetidas de Apple; (3) generar en el worker al crear/cambiar la tarjeta (opción B) solo si las
+  métricas muestran saturación del API por pases.
