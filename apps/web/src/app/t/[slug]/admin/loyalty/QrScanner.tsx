@@ -2,10 +2,20 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   startQrEngine, listCameras, cameraErrorMessage,
-  type QrEngine, type QrEngineInfo,
+  type QrEngine, type QrEngineInfo, type QrDecoderMode,
 } from '@/lib/qr-engine'
 
 const CAMERA_KEY = 'storehub.scanner.camera'
+/** Support/testing: force a decoder ('zxing' | 'jsqr'); anything else = automatic. */
+const DECODER_KEY = 'storehub.scanner.decoder'
+const ENGINE_LABEL = { native: 'lector del navegador', zxing: 'lector ZXing', jsqr: 'lector jsQR' } as const
+
+function savedDecoder(): QrDecoderMode {
+  try {
+    const v = typeof window === 'undefined' ? null : window.localStorage.getItem(DECODER_KEY)
+    return v === 'zxing' || v === 'jsqr' ? v : 'auto'
+  } catch { return 'auto' }
+}
 
 /**
  * Camera QR scanner for loyalty check-in (phone or desktop webcam).
@@ -38,6 +48,7 @@ export function QrScanner({ onScan, active }: { onScan: (text: string) => void; 
         const e = await startQrEngine({
           video,
           deviceId,
+          decoder: savedDecoder(),
           onCode: (text) => onScanRef.current(text),
           onInfo: (i) => { if (!cancelled) setInfo(i) },
         })
@@ -87,9 +98,15 @@ export function QrScanner({ onScan, active }: { onScan: (text: string) => void; 
             Con webcam: pide al cliente que ponga su QR de frente a la cámara, sin moverlo, con el brillo al
             máximo y sin reflejos. Si no lo lee, que lo acerque un poco.
           </p>
+          {info?.engine === 'jsqr' && (
+            <p className="text-xs text-amber-700 bg-amber-50 rounded-lg px-3 py-2 mt-2 text-center">
+              No se pudo cargar el lector rápido y el escáner usa uno más lento. Recarga la página; si sigue igual,
+              avisa a soporte.
+            </p>
+          )}
           {info && info.width > 0 && (
             <p className="text-[11px] text-gray-300 text-center mt-1">
-              {info.label || 'Cámara'} · {info.width}×{info.height} · {info.engine === 'native' ? 'lector del navegador' : 'lector jsQR'}
+              {info.label || 'Cámara'} · {info.width}×{info.height} · {ENGINE_LABEL[info.engine]}
             </p>
           )}
         </>

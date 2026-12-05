@@ -2,8 +2,10 @@ import { describe, it, expect } from 'vitest'
 import QRCode from 'qrcode'
 import {
   buildVideoConstraints, scaledSize, cameraErrorMessage, decodeRgba, MAX_JS_DECODE_WIDTH,
-  isLikelyMobile, centerRegion, outputSize, decodePasses, MAX_NATIVE_DECODE_WIDTH,
+  isLikelyMobile, centerRegion, outputSize, decodePasses, MAX_NATIVE_DECODE_WIDTH, ZXING_VERSION, ZXING_WASM_URL,
 } from '../qr-engine'
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 
 const CARD_ID = '3f2b8c1e-9a47-4d6b-8e15-72c0a9d4b6f1' // the pass QR encodes the card UUID
 
@@ -121,15 +123,17 @@ describe('región central y tamaño de salida', () => {
 
 describe('decodePasses', () => {
   it('con lector nativo: cuadro completo y centro ampliado', () => {
-    expect(decodePasses(true)).toEqual([
+    expect(decodePasses('native')).toEqual([
       { decoder: 'native', region: 'full', scale: 1 },
       { decoder: 'native', region: 'center', scale: 2 },
     ])
   })
-  it('sin lector nativo (Chrome en Windows): solo jsQR, completo y centro', () => {
-    const p = decodePasses(false)
-    expect(p.every((x) => x.decoder === 'jsqr')).toBe(true)
-    expect(p.map((x) => `${x.region}x${x.scale}`)).toEqual(['fullx1', 'centerx1', 'centerx2'])
+  it('sin lector nativo (Chrome en Windows): ZXing o jsQR, completo y centro', () => {
+    for (const engine of ['zxing', 'jsqr'] as const) {
+      const p = decodePasses(engine)
+      expect(p.every((x) => x.decoder === engine)).toBe(true)
+      expect(p.map((x) => `${x.region}x${x.scale}`)).toEqual(['fullx1', 'centerx1', 'centerx2'])
+    }
   })
   it('un QR chico que solo ocupa el centro se lee recortando el centro a resolución completa', async () => {
     // QR de 3 px/módulo dentro de un cuadro 2560x1440 gris: reducir el cuadro completo a 1600 px lo deja en ~1.9 px/módulo.
@@ -146,5 +150,23 @@ describe('decodePasses', () => {
     const crop = new Uint8ClampedArray(r.sw * r.sh * 4)
     for (let y = 0; y < r.sh; y++) crop.set(frame.subarray(((r.sy + y) * W + r.sx) * 4, ((r.sy + y) * W + r.sx + r.sw) * 4), y * r.sw * 4)
     expect(await decodeRgba(crop, r.sw, r.sh)).toBe('K7Q2M9XD')
+  })
+})
+
+describe('ZXing (lector para navegadores sin lector nativo, p. ej. Chrome en Windows)', () => {
+  const wasmPath = createRequire(import.meta.url).resolve('zxing-wasm/reader/zxing_reader.wasm')
+
+  it('la versión fija del código coincide con la instalada (si no, el navegador usaría un .wasm viejo en caché)', async () => {
+    const z = await import('zxing-wasm/reader')
+    expect(z.ZXING_WASM_VERSION).toBe(ZXING_VERSION)
+    expect(ZXING_WASM_URL).toBe(`/vendor/zxing/zxing_reader.wasm?v=${ZXING_VERSION}`)
+  })
+
+  it('lee el QR de una tarjeta (código de 8 caracteres) desde una imagen', async () => {
+    const z = await import('zxing-wasm/reader')
+    await z.prepareZXingModule({ overrides: { wasmBinary: readFileSync(wasmPath).buffer }, fireImmediately: true })
+    const png = await QRCode.toBuffer('K7Q2M9XD', { errorCorrectionLevel: 'M', scale: 3, margin: 4 })
+    const results = await z.readBarcodes(new Uint8Array(png), { formats: ['QRCode'], tryHarder: true, maxNumberOfSymbols: 1 })
+    expect(results.find((r) => r.isValid)?.text).toBe('K7Q2M9XD')
   })
 })

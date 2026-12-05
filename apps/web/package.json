@@ -3,8 +3,8 @@
   "version": "0.0.1",
   "private": true,
   "scripts": {
-    "dev": "next dev --port 3000",
-    "build": "next build",
+    "dev": "node scripts/copy-zxing-wasm.mjs && next dev --port 3000",
+    "build": "node scripts/copy-zxing-wasm.mjs && next build",
     "start": "next start",
     "test": "vitest run"
   },
@@ -25,7 +25,8 @@
     "recharts": "2.15.0",
     "tailwind-merge": "2.6.0",
     "zod": "3.24.1",
-    "zustand": "5.0.2"
+    "zustand": "5.0.2",
+    "zxing-wasm": "3.1.8"
   },
   "devDependencies": {
     "@types/node": "22.10.7",
