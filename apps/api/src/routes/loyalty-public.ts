@@ -5,6 +5,7 @@
  *  - GET  /api/public/loyalty/card/:id/apple.pkpass  → signed .pkpass download
  *  - GET  /api/public/loyalty/card/:id/google        → redirect to Google save URL
  */
+import { warnIfSlow } from '../lib/loyalty/slow-log.js'
 import type { FastifyInstance } from 'fastify'
 import crypto from 'node:crypto'
 import { db, loyaltyCards, loyaltyRecoveryTokens, loyaltyTransactions } from '@storehub/db'
@@ -395,7 +396,7 @@ export async function loyaltyPassRoutes(app: FastifyInstance) {
     if (!cardRow) return reply.code(404).send({ error: 'Tarjeta no encontrada' })
 
     const data = await buildPassData(cardRow)
-    const buffer = await buildApplePass(data)
+    const buffer = await warnIfSlow(request.log, 'apple.pkpass', { cardId: id }, () => buildApplePass(data))
     reply
       .header('Content-Type', 'application/vnd.apple.pkpass')
       .header('Content-Disposition', `attachment; filename="${cardRow.serialNumber}.pkpass"`)
@@ -417,7 +418,7 @@ export async function loyaltyPassRoutes(app: FastifyInstance) {
     if (!cardRow) return reply.code(404).send({ error: 'Tarjeta no encontrada' })
 
     const data = await buildPassData(cardRow)
-    const url = await buildGoogleSaveUrl(data, cardRow.programId)
+    const url = await warnIfSlow(request.log, 'google.save', { cardId: id }, () => buildGoogleSaveUrl(data, cardRow.programId))
     return reply.redirect(url)
   })
 }

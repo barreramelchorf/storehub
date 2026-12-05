@@ -32,6 +32,7 @@ import { loyaltyAppleWsRoutes } from './routes/loyalty-apple-ws.js'
 import { syncAllGoogleClasses } from './lib/loyalty/google-pass.js'
 import { resolveTenant } from './middleware/tenant.js'
 import { GENERAL_LIMIT, TRUST_PROXY, formatWait } from './lib/rate-limits.js'
+import { warmUpWallet } from './lib/loyalty/warmup.js'
 
 const app = Fastify({
   // Real client IP from X-Forwarded-For, trusted ONLY from the pod network (Traefik).
@@ -128,6 +129,10 @@ await app.register(async (tenantApp) => {
   await tenantApp.register(loyaltyPublicRoutes)
   await tenantApp.register(loyaltyAdminRoutes)
 })
+
+// Warm the wallet pass path BEFORE accepting traffic: the first pass in a fresh process takes ~5 s, and every new pod
+// (deploy, restart, autoscaler) would otherwise make a customer pay it. Never throws; capped at 25 s.
+await warmUpWallet(app.log)
 
 const port = Number(process.env.PORT ?? 3001)
 await app.listen({ port, host: '0.0.0.0' })

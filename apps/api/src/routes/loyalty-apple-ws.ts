@@ -8,6 +8,7 @@
  * the card by serialNumber (globally unique) and authenticate with the pass's
  * per-card authenticationToken via the "Authorization: ApplePass <token>" header.
  */
+import { warnIfSlow } from '../lib/loyalty/slow-log.js'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { db, loyaltyCards, applePassRegistrations } from '@storehub/db'
 import { eq, and } from 'drizzle-orm'
@@ -112,7 +113,7 @@ export async function loyaltyAppleWsRoutes(app: FastifyInstance) {
       programId: card.programId,
     }
     const data = await buildPassData(cardRow)
-    const buffer = await buildApplePass(data)
+    const buffer = await warnIfSlow(request.log, 'apple.ws.pass', { cardId: card.id }, () => buildApplePass(data))
     reply
       .header('Content-Type', 'application/vnd.apple.pkpass')
       .header('Last-Modified', new Date().toUTCString())
