@@ -424,7 +424,7 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
     return reply.code(204).send()
   })
 
-  // ─── Scan (check-in): +pointsPerVisit, once per business day ───────────────
+  // ─── Scan (check-in): +pointsPerVisit, once per business day; asks first when a prize is ready ─
   app.post('/api/admin/loyalty/scan', { preHandler: requirePermission('loyalty.scan') }, async (request, reply) => {
     const parsed = loyaltyScanSchema.safeParse(request.body)
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.errors[0]?.message ?? 'cardId inválido' })
@@ -484,6 +484,25 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
         }
       }
 
+      // Prize ready and a QR that can redeem it: record nothing yet and let the cashier choose between redeeming
+      // and adding a visit (one or the other, never both). Phone lookups and old UUID QRs cannot redeem, so they
+      // add the visit directly. With the daily cap reached (above) no visit is possible and only redeem is offered.
+      const reward = rewardView(card.points, program)
+      if (parsed.data.action === 'auto' && parsed.data.via === 'qr' && !isUuid && code && reward.available > 0) {
+        return {
+          status: 200,
+          body: {
+            card: scanCardView(card),
+            earned: 0,
+            alreadyScannedToday: false,
+            needsChoice: true,
+            reachedReward: true,
+            pointsToReward: pointsToReward(card.points, program.rewardThreshold),
+            reward,
+          },
+        }
+      }
+
       const earned = program.pointsPerVisit
       const [updated] = await tx.update(loyaltyCards).set({
         points: sql`${loyaltyCards.points} + ${earned}`,
@@ -498,6 +517,7 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
         note: parsed.data.via === 'phone' ? 'Visita por teléfono' : null,
       })
 
+      const prizeEarned = earnedPrizeNow(card.points, updated.points, program.rewardThreshold)
       return {
         status: 200,
         body: {
@@ -507,8 +527,10 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
           reachedReward: hasReachedReward(updated.points, program.rewardThreshold),
           pointsToReward: pointsToReward(updated.points, program.rewardThreshold),
           reward: rewardView(updated.points, program),
+          // This visit completed a prize: it can be redeemed from the next scan on, not in this one.
+          prizeEarnedNow: prizeEarned,
         },
-        push: { cardId: card.id, prizeEarned: earnedPrizeNow(card.points, updated.points, program.rewardThreshold) },
+        push: { cardId: card.id, prizeEarned },
       }
     })
 
