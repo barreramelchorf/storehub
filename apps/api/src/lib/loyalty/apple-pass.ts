@@ -19,6 +19,10 @@ import { fetchLogoBuffer } from './logo-url.js'
 import { stampState, rewardProgress, resolveStampColors } from '@storehub/schemas'
 import { renderAppleStrips, renderAppleIcons, renderAppleLogos } from './card-visuals.js'
 import { type PassData, DEFAULT_BRANDING, hexToRgb } from './pass-data.js'
+import { installNativePassSigning } from './fast-sign.js'
+
+// Sign passes with Node's native RSA instead of node-forge's JavaScript RSA (seconds → ms). See fast-sign.ts.
+installNativePassSigning()
 
 /**
  * A 1x1 transparent PNG used as a placeholder icon/logo when the program has
