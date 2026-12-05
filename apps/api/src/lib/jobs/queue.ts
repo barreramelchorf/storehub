@@ -5,7 +5,7 @@
  */
 import { PgBoss } from 'pg-boss'
 
-export interface QueueDefinition { name: string; retryLimit?: number; retryDelaySeconds?: number }
+export interface QueueDefinition { name: string; retryLimit?: number; retryDelaySeconds?: number; heartbeatSeconds?: number; expireInSeconds?: number }
 export interface JobHandlerContext { retryCount: number; retryLimit: number }
 
 export interface JobQueue {
@@ -16,8 +16,15 @@ export interface JobQueue {
   work<T extends object>(name: string, handler: (data: T, ctx: JobHandlerContext) => Promise<void>): Promise<void>
 }
 
-export function createPgBossQueue(opts: { connectionString: string; onError?: (err: unknown) => void }): JobQueue {
-  const boss = new PgBoss({ connectionString: opts.connectionString, schema: 'pgboss' })
+/**
+ * `producer: true` = the API: only sends jobs (no maintenance, no cron, small pool); the worker supervises and runs
+ * them. Both create the queues (idempotent) and apply their options, so a changed option reaches existing queues.
+ */
+export function createPgBossQueue(opts: { connectionString: string; onError?: (err: unknown) => void; producer?: boolean }): JobQueue {
+  const boss = new PgBoss({
+    connectionString: opts.connectionString, schema: 'pgboss',
+    ...(opts.producer ? { supervise: false, schedule: false, max: 2 } : {}),
+  })
   boss.on('error', (err) => opts.onError?.(err))
   const limits = new Map<string, number>()
   return {
@@ -25,7 +32,13 @@ export function createPgBossQueue(opts: { connectionString: string; onError?: (e
       await boss.start()
       for (const q of queues) {
         limits.set(q.name, q.retryLimit ?? 0)
-        await boss.createQueue(q.name, { retryLimit: q.retryLimit ?? 0, retryDelay: q.retryDelaySeconds ?? 30, retryBackoff: true })
+        const options = {
+          retryLimit: q.retryLimit ?? 0, retryDelay: q.retryDelaySeconds ?? 30, retryBackoff: true,
+          ...(q.heartbeatSeconds ? { heartbeatSeconds: q.heartbeatSeconds } : {}),
+          ...(q.expireInSeconds ? { expireInSeconds: q.expireInSeconds } : {}),
+        }
+        await boss.createQueue(q.name, options)
+        await boss.updateQueue(q.name, options)
       }
     },
     async stop() { await boss.stop({ graceful: true }) },

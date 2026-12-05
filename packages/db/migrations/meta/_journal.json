@@ -260,6 +260,13 @@
       "when": 1796430000000,
       "tag": "0036_add_loyalty_tx_request_id",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1796440000000,
+      "tag": "0037_loyalty_install_state",
+      "breakpoints": true
     }
   ]
 }

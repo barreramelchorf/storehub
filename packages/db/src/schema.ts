@@ -317,6 +317,14 @@ export const loyaltyCards = pgTable('loyalty_cards', {
   // Last visit notice shown on the Apple pass ("Último aviso", changeMessage '%@'). Saved at scan
   // time so any later re-issue shows the same text (no repeated or spurious notification).
   lastNotice: text('last_notice'),
+  // Google Wallet install state (migration 0037). The send rule only trusts what is certain (see
+  // lib/loyalty/install-state.ts): the Google object is created when the customer opens our "Agregar a Google Wallet"
+  // link, so a card whose link was never opened cannot be on Android. `googleHasUsers` (Google's own flag, from
+  // save/delete callbacks and the reconcile job) is for display only: callbacks are best-effort and may lag.
+  googleLinkOpenedAt: timestamp('google_link_opened_at'),
+  // New cards: false / now() (no Google object can exist yet). Rows from before 0037 keep NULL = not checked.
+  googleHasUsers: boolean('google_has_users').default(false),
+  googleCheckedAt: timestamp('google_checked_at').defaultNow(),
   createdAt: timestamp('created_at').notNull().defaultNow(),
 }, (t) => [
   index('loyalty_cards_tenant_idx').on(t.tenantId),
@@ -366,6 +374,9 @@ export const loyaltyCampaigns = pgTable('loyalty_campaigns', {
   status: loyaltyCampaignStatusEnum('status').notNull().default('pending'),
   targetCount: integer('target_count').notNull().default(0),
   sentCount: integer('sent_count').notNull().default(0),
+  // Resume point of a send in the worker (cards go in id order): a restart continues after this card instead of
+  // notifying the same customers again (migration 0037).
+  cursorCardId: uuid('cursor_card_id'),
   createdBy: uuid('created_by').notNull().references(() => users.id),
   createdAt: timestamp('created_at').notNull().defaultNow(),
 }, (t) => [

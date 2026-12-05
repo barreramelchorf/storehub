@@ -59,7 +59,9 @@ describe('classFieldsDiffer', () => {
   it('detecta nombre, programa, color y logo', () => {
     expect(classFieldsDiffer({ ...desired(), issuerName: 'Otro', hexBackgroundColor: '#000000' }, desired()))
       .toEqual(['issuerName', 'hexBackgroundColor'])
-    expect(classFieldsDiffer({}, desired())).toEqual(['issuerName', 'programName', 'hexBackgroundColor', 'programLogo'])
+    expect(classFieldsDiffer({}, desired())).toEqual(['issuerName', 'programName', 'hexBackgroundColor', 'programLogo', 'callbackOptions'])
+    // The save/delete callback URL is ours: a class without it (or with another URL) gets it on the next sync.
+    expect(classFieldsDiffer({ ...desired(), callbackOptions: { url: 'https://otro/cb' } }, desired())).toEqual(['callbackOptions'])
   })
 })
 

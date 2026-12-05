@@ -10,7 +10,7 @@
  *  - GET      /api/admin/loyalty/campaigns/:id      loyalty.manage
  */
 import type { FastifyInstance } from 'fastify'
-import { getWebServiceBaseUrl } from '../lib/loyalty/config.js'
+import { getWebServiceBaseUrl, getGoogleConfig } from '../lib/loyalty/config.js'
 import { logoUrlProblem } from '../lib/loyalty/logo-url.js'
 import { syncGoogleClassSafely } from '../lib/loyalty/google-pass.js'
 import { db, loyaltyPrograms, loyaltyCards, loyaltyTransactions, loyaltyCampaigns, applePassRegistrations, loyaltyRecoveryTokens, auditLog } from '@storehub/db'
@@ -22,6 +22,8 @@ import { authenticate } from '../middleware/auth.js'
 import { requirePermission } from '../middleware/permissions.js'
 import { canEarnToday, hasReachedReward, pointsToReward, countScansOnBusinessDay } from '../lib/loyalty/scan-logic.js'
 import { pushDispatcher } from '../lib/loyalty/push-dispatcher.js'
+import { countReachable } from '../lib/loyalty/campaigns.js'
+import { installView } from '../lib/loyalty/install-state.js'
 
 /** Whether a program edit changes what the customer sees on the pass. */
 function passLookChanged(
@@ -126,7 +128,7 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
     }).where(and(eq(loyaltyPrograms.id, id), eq(loyaltyPrograms.tenantId, request.tenant.id))).returning()
     if (!updated) return reply.code(404).send({ error: 'Programa no encontrado' })
     void syncGoogleClassSafely(updated.id, request.log)
-    if (passLookChanged(before, updated)) pushDispatcher.refreshProgram(updated.id)
+    if (passLookChanged(before, updated)) pushDispatcher.refreshProgram(updated.id).catch((err) => request.log.error({ err }, 'no se pudo encolar el reenvío de tarjetas'))
     return updated
   })
 
@@ -165,7 +167,7 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
         notifications: data.notifications,
       }).where(eq(loyaltyPrograms.id, existing.id)).returning()
       void syncGoogleClassSafely(updated.id, request.log)
-      if (passLookChanged(existing, updated)) pushDispatcher.refreshProgram(updated.id)
+      if (passLookChanged(existing, updated)) pushDispatcher.refreshProgram(updated.id).catch((err) => request.log.error({ err }, 'no se pudo encolar el reenvío de tarjetas'))
       return updated
     }
     const [created] = await db.insert(loyaltyPrograms).values({
@@ -186,11 +188,17 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
 
   // ─── Cards ───────────────────────────────────────────────────────────────
   app.get('/api/admin/loyalty/cards', { preHandler: requirePermission('loyalty.manage') }, async (request) => {
-    const { page = '1', pageSize = '30', search, program } = request.query as Record<string, string>
-    const limit = Math.min(Number(pageSize), 100)
-    const offset = (Number(page) - 1) * limit
-    const items = await db.query.loyaltyCards.findMany({
-      where: (c, { eq, and, or, ilike }) => {
+    const { page = '1', pageSize = '30', search, program, installed } = request.query as Record<string, string>
+    const limit = Math.min(Math.max(Math.floor(Number(pageSize)) || 30, 1), 100)
+    const offset = (Math.max(Math.floor(Number(page)) || 1, 1) - 1) * limit
+    const googleOn = !!getGoogleConfig()
+    const rows = await db.query.loyaltyCards.findMany({
+      // Never the pass auth token or serial number (credentials of the Apple web service).
+      columns: { authToken: false, serialNumber: false },
+      extras: (c, { sql }) => ({
+        appleDevices: sql<number>`(select count(*)::int from apple_pass_registrations r where r.card_id = ${c.id})`.as('apple_devices'),
+      }),
+      where: (c, { eq, and, or, ilike, sql }) => {
         const conds = [eq(c.tenantId, request.tenant.id)]
         if (program) conds.push(eq(c.programId, program))
         if (search) {
@@ -200,12 +208,22 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
             ilike(c.customerEmail, `%${search}%`),
           )!)
         }
+        // Same rule as the panel badges (installView): yes = an iPhone registered or Google says it has users;
+        // no = neither, and Google already asked (cards not checked yet are only listed under "all").
+        const apple = sql`exists (select 1 from apple_pass_registrations r where r.card_id = ${c.id})`
+        const android = googleOn ? sql`${c.googleHasUsers} = true` : sql`false`
+        if (installed === 'yes') conds.push(sql`(${apple} or ${android})`)
+        if (installed === 'no') {
+          conds.push(sql`not (${apple} or ${android})`)
+          if (googleOn) conds.push(sql`${c.googleCheckedAt} is not null`)
+        }
         return and(...conds)
       },
       with: { program: { columns: { id: true, name: true } } },
       orderBy: (c, { desc }) => [desc(c.createdAt)],
       limit, offset,
     })
+    const items = rows.map((r) => ({ ...r, install: installView(r) }))
     return { items, page: Number(page), pageSize: limit }
   })
 
@@ -263,6 +281,7 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
       ...safe,
       prizesAvailable: threshold && threshold > 0 ? Math.floor(card.points / threshold) : 0,
       appleDevices: devices,
+      install: installView({ ...card, appleDevices: devices }),
       transactions: {
         items: rows.map(({ performer, ...t }) => ({
           ...t,
@@ -672,10 +691,9 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
     }
     if (!program) return reply.code(409).send({ error: 'Especifica el programa de la campaña' })
 
-    // Target count = active cards of this program.
-    const [{ count }] = await db.select({ count: sql<number>`count(*)::int` })
-      .from(loyaltyCards)
-      .where(and(eq(loyaltyCards.programId, program.id), eq(loyaltyCards.status, 'active')))
+    // Target = active cards a notice can reach (an iPhone registered, or Android not ruled out). The worker counts
+    // again when it starts sending.
+    const { reachable } = await countReachable(program.id)
 
     const [campaign] = await db.insert(loyaltyCampaigns).values({
       tenantId,
@@ -683,13 +701,28 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
       message: parsed.data.message,
       expiresAt: parsed.data.expiresAt ? new Date(parsed.data.expiresAt) : null,
       status: 'pending',
-      targetCount: count ?? 0,
+      targetCount: reachable,
       createdBy: request.user.id,
     }).returning()
 
-    // Kick off the mass update (background, rate-limited, resumable).
-    pushDispatcher.runCampaign(campaign.id)
+    // The worker sends it (rate-limited, resumable). If it cannot even be queued, say so instead of leaving it pending.
+    try {
+      await pushDispatcher.runCampaign(campaign.id)
+    } catch (err) {
+      request.log.error({ err, campaignId: campaign.id }, 'no se pudo encolar la campaña')
+      await db.update(loyaltyCampaigns).set({ status: 'failed' }).where(eq(loyaltyCampaigns.id, campaign.id))
+      return reply.code(503).send({ error: 'No se pudo programar el envío. Intenta de nuevo en un momento.' })
+    }
 
     return reply.code(201).send(campaign)
+  })
+
+  // How many cards a campaign of this program would reach now (shown before sending).
+  app.get('/api/admin/loyalty/campaigns/audience', { preHandler: requirePermission('loyalty.manage') }, async (request, reply) => {
+    const { program: programId } = request.query as { program?: string }
+    const programs = await db.query.loyaltyPrograms.findMany({ where: (p, { eq }) => eq(p.tenantId, request.tenant.id), columns: { id: true } })
+    const program = programId ? programs.find((p) => p.id === programId) : programs.length === 1 ? programs[0] : undefined
+    if (!program) return reply.code(409).send({ error: 'Especifica el programa' })
+    return countReachable(program.id)
   })
 }
