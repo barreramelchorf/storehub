@@ -149,14 +149,21 @@ export function createAppResources(args: AppResourcesArgs) {
         metadata: { labels: apiLabels },
         spec: {
           serviceAccountName: "storehub-api",
+          terminationGracePeriodSeconds: 40, // preStop 10 s + up to 30 s to finish requests
           containers: [{
             name: "api",
             image: args.apiImage,
             imagePullPolicy: "Always",
             ports: [{ containerPort: 3001 }],
             envFrom,
-            livenessProbe: { httpGet: { path: "/health", port: 3001 }, initialDelaySeconds: 10, periodSeconds: 30 },
-            readinessProbe: { httpGet: { path: "/health", port: 3001 }, initialDelaySeconds: 5, periodSeconds: 10 },
+            // startupProbe gates the other probes until the server answers; then readiness checks often
+            // so a new pod gets traffic as soon as it is ready (not on a fixed delay).
+            startupProbe: { httpGet: { path: "/health", port: 3001 }, periodSeconds: 2, timeoutSeconds: 3, failureThreshold: 30 },
+            livenessProbe: { httpGet: { path: "/health", port: 3001 }, periodSeconds: 30, timeoutSeconds: 3 },
+            readinessProbe: { httpGet: { path: "/health", port: 3001 }, periodSeconds: 5, timeoutSeconds: 3 },
+            // On shutdown, keep serving ~10 s so Traefik stops routing here before the process exits.
+            // Without it, requests already sent to a terminating pod got 502/504 on every rollout.
+            lifecycle: { preStop: { exec: { command: ["sleep", "10"] } } },
             resources: args.containers.api.resources,
           }],
           imagePullSecrets: [{ name: "ghcr-secret" }],
@@ -209,6 +216,7 @@ export function createAppResources(args: AppResourcesArgs) {
       template: {
         metadata: { labels: webLabels },
         spec: {
+          terminationGracePeriodSeconds: 40, // preStop 10 s + up to 30 s to finish requests
           containers: [{
             name: "web",
             image: args.webImage,
@@ -221,8 +229,16 @@ export function createAppResources(args: AppResourcesArgs) {
               { name: "NEXT_PUBLIC_PLATFORM_HOST", value: args.ingressHost ?? `storehub.${args.platformDomain}` },
               { name: "HOSTNAME", value: "0.0.0.0" },
             ],
-            livenessProbe: { httpGet: { path: "/api/health", port: 3000 }, initialDelaySeconds: 15, periodSeconds: 30 },
-            readinessProbe: { httpGet: { path: "/api/health", port: 3000 }, initialDelaySeconds: 10, periodSeconds: 10 },
+            // startupProbe renders a real page, not the trivial /api/health: the first renders after a start
+            // are slow (seconds) while Node warms up, and that is what users hit. The panel login page renders
+            // for any slug without calling the API (the landing "/" does call it and takes 3-5 s even warm).
+            // Until it answers within 5 s the pod gets no traffic (up to 60 s; 2xx/3xx count as success).
+            startupProbe: { httpGet: { path: "/t/startup-probe/admin/login", port: 3000 }, periodSeconds: 2, timeoutSeconds: 5, failureThreshold: 30 },
+            livenessProbe: { httpGet: { path: "/api/health", port: 3000 }, periodSeconds: 30, timeoutSeconds: 3 },
+            readinessProbe: { httpGet: { path: "/api/health", port: 3000 }, periodSeconds: 5, timeoutSeconds: 3 },
+            // On shutdown, keep serving ~10 s so Traefik stops routing here before the process exits.
+            // Without it, requests already sent to a terminating pod got 502/504 on every rollout.
+            lifecycle: { preStop: { exec: { command: ["sleep", "10"] } } },
             resources: args.containers.web.resources,
           }],
           imagePullSecrets: [{ name: "ghcr-secret" }],
