@@ -609,7 +609,8 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
       throw e
     }
 
-    if (out.cardId) pushDispatcher.updateCard(out.cardId) // stamps go back on the pass; no notification (redemption)
+    // Stamps go back on the pass, with the "Al canjear el premio" notice when the program has it on.
+    if (out.cardId) pushDispatcher.updateCard(out.cardId, undefined, { redeemed: true })
     return reply.code(out.status).send(out.body)
   })
 

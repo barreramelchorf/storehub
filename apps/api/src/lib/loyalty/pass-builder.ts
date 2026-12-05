@@ -117,6 +117,7 @@ export async function buildPassData(card: CardRow, offer?: string | null): Promi
   const notices = {
     earn: settings.earn.enabled ? renderNotification(settings.earn.message, ctx) : null,
     prize: settings.prize.enabled ? renderNotification(settings.prize.message, ctx) : null,
+    redeem: settings.redeem.enabled ? renderNotification(settings.redeem.message, ctx) : null,
   }
 
   return {

@@ -951,6 +951,7 @@ type NotifKey = keyof LoyaltyNotifications
 const NOTIFICATION_ROWS: { key: NotifKey; title: string; when: string; scheduled?: boolean }[] = [
   { key: 'earn', title: 'Al comprar', when: 'Cada visita que suma puntos.' },
   { key: 'prize', title: 'Al alcanzar la recompensa', when: 'La visita con la que llega a la meta.' },
+  { key: 'redeem', title: 'Al canjear el premio', when: 'Cuando se le entrega su premio en caja.' },
   { key: 'birthday', title: 'Cumpleaños', when: 'El día de su cumpleaños (si lo dio al registrarse).', scheduled: true },
   { key: 'inactive', title: 'Recordatorio de última visita', when: 'Cuando no viene en cierto número de días.', scheduled: true },
 ]

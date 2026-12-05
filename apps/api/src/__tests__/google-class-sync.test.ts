@@ -130,7 +130,7 @@ describe('updateGoogleObject: avisos de visita con los textos del programa', () 
   const card = {
     cardId: 'c1', memberCode: 'ABCD2345', serialNumber: 's1', authToken: 't', programName: 'P', businessName: 'Xalli',
     points: 4, rewardThreshold: 10, rewardDescription: 'Café', customerName: 'Ana', branding: {},
-    notices: { earn: 'Llevas 4 de 10 sellos', prize: '¡Ganaste Café!' },
+    notices: { earn: 'Llevas 4 de 10 sellos', prize: '¡Ganaste Café!', redeem: '¡Disfruta tu Café!' },
   }
   const messages = () => calls.filter((c) => c.url.endsWith('/addMessage')).map((c) => c.body.message.body)
   it('visita normal → aviso de visita; la que llega a la meta → aviso de premio', async () => {
@@ -138,9 +138,13 @@ describe('updateGoogleObject: avisos de visita con los textos del programa', () 
     expect(messages()).toEqual(['Llevas 4 de 10 sellos'])
     fakeGoogle(null); await updateGoogleObject(card as any, 'p1', { earned: true, prizeEarned: true })
     expect(messages()).toEqual(['¡Ganaste Café!'])
+    fakeGoogle(null); await updateGoogleObject(card as any, 'p1', { redeemed: true })
+    expect(messages()).toEqual(['¡Disfruta tu Café!'])
   })
   it('aviso apagado (null) o re-emisión sin visita → no manda mensaje', async () => {
-    fakeGoogle(null); await updateGoogleObject({ ...card, notices: { earn: null, prize: null } } as any, 'p1', { earned: true, prizeEarned: true })
+    fakeGoogle(null); await updateGoogleObject({ ...card, notices: { earn: null, prize: null, redeem: null } } as any, 'p1', { earned: true, prizeEarned: true })
+    expect(messages()).toEqual([])
+    fakeGoogle(null); await updateGoogleObject({ ...card, notices: { earn: null, prize: null, redeem: null } } as any, 'p1', { redeemed: true })
     expect(messages()).toEqual([])
     fakeGoogle(null); await updateGoogleObject(card as any, 'p1')
     expect(messages()).toEqual([])

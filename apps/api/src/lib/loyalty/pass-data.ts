@@ -53,7 +53,7 @@ export interface PassData {
    * Rendered notification texts from the program settings; null = that notice is off.
    * earn = each counted visit, prize = the visit that reaches the reward.
    */
-  notices?: { earn: string | null; prize: string | null }
+  notices?: { earn: string | null; prize: string | null; redeem: string | null }
   /** Last visit notice saved on the card (Apple "Último aviso" field). */
   lastNotice?: string | null
   /** When true, the pass is voided/revoked (Apple voided:true, Google EXPIRED). */
