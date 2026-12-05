@@ -77,7 +77,8 @@ function ScannerTab({ token }: { token: string }) {
   const [redeeming, setRedeeming] = useState(false)
   const [redeemed, setRedeemed] = useState<string | null>(null)
 
-  async function handleScan(cardId: string, via: 'qr' | 'phone' = 'qr') {
+  // action 'earn' = the cashier chose "Sumar visita" on a card with a prize (a visit OR a redemption, never both).
+  async function handleScan(cardId: string, via: 'qr' | 'phone' = 'qr', action: 'auto' | 'earn' = 'auto') {
     if (busy) return
     setBusy(true)
     setScanning(false)
@@ -86,7 +87,7 @@ function ScannerTab({ token }: { token: string }) {
     setRedeemed(null)
     try {
       const res = await api('/api/admin/loyalty/scan', {
-        method: 'POST', token, body: JSON.stringify({ cardId, via }),
+        method: 'POST', token, body: JSON.stringify({ cardId, via, action }),
       })
       setResult(res)
       setScannedCode(via === 'qr' ? cardId : null)
@@ -194,9 +195,11 @@ function ScannerTab({ token }: { token: string }) {
 
       {result && (
         <div className="bg-white rounded-xl border border-gray-100 p-5 text-center">
-          <div className="text-3xl mb-2">{result.alreadyScannedToday ? '🕐' : '✅'}</div>
+          <div className="text-3xl mb-2">{result.needsChoice ? '🎁' : result.alreadyScannedToday ? '🕐' : '✅'}</div>
           <h3 className="font-bold text-gray-800">{result.card.customerName}</h3>
-          {result.alreadyScannedToday ? (
+          {result.needsChoice ? (
+            <p className="text-green-700 text-sm mt-1">{redeemed ? 'Premio canjeado; no se sumó visita' : 'Tiene premio: canjéalo o suma la visita'}</p>
+          ) : result.alreadyScannedToday ? (
             <p className="text-amber-600 text-sm mt-1">{result.message ?? 'Ya se registró una visita hoy'}</p>
           ) : (
             <p className="text-green-600 text-sm mt-1">+{result.earned} punto(s)</p>
@@ -207,7 +210,8 @@ function ScannerTab({ token }: { token: string }) {
               🎁 Premio entregado: {redeemed}
             </p>
           )}
-          {result.reward?.available > 0 && (
+          {/* Redeem only when this scan added no visit (prize choice or daily cap reached): one or the other. */}
+          {result.earned === 0 && result.reward?.available > 0 && (
             <RedeemBox
               reward={result.reward}
               customerName={result.card.customerName}
@@ -219,6 +223,18 @@ function ScannerTab({ token }: { token: string }) {
               onConfirm={confirmRedeem}
             />
           )}
+          {result.needsChoice && !redeemed && !redeemRequestId && scannedCode && (
+            <button onClick={() => handleScan(scannedCode, 'qr', 'earn')} disabled={busy}
+              className="mt-2 w-full bg-white border border-gray-300 text-gray-800 rounded-xl py-3 font-medium hover:bg-gray-50 disabled:opacity-50">
+              ➕ Sumar visita y guardar el premio
+            </button>
+          )}
+          {result.earned > 0 && result.reward?.available > 0 && (
+            <p className="mt-3 bg-amber-50 text-amber-800 rounded-lg px-3 py-2 text-sm" role="status">
+              {result.prizeEarnedNow ? '🎉 ¡Completó su tarjeta! ' : '🎁 '}
+              {nextVisitPrizeText(result.reward, scannedCode)}
+            </p>
+          )}
           {!(result.reward?.available > 0) && !redeemed && result.pointsToReward > 0 && (
             <p className="text-gray-400 text-sm mt-2">Le faltan {result.pointsToReward} pts para la recompensa</p>
           )}
@@ -226,6 +242,16 @@ function ScannerTab({ token }: { token: string }) {
       )}
     </div>
   )
+}
+
+/** After a visit: the prize is redeemed from the next scan of the card's QR, never in the same visit. */
+function nextVisitPrizeText(reward: { description: string | null; available: number }, scannedCode: string | null) {
+  const prize = reward.description || 'su premio'
+  const what = reward.available === 1 ? `Tiene 1 premio (${prize})` : `Tiene ${reward.available} premios (${prize})`
+  if (scannedCode && !normalizeMemberCode(scannedCode)) {
+    return `${what}. Para canjearlo, su tarjeta debe actualizarse con "Recuperar tarjeta" en la página de registro.`
+  }
+  return `${what}. Podrá canjearlo en su próxima visita mostrando el QR de su tarjeta.`
 }
 
 /**

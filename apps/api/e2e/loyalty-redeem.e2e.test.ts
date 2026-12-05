@@ -76,6 +76,64 @@ describe('escaneo', () => {
   })
 })
 
+describe('escaneo con premio disponible: visita o canje, nunca ambos', () => {
+  const clearScans = () => sql`delete from loyalty_transactions where card_id = ${cardId} and type = 'earn' and performed_by is not null`
+  const earnTxs = async () => (await sql`select count(*)::int as n from loyalty_transactions where card_id = ${cardId} and type = 'earn'`)[0].n
+  const scan = (body: Record<string, unknown>) => as(world().a, 'cashier').post('/api/admin/loyalty/scan', body)
+
+  it('con el QR no registra nada y pide elegir', async () => {
+    await clearScans()
+    await setPoints(THRESHOLD + 1)
+    const before = await earnTxs()
+    const r = await scan({ cardId: memberCode })
+    expect(r.status).toBe(200)
+    expect(r.body).toMatchObject({ needsChoice: true, earned: 0, alreadyScannedToday: false })
+    expect(r.body.reward.available).toBe(1)
+    expect(r.body.card.points).toBe(THRESHOLD + 1)
+    expect(await earnTxs()).toBe(before)
+  })
+
+  it('"Sumar visita" (action earn) suma la visita y el premio sigue disponible', async () => {
+    await clearScans()
+    await setPoints(THRESHOLD)
+    const r = await scan({ cardId: memberCode, action: 'earn' })
+    expect(r.status).toBe(200)
+    expect(r.body.earned).toBe(1)
+    expect(r.body.needsChoice).toBeUndefined()
+    expect(r.body.prizeEarnedNow).toBe(false)
+    expect(r.body.card.points).toBe(THRESHOLD + 1)
+    expect(r.body.reward.available).toBe(1)
+  })
+
+  it('la visita que completa el premio lo marca como recién ganado', async () => {
+    await clearScans()
+    await setPoints(THRESHOLD - 1)
+    const r = await scan({ cardId: memberCode })
+    expect(r.body).toMatchObject({ earned: 1, prizeEarnedNow: true })
+    expect(r.body.needsChoice).toBeUndefined()
+  })
+
+  it('por celular o con un QR viejo (id) no se puede canjear, así que suma la visita directo', async () => {
+    for (const body of [{ cardId, via: 'phone' }, { cardId }]) {
+      await clearScans()
+      await setPoints(THRESHOLD)
+      const r = await scan(body)
+      expect(r.body.earned).toBe(1)
+      expect(r.body.needsChoice).toBeUndefined()
+    }
+  })
+
+  it('con la visita de hoy ya registrada solo queda canjear', async () => {
+    await clearScans()
+    await setPoints(THRESHOLD - 1)
+    await scan({ cardId: memberCode }) // visita de hoy, completa el premio
+    const r = await scan({ cardId: memberCode })
+    expect(r.body).toMatchObject({ earned: 0, alreadyScannedToday: true })
+    expect(r.body.needsChoice).toBeUndefined()
+    expect(r.body.reward.available).toBe(1)
+  })
+})
+
 describe('canje de premio (solo con el QR)', () => {
   it('sin premio disponible responde 409 y no descuenta nada', async () => {
     await setPoints(THRESHOLD - 1)

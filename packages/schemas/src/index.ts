@@ -259,6 +259,10 @@ export const loyaltyScanSchema = z.object({
   cardId: z.string().trim().refine((v) => UUID_RE.test(v) || normalizeMemberCode(v) !== null, { message: 'Código de tarjeta inválido' }),
   // 'phone' = el cajero encontró la tarjeta por número celular (queda marcado en la transacción).
   via: z.enum(['qr', 'phone']).default('qr'),
+  // A visit OR a redemption, never both in the same scan (decision 2026-12-05). With a prize available and a QR
+  // that can redeem, 'auto' (default) records nothing and asks the cashier to choose; 'earn' is the cashier's
+  // "Sumar visita" answer to that question.
+  action: z.enum(['auto', 'earn']).default('auto'),
 })
 
 // Prize redemption: ONLY from the card's QR. `code` must be the member code the QR carries (the phone lookup never
