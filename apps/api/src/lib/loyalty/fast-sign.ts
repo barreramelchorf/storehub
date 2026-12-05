@@ -41,18 +41,40 @@ export function withNativeSign(key: ForgeKey, pem: string, passphrase?: string):
 }
 
 let installed = false
-/** Idempotent: wraps forge.pki.decryptRsaPrivateKey once per process. */
+/**
+ * Idempotent: wraps forge.pki.decryptRsaPrivateKey once per process (native signing, see above) and
+ * memoizes it and forge.pki.certificateFromPem by their PEM text. passkit parses the same signer key,
+ * signer certificate and WWDR certificate on every pass (~0.3 s of PEM/ASN.1 parsing in JS); the parsed
+ * objects are only read afterwards, so sharing them is safe. At most a handful of entries (one key and
+ * two certificates per configured Pass Type ID).
+ */
 export function installNativePassSigning() {
   if (installed) return
   installed = true
-  const original = forge.pki.decryptRsaPrivateKey.bind(forge.pki)
+  const originalKey = forge.pki.decryptRsaPrivateKey.bind(forge.pki)
+  const keys = new Map<string, forge.pki.rsa.PrivateKey | null>()
   forge.pki.decryptRsaPrivateKey = ((pem: string, passphrase?: string) => {
-    const key = original(pem, passphrase) as unknown as ForgeKey | null
-    if (!key) return key as never
-    try {
-      return withNativeSign(key, pem, passphrase) as unknown as forge.pki.rsa.PrivateKey
-    } catch {
-      return key as unknown as forge.pki.rsa.PrivateKey // Node could not load the key: keep forge's (slower) signing rather than failing the pass
+    const cacheKey = `${passphrase ?? ''}\u0000${pem}`
+    if (keys.has(cacheKey)) return keys.get(cacheKey)
+    const key = originalKey(pem, passphrase) as unknown as ForgeKey | null
+    let out: forge.pki.rsa.PrivateKey | null = key as unknown as forge.pki.rsa.PrivateKey | null
+    if (key) {
+      try {
+        out = withNativeSign(key, pem, passphrase) as unknown as forge.pki.rsa.PrivateKey
+      } catch {
+        // Node could not load the key: keep forge's (slower) signing rather than failing the pass
+      }
+      keys.set(cacheKey, out) // failures (null) are not cached: a wrong passphrase stays visible
     }
+    return out
   }) as typeof forge.pki.decryptRsaPrivateKey
+
+  const originalCert = forge.pki.certificateFromPem.bind(forge.pki)
+  const certs = new Map<string, forge.pki.Certificate>()
+  forge.pki.certificateFromPem = ((pem: string, ...rest: unknown[]) => {
+    if (rest.length) return (originalCert as (...a: unknown[]) => forge.pki.Certificate)(pem, ...rest)
+    let cert = certs.get(pem)
+    if (!cert) { cert = originalCert(pem); if (certs.size < 20) certs.set(pem, cert) }
+    return cert
+  }) as typeof forge.pki.certificateFromPem
 }
