@@ -56,17 +56,19 @@ export async function buildApplePass(data: PassData): Promise<Buffer> {
 
   // Logo and icon: the program logo if available; otherwise one pending stamp of the program
   // (lock-screen notifications use them: a transparent placeholder showed a black square).
-  const uploaded = await fetchLogoBuffer(data.branding.logoUrl, { baseUrl: getWebServiceBaseUrl() })
   const stampColors = resolveStampColors(data.branding, data.branding.bgColor ?? DEFAULT_BRANDING.bgColor)
+  // Visual stamp counter (reward of 1..10 points): strip image behind the primary area.
+  // Started first so it renders while the logo downloads (the strips are the slowest image).
+  const state = stampState(data.points, data.rewardThreshold)
+  const stripsPromise = state.mode === 'stamps'
+    ? renderAppleStrips(state.filled, state.total, stampColors)
+    : Promise.resolve({})
+  stripsPromise.catch(() => {}) // still awaited below; avoids an unhandled rejection while the logo downloads
+  const uploaded = await fetchLogoBuffer(data.branding.logoUrl, { baseUrl: getWebServiceBaseUrl() })
   const [icons, logos] = uploaded
     ? [{ 'icon.png': uploaded, 'icon@2x.png': uploaded }, { 'logo.png': uploaded, 'logo@2x.png': uploaded }]
     : await Promise.all([renderAppleIcons(stampColors), renderAppleLogos(stampColors)])
-
-  // Visual stamp counter (reward of 1..10 points): strip image behind the primary area.
-  const state = stampState(data.points, data.rewardThreshold)
-  const strips = state.mode === 'stamps'
-    ? await renderAppleStrips(state.filled, state.total, stampColors)
-    : {}
+  const strips = await stripsPromise
 
   const pass = new PKPass(
     {

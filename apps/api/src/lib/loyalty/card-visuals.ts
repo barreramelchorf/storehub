@@ -35,6 +35,26 @@ export const APPLE_STRIP_PAD = { padX: 0.06, padY: 0.05 } as const
  */
 export const GOOGLE_HERO = { width: 1032, height: 516 } as const
 
+/**
+ * Per-process cache of the rendered Apple image sets. Rasterizing the SVGs is the slowest part of
+ * building a pass (~0.5-2 s per download on the server's CPU), and the result depends only on the
+ * colors and the stamp count, which many cards share (every new card starts at the same count).
+ * Small LRU: each set is ~10-40 KB, 300 sets stay under ~12 MB. Buffers are never mutated
+ * (passkit copies them into the zip), so sharing them across requests is safe.
+ */
+const IMAGE_CACHE_MAX = 300
+const imageCache = new Map<string, Promise<Record<string, Buffer>>>()
+function cachedImages(key: string, render: () => Promise<Record<string, Buffer>>): Promise<Record<string, Buffer>> {
+  const hit = imageCache.get(key)
+  if (hit) { imageCache.delete(key); imageCache.set(key, hit); return hit } // refresh LRU position
+  const p = render().catch((e) => { imageCache.delete(key); throw e }) // do not cache failures
+  imageCache.set(key, p)
+  if (imageCache.size > IMAGE_CACHE_MAX) imageCache.delete(imageCache.keys().next().value!)
+  return p
+}
+/** For tests. */
+export function clearCardImageCache() { imageCache.clear() }
+
 export async function renderStampsPng(opts: {
   filled: number
   total: number
@@ -49,6 +69,9 @@ export async function renderStampsPng(opts: {
 
 /** The three strip sizes Apple expects in the pass bundle. */
 export async function renderAppleStrips(filled: number, total: number, colors: StampColors) {
+  return cachedImages(`strips|${filled}|${total}|${JSON.stringify(colors)}`, () => renderAppleStripsUncached(filled, total, colors))
+}
+async function renderAppleStripsUncached(filled: number, total: number, colors: StampColors) {
   const make = (k: number) => renderStampsPng({
     filled, total, colors, width: APPLE_STRIP.width * k, height: APPLE_STRIP.height * k, ...APPLE_STRIP_PAD,
   })
@@ -62,6 +85,9 @@ export async function renderAppleStrips(filled: number, total: number, colors: S
  */
 export const APPLE_ICON_PT = 38
 export async function renderAppleIcons(colors: StampColors) {
+  return cachedImages(`icons|${JSON.stringify(colors)}`, () => renderAppleIconsUncached(colors))
+}
+async function renderAppleIconsUncached(colors: StampColors) {
   const make = (k: number) => sharp(Buffer.from(buildPassIconSvg(colors, APPLE_ICON_PT * k))).png({ compressionLevel: 9 }).toBuffer()
   const [x1, x2, x3] = await Promise.all([make(1), make(2), make(3)])
   return { 'icon.png': x1, 'icon@2x.png': x2, 'icon@3x.png': x3 }
@@ -75,6 +101,9 @@ export async function renderAppleIcons(colors: StampColors) {
  */
 export const APPLE_LOGO_PT = 34
 export async function renderAppleLogos(colors: StampColors) {
+  return cachedImages(`logos|${JSON.stringify(colors)}`, () => renderAppleLogosUncached(colors))
+}
+async function renderAppleLogosUncached(colors: StampColors) {
   const make = (k: number) => sharp(Buffer.from(buildPassIconSvg(colors, APPLE_LOGO_PT * k, { transparent: true }))).png({ compressionLevel: 9 }).toBuffer()
   const [x1, x2, x3] = await Promise.all([make(1), make(2), make(3)])
   return { 'logo.png': x1, 'logo@2x.png': x2, 'logo@3x.png': x3 }
