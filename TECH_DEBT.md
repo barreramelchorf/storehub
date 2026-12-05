@@ -719,3 +719,5 @@ Pendientes a resolver en siguientes iteraciones.
   (drain); con un solo nodo, un drain igual saca todo.
 - Recursos: request del API en prod 100m → 50m (límite 300m), worker con recursos propios 25m/200m
   (`containers.worker`, opcional), límite del API en staging 300m → 250m.
+- 2026-12-04 21:2x: límites de CPU subidos (API 600m, web 500m, staging y prod). Entre 21:09 y 21:13 los pods de web
+  de prod, con 200m, no contestaron su sonda de salud en 3 s (sin CPU); hubo peticiones sin respuesta.

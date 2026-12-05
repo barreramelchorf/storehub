@@ -23,7 +23,7 @@ config:
           cpu: 50m
           memory: 128Mi
         limits:
-          cpu: 250m
+          cpu: 600m
           memory: 256Mi
     web:
       resources:
@@ -31,7 +31,7 @@ config:
           cpu: 50m
           memory: 128Mi
         limits:
-          cpu: 200m
+          cpu: 500m
           memory: 256Mi
     worker:
       resources:
