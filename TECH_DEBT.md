@@ -709,3 +709,13 @@ Pendientes a resolver en siguientes iteraciones.
   el índice de las otras; con `mode=max` la caché llegó a 10.7 GB (límite de GitHub: 10 GB) y GitHub la purgaba sola.
   La web reinstalaba dependencias y recompilaba aunque no cambiara.
 - Arreglo: `scope=api|web|migrate` en `.github/workflows/build.yml` y caché vieja de buildkit borrada una vez.
+
+### HPA, PDB y recursos (2026-12-04)
+- El HPA de web escalaba a 4-6 réplicas en cada despliegue: el arranque de un pod nuevo pasa del 70% de su request
+  (50m) y cada pod nuevo volvía a subir el promedio (ciclo). Ahora el HPA de API y web sube solo si la CPU sigue alta
+  3 min, de a 1 pod por minuto, y baja de a 1 por minuto tras 5 min (`behavior` en `kubernetes/index.ts`).
+- Despliegues sin bajar réplicas listas: `maxSurge: 1, maxUnavailable: 0` en API y web.
+- PDB `maxUnavailable: 1` para API y web solo donde `minReplicas >= 2` (prod). Protege desalojos voluntarios
+  (drain); con un solo nodo, un drain igual saca todo.
+- Recursos: request del API en prod 100m → 50m (límite 300m), worker con recursos propios 25m/200m
+  (`containers.worker`, opcional), límite del API en staging 300m → 250m.
