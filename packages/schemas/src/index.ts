@@ -100,6 +100,9 @@ export const saleSchema = z.object({
   notes: z.string().max(500).nullable().optional(),
   saleDate: z.string().datetime().optional(), // para ventas backdated
   onBehalfOfUserId: z.string().uuid().optional(), // cajero en turno (requiere users.manage)
+  // Una clave aleatoria por cobro: un reintento o doble clic devuelve la misma venta (no crea otra).
+  clientRequestId: z.string().uuid().optional(),
+  loyaltyCards: z.lazy(() => saleLoyaltyCardsSchema).optional(),
 })
 
 // Document
@@ -268,6 +271,19 @@ export const loyaltyScanSchema = z.object({
 // Prize redemption: ONLY from the card's QR. `code` must be the member code the QR carries (the phone lookup never
 // returns it), so knowing a customer's phone number is not enough to redeem their prize. Old passes whose QR holds the
 // card UUID cannot redeem until the pass is updated. `requestId`: one random UUID per attempt (idempotency).
+// Tarjetas de lealtad en una venta del POS: el comprobante firmado que dio el servidor al escanear y, si se escaneó
+// hace más de 2 h, la confirmación del cajero para dar el sello (.kiro/specs/loyalty-pos.md).
+export const saleLoyaltyCardsSchema = z.array(z.object({
+  token: z.string().min(10).max(1000),
+  confirmLate: z.boolean().optional(),
+})).max(50)
+
+// Escaneo en el POS: por QR (código de la tarjeta) o, como alternativa, la tarjeta encontrada por celular.
+export const posLoyaltyScanSchema = z.union([
+  z.object({ code: z.string().trim().refine((v) => UUID_RE.test(v) || normalizeMemberCode(v) !== null, { message: 'Código de tarjeta inválido' }) }),
+  z.object({ cardId: z.string().uuid(), via: z.literal('phone') }),
+])
+
 export const loyaltyRedeemSchema = z.object({
   code: z.string().trim().refine((v) => normalizeMemberCode(v) !== null, { message: 'Escanea el QR de la tarjeta para canjear el premio' }),
   requestId: z.string().uuid({ message: 'requestId inválido' }),

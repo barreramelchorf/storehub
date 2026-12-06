@@ -8,14 +8,18 @@ import { DatePicker } from '@/components/DatePicker'
 import { computePosTotal } from '@/lib/pos-totals'
 import { calculateCampaignDiscount } from '@/lib/pos-campaigns'
 import { registerPointSale } from '@/lib/point-register'
+import { PosLoyaltyModal, type PosCard } from './PosLoyaltyModal'
 
 interface CartItem { productId: string; name: string; price: number; quantity: number; modifiers?: Array<{ id: string; name: string; price: number; quantity?: number }> }
-interface Comanda { id: string; name: string; cart: CartItem[]; discount: number; tip: number; paymentMethod: string; notes?: string; fromSplit?: boolean }
+interface Comanda { id: string; name: string; cart: CartItem[]; discount: number; tip: number; paymentMethod: string; notes?: string; fromSplit?: boolean; loyalty?: PosCard[] }
 interface ComandasState { comandas: Comanda[]; activeId: string }
 
 const CART_KEY = 'storehub-cart'
 const COMANDAS_KEY = 'storehub-comandas'
 const POS_EXTRAS_KEY = 'storehub-pos-extras'
+const POS_LOYALTY_KEY = 'storehub-pos-loyalty'
+// Decision 2026-12-05: a card scanned more than 2 h before checkout asks before adding the stamp (same as the server).
+const LATE_SCAN_MS = 120 * 60_000
 
 // Legacy single-cart helpers (used when multicomanda is OFF)
 /** Today's date (YYYY-MM-DD) in the business time zone, at the moment it is called. */
@@ -27,6 +31,10 @@ function formatDay(ymd: string): string {
   const d = new Date(`${ymd}T12:00:00Z`)
   return Number.isNaN(d.getTime()) ? ymd : d.toLocaleDateString('es-MX', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' })
 }
+function loadPosLoyalty(): PosCard[] { try { return JSON.parse(localStorage.getItem(POS_LOYALTY_KEY) ?? '[]') } catch { return [] } }
+function savePosLoyalty(cards: PosCard[]) { if (cards.length) localStorage.setItem(POS_LOYALTY_KEY, JSON.stringify(cards)); else localStorage.removeItem(POS_LOYALTY_KEY) }
+function minutesAgo(iso: string): number { return Math.round((Date.now() - new Date(iso).getTime()) / 60_000) }
+function agoLabel(min: number): string { return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${min % 60} min` }
 function loadCart(): CartItem[] { try { return JSON.parse(localStorage.getItem(CART_KEY) ?? '[]') } catch { return [] } }
 function saveCart(cart: CartItem[]) { localStorage.setItem(CART_KEY, JSON.stringify(cart)) }
 function loadPosExtras(): { discount: number; tip: number; paymentMethod: string } {
@@ -82,6 +90,13 @@ export default function POSPage() {
   const [printingBill, setPrintingBill] = useState(false)
   const [selectedCashierId, setSelectedCashierId] = useState<string>('')
   const [toast, setToast] = useState<string>('')
+  // Loyalty cards of the single cart (multicomanda keeps them in each comanda).
+  const [singleLoyalty, setSingleLoyalty] = useState<PosCard[]>([])
+  const [loyaltyModalOpen, setLoyaltyModalOpen] = useState(false)
+  // One key per checkout: a retry or double click of the same checkout cannot register a second sale.
+  const checkoutKey = useRef<string | null>(null)
+  // Cards sent with the Point charge in progress (the sale is registered when the terminal confirms).
+  const pointLoyalty = useRef<Array<{ token: string; confirmLate?: boolean }> | undefined>(undefined)
   const [openCashModal, setOpenCashModal] = useState(false)
   const [closeCashModal, setCloseCashModal] = useState(false)
   const [openFloat, setOpenFloat] = useState('')
@@ -157,7 +172,8 @@ export default function POSPage() {
   }, [saleDateTouched])
 
   // Load single cart
-  useEffect(() => { setSingleCart(loadCart()); setSingleCartLoaded(true) }, [])
+  useEffect(() => { setSingleCart(loadCart()); setSingleLoyalty(loadPosLoyalty()); setSingleCartLoaded(true) }, [])
+  useEffect(() => { if (singleCartLoaded) savePosLoyalty(singleLoyalty) }, [singleLoyalty, singleCartLoaded])
 
   // Persist the cashier-on-shift selection across sales
   useEffect(() => { try { setSelectedCashierId(localStorage.getItem('storehub-cashier') ?? '') } catch {} }, [])
@@ -231,6 +247,64 @@ export default function POSPage() {
     }
   }
 
+  // ─── Loyalty cards in the cart / comanda (.kiro/specs/loyalty-pos.md) ───
+  const loyaltyOn = tenantConfig?.config?.modules?.loyalty === true && permissions.includes('loyalty.scan')
+  const cartLoyalty: PosCard[] = multicomandaEnabled ? (activeComanda?.loyalty ?? []) : singleLoyalty
+  const setCartLoyalty = (updater: (prev: PosCard[]) => PosCard[]) => {
+    if (multicomandaEnabled) {
+      setComandasState(prev => ({ ...prev, comandas: prev.comandas.map(c => c.id === prev.activeId ? { ...c, loyalty: updater(c.loyalty ?? []) } : c) }))
+    } else {
+      setSingleLoyalty(prev => updater(prev))
+    }
+  }
+  // Cards only make sense with products: an emptied cart (or a stale saved list) drops them, so they never ride
+  // along into the next customer's sale.
+  useEffect(() => {
+    if (!(multicomandaEnabled ? comandasLoaded : singleCartLoaded)) return
+    if (cart.length === 0 && cartLoyalty.length > 0) setCartLoyalty(() => [])
+  }, [cart.length, cartLoyalty.length, comandasLoaded, singleCartLoaded])
+  // A changed cart is a new checkout (new key); the same cart retried keeps its key.
+  useEffect(() => { checkoutKey.current = null }, [cart, cartLoyalty.length])
+  const getCheckoutKey = () => (checkoutKey.current ??= crypto.randomUUID())
+
+  /**
+   * Cards to send with the sale, after the cashier's checks. null = the cashier must fix something (nothing is sent).
+   * 1 product per card (units count); scanned > 2 h ago → ask; "No" removes that card from the sale.
+   */
+  const prepareLoyalty = (): { loyaltyCards?: Array<{ token: string; confirmLate?: boolean }> } | null => {
+    if (!loyaltyOn || cartLoyalty.length === 0) return {}
+    const units = cart.reduce((n, i) => n + i.quantity, 0)
+    if (cartLoyalty.length > units) {
+      alert(`Debe haber al menos 1 producto por tarjeta de lealtad: hay ${units} ${units === 1 ? 'producto' : 'productos'} y ${cartLoyalty.length} tarjetas. Quita una tarjeta o agrega productos.`)
+      return null
+    }
+    const keep: Array<{ token: string; confirmLate?: boolean }> = []
+    const drop: string[] = []
+    for (const c of cartLoyalty) {
+      const late = Date.now() - new Date(c.scannedAt).getTime() > LATE_SCAN_MS
+      if (!late) { keep.push({ token: c.token }); continue }
+      if (window.confirm(`La tarjeta de ${c.customerName} se escaneó hace ${agoLabel(minutesAgo(c.scannedAt))}.\n\n¿Sumar el sello en esta venta?`)) keep.push({ token: c.token, confirmLate: true })
+      else drop.push(c.cardId)
+    }
+    if (drop.length) setCartLoyalty(prev => prev.filter(c => !drop.includes(c.cardId)))
+    return keep.length ? { loyaltyCards: keep } : {}
+  }
+  const loyaltyToast = (results: any[] | undefined) => {
+    if (!results?.length) return
+    const label: Record<string, string> = { stamped: 'sello sumado', daily_limit: 'ya tenía su sello de hoy', late: 'sin sello', inactive: 'tarjeta inactiva', pending: 'sello al aprobarse la venta' }
+    setToast('🎟 ' + results.map(r => `${(r.customerName ?? 'Tarjeta').split(' ')[0]}: ${label[r.status] ?? 'sin sello'}`).join(' · '))
+  }
+  /** Start a Point charge: same loyalty checks as Cobrar, BEFORE the terminal charges. */
+  const chargePoint = async (amount: number) => {
+    const prep = prepareLoyalty()
+    if (!prep) return
+    pointLoyalty.current = prep.loyaltyCards
+    try {
+      const res = await api('/api/admin/point/charge', { method: 'POST', token, body: JSON.stringify({ amount, description: `Venta POS - ${itemCount} productos`, items: cart }) })
+      setPointModal({ orderId: res.orderId, status: 'created' })
+    } catch (e: any) { alert(e.message ?? 'Error') }
+  }
+
   const openCashMutation = useMutation({
     mutationFn: (floatAmount: number) => api('/api/admin/cash-session/open', { method: 'POST', body: JSON.stringify({ openingFloat: floatAmount }), token }),
     onSuccess: () => { setOpenCashModal(false); setOpenFloat(''); refetchCashSession(); setToast('🧰 Caja abierta') },
@@ -243,7 +317,10 @@ export default function POSPage() {
 
   const saleMutation = useMutation({
     mutationFn: (body: any) => api('/api/admin/sales', { method: 'POST', body: JSON.stringify(body), token }),
-    onSuccess: () => {
+    onSuccess: (res: any) => {
+      checkoutKey.current = null
+      loyaltyToast(res?.loyalty)
+      if (!multicomandaEnabled) setSingleLoyalty([])
       if (multicomandaEnabled) {
         // Close the active comanda
         setComandasState(prev => {
@@ -341,6 +418,8 @@ export default function POSPage() {
     const today = businessToday()
     const isToday = !saleDateTouched || saleDate === today || !saleDate
     if (!isToday && !window.confirm(`Esta venta se registrará con fecha ${formatDay(saleDate)}, no hoy (${formatDay(today)}).\n\n¿Seguro que quieres registrarla en ese día?`)) return
+    const loyalty = prepareLoyalty()
+    if (!loyalty) return
 
     saleMutation.mutate({
       items: cart.map(i => ({
@@ -353,6 +432,8 @@ export default function POSPage() {
       ...(notes && { notes }),
       ...(!isToday && { saleDate: new Date(saleDate).toISOString() }),
       ...(canManageCashier && selectedCashierId && { onBehalfOfUserId: selectedCashierId }),
+      clientRequestId: getCheckoutKey(),
+      ...loyalty,
     })
   }
 
@@ -650,6 +731,27 @@ export default function POSPage() {
 
       {!splitMode && cart.length > 0 && (
         <div className="border-t border-[var(--color-border)] pt-2 mt-1 space-y-1.5 flex-shrink-0">
+          {loyaltyOn && (
+            <div className="space-y-1">
+              {cartLoyalty.map(c => {
+                const min = minutesAgo(c.scannedAt)
+                return (
+                  <div key={c.cardId} className="flex items-center justify-between text-xs bg-[var(--color-surface)] rounded-lg px-2 py-1">
+                    <span className="truncate">
+                      🎟 <span className="font-medium">{c.customerName}</span>
+                      <span className="text-[var(--color-text)]"> · {c.points} pts{c.stampedToday ? ' · ya tiene su sello de hoy' : ''}{c.via === 'phone' ? ' · por celular' : ''}</span>
+                      {min * 60_000 > LATE_SCAN_MS && <span className="text-amber-700"> · escaneada hace {agoLabel(min)}</span>}
+                    </span>
+                    <button onClick={() => setCartLoyalty(prev => prev.filter(x => x.cardId !== c.cardId))} aria-label={`Quitar la tarjeta de ${c.customerName}`}
+                      className="ml-2 text-[var(--color-text)] hover:text-red-500">✕</button>
+                  </div>
+                )
+              })}
+              <button onClick={() => setLoyaltyModalOpen(true)} className="w-full text-xs py-1.5 rounded-lg border border-dashed border-[var(--color-border)] text-[var(--color-text-dark)] hover:bg-[var(--color-surface)]">
+                🎟 Agregar tarjeta de lealtad
+              </button>
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-2">
             <div><label className="label text-[10px]">Descuento</label><input type="number" value={discount || ''} onChange={e => setDiscount(Number(e.target.value))} className="input py-1 text-sm" placeholder="$0" /></div>
             <div><label className="label text-[10px]">Propina</label><input type="number" value={tip || ''} onChange={e => setTip(Number(e.target.value))} className="input py-1 text-sm" placeholder="$0" /></div>
@@ -719,8 +821,7 @@ export default function POSPage() {
               <button onClick={async () => {
                 if (tipReminderEnabled && tip === 0) { setTipReminderAction('point'); setTipReminderAmount(''); return }
                 try {
-                  const res = await api('/api/admin/point/charge', { method: 'POST', token, body: JSON.stringify({ amount: total, description: `Venta POS - ${itemCount} productos`, items: cart }) })
-                  setPointModal({ orderId: res.orderId, status: 'created' })
+                  await chargePoint(total)
                 } catch (e: any) { alert(e.message ?? 'Error al enviar a terminal') }
               }} className="flex-1 py-2.5 rounded-lg bg-[#009ee3] text-white text-sm font-medium hover:bg-[#007eb5] transition-colors">
                 {mockEnabled ? '💳 Terminal (test)' : '💳 Terminal'}
@@ -899,6 +1000,11 @@ export default function POSPage() {
       )}
 
       {/* Notes modal */}
+      {loyaltyModalOpen && (
+        <PosLoyaltyModal token={token} existing={cartLoyalty}
+          onAdd={(card) => { setCartLoyalty(prev => [...prev, card]); setLoyaltyModalOpen(false); setToast(`🎟 ${card.customerName} agregada a la venta`) }}
+          onClose={() => setLoyaltyModalOpen(false)} />
+      )}
       {notesModalOpen && (
         <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4" onClick={() => setNotesModalOpen(false)}>
           <div className="bg-white rounded-xl shadow-xl w-full max-w-sm p-6" onClick={e => e.stopPropagation()}>
@@ -1012,11 +1118,7 @@ export default function POSPage() {
                   // Proceed after a tick so tip state updates
                   setTimeout(async () => {
                     if (tipReminderAction === 'point') {
-                      try {
-                        const newTotal = computePosTotal(subtotal, discount, campaignResult.totalDiscount, Number(tipReminderAmount))
-                        const res = await api('/api/admin/point/charge', { method: 'POST', token, body: JSON.stringify({ amount: newTotal, description: `Venta POS - ${itemCount} productos`, items: cart }) })
-                        setPointModal({ orderId: res.orderId, status: 'created' })
-                      } catch (e: any) { alert(e.message ?? 'Error') }
+                      await chargePoint(computePosTotal(subtotal, discount, campaignResult.totalDiscount, Number(tipReminderAmount)))
                     } else { handleCheckout() }
                   }, 100)
                 }} className="btn-primary w-full">Cobrar con propina (${tipReminderAmount})</button>
@@ -1024,10 +1126,7 @@ export default function POSPage() {
               <button onClick={async () => {
                 setTipReminderAction(null)
                 if (tipReminderAction === 'point') {
-                  try {
-                    const res = await api('/api/admin/point/charge', { method: 'POST', token, body: JSON.stringify({ amount: total, description: `Venta POS - ${itemCount} productos`, items: cart }) })
-                    setPointModal({ orderId: res.orderId, status: 'created' })
-                  } catch (e: any) { alert(e.message ?? 'Error') }
+                  await chargePoint(total)
                 } else { handleCheckout() }
               }} className="w-full py-2 rounded-lg border border-[var(--color-border)] text-sm text-[var(--color-text)] hover:bg-[var(--color-surface)]">Sin propina</button>
             </div>
@@ -1047,8 +1146,11 @@ export default function POSPage() {
           tenantName={tenantConfig?.name ?? ''}
           mockEnabled={mockEnabled}
           onBehalfOfUserId={canManageCashier && selectedCashierId ? selectedCashierId : undefined}
+          loyaltyCards={pointLoyalty.current}
           onSuccess={() => {
             setPointModal(null)
+            pointLoyalty.current = undefined
+            if (!multicomandaEnabled) setSingleLoyalty([])
             if (multicomandaEnabled) {
               setComandasState(prev => {
                 const remaining = prev.comandas.filter(c => c.id !== prev.activeId)
@@ -1069,7 +1171,7 @@ export default function POSPage() {
   )
 }
 
-function PointPaymentModal({ orderId, token, cart, total, discount, tip, tenantName, mockEnabled, onBehalfOfUserId, onSuccess, onCancel }: { orderId: string; token: string; cart: any[]; total: number; discount: number; tip: number; tenantName: string; mockEnabled?: boolean; onBehalfOfUserId?: string; onSuccess: () => void; onCancel: () => void }) {
+function PointPaymentModal({ orderId, token, cart, total, discount, tip, tenantName, mockEnabled, onBehalfOfUserId, loyaltyCards, onSuccess, onCancel }: { orderId: string; token: string; cart: any[]; total: number; discount: number; tip: number; tenantName: string; mockEnabled?: boolean; onBehalfOfUserId?: string; loyaltyCards?: Array<{ token: string; confirmLate?: boolean }>; onSuccess: () => void; onCancel: () => void }) {
   const [status, setStatus] = useState('created')
   const [error, setError] = useState('')
   const [paid, setPaid] = useState(false)
@@ -1094,6 +1196,7 @@ function PointPaymentModal({ orderId, token, cart, total, discount, tip, tenantN
             orderId,
             items: cart.map(i => ({ productId: i.productId, name: i.name, quantity: i.quantity, price: i.price, modifiers: i.modifiers })),
             total, discount, tip, ...(onBehalfOfUserId && { onBehalfOfUserId }),
+            ...(loyaltyCards?.length && { loyaltyCards }),
           }).then(result => {
             if (result.ok || !active) return
             setError(result.message ?? 'El pago se acreditó en la terminal, pero no se pudo registrar la venta. Avísale al administrador para registrarla manualmente.')

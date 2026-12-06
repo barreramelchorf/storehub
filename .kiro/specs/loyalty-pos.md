@@ -42,7 +42,7 @@ El escáner de la sección Lealtad se queda como está: hay negocios que solo co
 - La tarjeta se puede quitar del carrito antes de cobrar.
 
 ### 4.2 Al cerrar la venta
-Los dos caminos (`/sales` y Point `register-sale`) reciben `loyalty: [{ token, rewardItem? }]` y llaman a la misma función, en la **misma transacción** que crea la venta:
+Los dos caminos (`/sales` y Point `register-sale`) reciben `loyaltyCards: [{ token, confirmLate? }]` (y `rewardItem` en la parte 2) y llaman a la misma función **justo después de guardar la venta**. Hoy la venta no se guarda en una sola transacción (venta, productos e inventario van por separado), así que la lealtad va en su propia transacción por tarjeta: nunca hay sello sin venta, un reintento no da otro sello (único venta+tarjeta), y si la lealtad falla la venta queda registrada (se anota en el log y la tarjeta se puede agregar después desde Ventas, parte 4). Con Point esto es obligatorio: el cliente ya pagó.
 1. Validar cada comprobante (firma, tienda, que no venza: 24 h, para cubrir comandas largas).
 2. Reglas de la venta: no repetir tarjeta; tarjetas ≤ unidades pagadas (D6).
 3. Por tarjeta, con la fila bloqueada (`FOR UPDATE`, igual que el escáner):
@@ -110,7 +110,7 @@ Puntos por monto, reportes, editar productos de una venta (hoy no existe), premi
 
 ## 7. Partes (para construir y probar por separado)
 
-1. Comprobante de escaneo + ligar tarjetas al crear la venta (`/sales` y Point) + sello al cierre + clave contra duplicados.
+1. **Hecha (2026-12-05).** Comprobante de escaneo + ligar tarjetas al crear la venta (`/sales` y Point) + sello al cierre + clave contra duplicados. Incluye también, para no dejar estados a medias en prod: quitar el sello al cancelar (sin la devolución de premio, que llega con la parte 2), ventas con fecha atrasada (sello al aprobarse) y la regla de las 2 h (antes era la parte 5).
 2. Canje como producto en $0 (incluye Point y campañas).
 3. Cancelación (devolver sello / premio).
 4. Agregar tarjeta después (3 h + aprobación).

@@ -7,6 +7,8 @@ import crypto from 'crypto'
 import { pointMockEnabled, createMockOrder, getMockOrder, resolveMockOrder, cancelMockOrder } from '../lib/point-mock.js'
 import { verifyPointOrder } from '../lib/point-orders.js'
 import { priceSaleItems, applyActiveCampaigns } from '../lib/sale-pricing.js'
+import { parseSaleCards } from '../lib/loyalty/pos-logic.js'
+import { linkSaleCards } from '../lib/loyalty/pos.js'
 
 export async function pointRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate)
@@ -153,9 +155,10 @@ export async function pointRoutes(app: FastifyInstance) {
 
   // Register sale after Point payment is confirmed (called from frontend after polling)
   app.post('/api/admin/point/register-sale', { preHandler: requirePermission('sales.create') }, async (request, reply) => {
-    const { orderId, items, total, discount, tip, onBehalfOfUserId } = request.body as {
+    const { orderId, items, total, discount, tip, onBehalfOfUserId, loyaltyCards } = request.body as {
       orderId: string; items: Array<{ productId: string; name: string; quantity: number; price: number; modifiers?: any[] }>
       total: number; discount?: number; tip?: number; onBehalfOfUserId?: string
+      loyaltyCards?: Array<{ token: string; confirmLate?: boolean }>
     }
     if (!orderId || !items?.length) return reply.code(400).send({ error: 'orderId and items required' })
 
@@ -337,7 +340,18 @@ export async function pointRoutes(app: FastifyInstance) {
       }
 
       request.log.info({ orderId, saleId: sale.id, total: finalTotal }, '[point] Sale registered from POS')
-      return { ok: true, saleId: sale.id }
+
+      // Loyalty cards: the customer already paid, so a card problem never blocks the sale (lenient: bad receipts,
+      // repeated cards and cards beyond the paid units are dropped and logged).
+      let loyalty: Awaited<ReturnType<typeof linkSaleCards>> = []
+      if (loyaltyCards?.length && (request.tenant.config as any)?.modules?.loyalty === true) {
+        const parsed = parseSaleCards(loyaltyCards, tenantId, priced.items.reduce((n, i) => n + i.quantity, 0), 'lenient')
+        if (parsed.ok) {
+          if (parsed.warnings.length) request.log.warn({ orderId, saleId: sale.id, warnings: parsed.warnings }, '[point] loyalty cards dropped')
+          loyalty = await linkSaleCards({ tenantId, sale, cards: parsed.cards, attachedBy: request.user.id, log: request.log })
+        }
+      }
+      return { ok: true, saleId: sale.id, ...(loyalty.length ? { loyalty } : {}) }
     } catch (e: any) {
       // Unique index on point_order_id: a concurrent or retried registration of
       // the same order is not an error — return the sale that already exists.

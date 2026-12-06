@@ -111,6 +111,9 @@ export const sales = pgTable('sales', {
   // Mercado Pago Point order id (SEC-005). Unique when present so an order can
   // only be registered once; NULL for non-Point sales.
   pointOrderId: text('point_order_id'),
+  // One random UUID per checkout attempt from the POS (migration 0038): a retry or a double click returns the first
+  // sale instead of creating another one. Unique per tenant when present.
+  clientRequestId: uuid('client_request_id'),
   status: saleStatusEnum('status').notNull().default('approved'),
   saleDate: timestamp('sale_date').notNull().defaultNow(),
   createdAt: timestamp('created_at').notNull().defaultNow(),
@@ -118,6 +121,7 @@ export const sales = pgTable('sales', {
   index('sales_tenant_date_idx').on(t.tenantId, t.saleDate),
   index('sales_status_idx').on(t.status),
   uniqueIndex('sales_point_order_id_unique').on(t.pointOrderId).where(sql`${t.pointOrderId} IS NOT NULL`),
+  uniqueIndex('sales_client_request_id_unique').on(t.tenantId, t.clientRequestId).where(sql`${t.clientRequestId} IS NOT NULL`),
 ])
 
 // Sale Items
@@ -345,11 +349,35 @@ export const loyaltyTransactions = pgTable('loyalty_transactions', {
   note: text('note'),
   // Idempotency key sent by the panel (prize redemptions): one movement per key (migration 0036).
   requestId: uuid('request_id'),
+  // Sale that produced this movement (stamp at checkout, reversal on cancel). Migration 0038.
+  saleId: uuid('sale_id').references(() => sales.id, { onDelete: 'set null' }),
   createdAt: timestamp('created_at').notNull().defaultNow(),
 }, (t) => [
   index('loyalty_transactions_card_idx').on(t.cardId),
+  index('loyalty_transactions_sale_idx').on(t.saleId).where(sql`${t.saleId} IS NOT NULL`),
   index('loyalty_transactions_tenant_idx').on(t.tenantId),
   uniqueIndex('loyalty_transactions_request_id_unique').on(t.requestId).where(sql`${t.requestId} IS NOT NULL`),
+])
+
+// Loyalty cards in a POS sale (migration 0038, .kiro/specs/loyalty-pos.md). One row per card and sale.
+// status: stamped | daily_limit (already had today's stamp) | late (scanned > 2 h before checkout, not confirmed) |
+//   inactive (card or program not active) | pending (backdated sale waiting for approval) | rejected (that sale was
+//   rejected) | reversed (sale cancelled, stamp taken back).
+export const saleLoyaltyCards = pgTable('sale_loyalty_cards', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id, { onDelete: 'cascade' }),
+  saleId: uuid('sale_id').notNull().references(() => sales.id, { onDelete: 'cascade' }),
+  cardId: uuid('card_id').notNull().references(() => loyaltyCards.id, { onDelete: 'cascade' }),
+  scannedAt: timestamp('scanned_at').notNull(),
+  scannedVia: text('scanned_via').notNull(),
+  status: text('status').notNull(),
+  earnTxId: uuid('earn_tx_id').references(() => loyaltyTransactions.id, { onDelete: 'set null' }),
+  attachedBy: uuid('attached_by').references(() => users.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at').notNull().defaultNow(),
+}, (t) => [
+  unique('sale_loyalty_cards_sale_card_unique').on(t.saleId, t.cardId),
+  index('sale_loyalty_cards_card_idx').on(t.cardId),
+  index('sale_loyalty_cards_tenant_created_idx').on(t.tenantId, t.createdAt),
 ])
 
 // Apple Pass Registrations (dispositivos para push, requerido por el web service de Apple)

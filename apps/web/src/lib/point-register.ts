@@ -12,6 +12,8 @@ export interface RegisterPointSaleBody {
   discount?: number
   tip?: number
   onBehalfOfUserId?: string
+  // Loyalty scan receipts of the cart (stamp when the sale is registered).
+  loyaltyCards?: Array<{ token: string; confirmLate?: boolean }>
 }
 
 export async function registerPointSale(

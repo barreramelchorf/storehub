@@ -5,6 +5,8 @@ import { saleSchema, saleEditSchema } from '@storehub/schemas'
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission, requireAnyPermission } from '../middleware/permissions.js'
 import { priceSaleItems, applyActiveCampaigns } from '../lib/sale-pricing.js'
+import { parseSaleCards } from '../lib/loyalty/pos-logic.js'
+import { linkSaleCards, reverseSaleCards, stampPendingSaleCards, rejectPendingSaleCards, saleCards } from '../lib/loyalty/pos.js'
 
 export async function saleRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate)
@@ -56,15 +58,30 @@ export async function saleRoutes(app: FastifyInstance) {
       cancelReason = (log?.payload as any)?.reason ?? null
     }
 
-    return { ...sale, cancelReason }
+    return { ...sale, cancelReason, loyalty: await saleCards(sale.id) }
   })
 
   app.post('/api/admin/sales', { preHandler: requirePermission('sales.create') }, async (request, reply) => {
     const body = saleSchema.safeParse(request.body)
     if (!body.success) return reply.code(400).send({ error: 'Revisa los datos de la venta.' })
 
-    const { items, paymentMethod, discount, tip, notes, saleDate, onBehalfOfUserId } = body.data
+    const { items, paymentMethod, discount, tip, notes, saleDate, onBehalfOfUserId, clientRequestId } = body.data
     const tenantId = request.tenant.id
+
+    // Same checkout sent twice (retry, double click): answer with the sale already registered.
+    const findDuplicate = async () => clientRequestId
+      ? db.query.sales.findFirst({ where: (s, { eq, and }) => and(eq(s.tenantId, tenantId), eq(s.clientRequestId, clientRequestId)) })
+      : undefined
+    const answerDuplicate = async (dup: typeof sales.$inferSelect) => reply.code(200).send({ ...dup, duplicate: true, loyalty: await saleCards(dup.id) })
+    const earlier = await findDuplicate()
+    if (earlier) return answerDuplicate(earlier)
+
+    // Loyalty cards (POS): checked before anything is written, so the cashier can fix the cart (nothing was charged).
+    const loyalty = parseSaleCards(body.data.loyaltyCards, tenantId, items.reduce((n, i) => n + i.quantity, 0), 'strict')
+    if (!loyalty.ok) return reply.code(400).send({ error: loyalty.error })
+    if (loyalty.cards.length > 0 && (request.tenant.config as any)?.modules?.loyalty !== true) {
+      return reply.code(400).send({ error: 'Lealtad no está activa en esta tienda' })
+    }
 
     // Cash sessions gate: if the module is on, a session must be open to sell.
     // The open session's id is stamped on the sale so the close can reconcile cash.
@@ -136,10 +153,12 @@ export async function saleRoutes(app: FastifyInstance) {
 
     const totalDiscount = discount + campaignDiscount
 
-    const [sale] = await db.insert(sales).values({
+    let sale: typeof sales.$inferSelect
+    try {
+    ;[sale] = await db.insert(sales).values({
       tenantId, userId, total: String(total), discount: String(totalDiscount), tip: String(tip),
       paymentMethod, notes: notes ?? null, status: status as any,
-      cashSessionId: activeCashSessionId,
+      cashSessionId: activeCashSessionId, clientRequestId: clientRequestId ?? null,
       saleDate: saleDate ? new Date(saleDate) : (() => {
         // Default to today's date in business timezone (midnight UTC of the calendar day)
         const tz = process.env.BUSINESS_TIMEZONE ?? 'America/Mexico_City'
@@ -147,6 +166,14 @@ export async function saleRoutes(app: FastifyInstance) {
         return new Date(today + 'T00:00:00.000Z')
       })(),
     }).returning()
+    } catch (e: any) {
+      // The same checkout key committed by a concurrent request (unique index): answer with that sale.
+      if (e?.code === '23505' || e?.cause?.code === '23505') {
+        const dup = await findDuplicate()
+        if (dup) return answerDuplicate(dup)
+      }
+      throw e
+    }
 
     await db.insert(saleItems).values(saleItemValues.map(i => ({ ...i, saleId: sale.id })))
 
@@ -173,7 +200,12 @@ export async function saleRoutes(app: FastifyInstance) {
       })
     }
 
-    return reply.code(201).send({ ...sale, appliedCampaigns, campaignDiscount })
+    // Stamps for the sale's loyalty cards (after the sale exists; never undoes it).
+    const loyaltyResults = loyalty.cards.length
+      ? await linkSaleCards({ tenantId, sale, cards: loyalty.cards, attachedBy: request.user.id, log: request.log })
+      : []
+
+    return reply.code(201).send({ ...sale, appliedCampaigns, campaignDiscount, loyalty: loyaltyResults })
   })
 
   app.post('/api/admin/sales/:id/approve', { preHandler: requirePermission('sales.view') }, async (request, reply) => {
@@ -200,6 +232,7 @@ export async function saleRoutes(app: FastifyInstance) {
           eventType: 'sale_deleted', entityType: 'sale', entityId: id,
           payload: { action: 'approved_delete', total: sale.total, approvedBy: request.user.id },
         })
+        await reverseSaleCards(id, request.user.id, request.log)
       } else {
         // Rejected delete → revert to approved
         await db.update(sales).set({ status: 'approved' as any }).where(eq(sales.id, id))
@@ -217,6 +250,9 @@ export async function saleRoutes(app: FastifyInstance) {
         for (const item of items) {
           await db.update(products).set({ stock: sql`${products.stock} - ${item.quantity}` }).where(eq(products.id, item.productId))
         }
+        await stampPendingSaleCards(id, request.log) // loyalty stamps for the sale's day
+      } else {
+        await rejectPendingSaleCards(id)
       }
       await db.insert(auditLog).values({
         tenantId: request.tenant.id, userId: request.user.id,
@@ -332,6 +368,7 @@ export async function saleRoutes(app: FastifyInstance) {
       eventType: 'sale_deleted', entityType: 'sale', entityId: id,
       payload: { reason: reason ?? null, total: sale.total, deletedBy: request.user.id },
     })
+    await reverseSaleCards(id, request.user.id, request.log)
 
     return { ok: true }
   })

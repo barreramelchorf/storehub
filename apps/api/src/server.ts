@@ -28,6 +28,7 @@ import { publicRoutes } from './routes/public.js'
 import { storageRoutes } from './routes/storage.js'
 import { loyaltyPublicRoutes, loyaltyPassRoutes } from './routes/loyalty-public.js'
 import { loyaltyAdminRoutes } from './routes/loyalty-admin.js'
+import { posLoyaltyRoutes } from './routes/pos-loyalty.js'
 import { loyaltyAppleWsRoutes } from './routes/loyalty-apple-ws.js'
 import { loyaltyGoogleCallbackRoutes } from './routes/loyalty-google-callback.js'
 import { syncAllGoogleClasses } from './lib/loyalty/google-pass.js'
@@ -140,6 +141,7 @@ await app.register(async (tenantApp) => {
   await tenantApp.register(settingsRoutes)
   await tenantApp.register(loyaltyPublicRoutes)
   await tenantApp.register(loyaltyAdminRoutes)
+  await tenantApp.register(posLoyaltyRoutes)
 })
 
 // Warm the wallet pass path BEFORE accepting traffic: the first pass in a fresh process takes ~5 s, and every new pod
