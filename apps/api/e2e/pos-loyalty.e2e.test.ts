@@ -226,3 +226,109 @@ describe('venta con fecha atrasada', () => {
     expect(row.status).toBe('rejected')
   })
 })
+
+describe('premio dentro de la venta (parte 2)', () => {
+  const redeemReady = async (tag: string) => { const c = await newCard(tag); await sql`update loyalty_cards set points = ${THRESHOLD} where id = ${c.id}`; return c }
+  const saleRow = async (saleId: string) => (await sql`select status, reward_amount::float as amount, reward_product_id, redeem_tx_id, earn_tx_id from sale_loyalty_cards where sale_id = ${saleId}`)
+
+  it('1 producto que va gratis: venta en $0 con descuento, premio canjeado y SIN sello', async () => {
+    const c = await redeemReady('pos-reward')
+    const r = await sell({ loyaltyCards: [{ token: await scan(c.code), rewardItemIndex: 0 }] })
+    expect(r.status).toBe(201)
+    expect(Number(r.body.total)).toBe(0)
+    expect(Number(r.body.discount)).toBe(40)
+    expect(r.body.loyalty[0]).toMatchObject({ status: 'redeemed', earned: 0 })
+    expect(await points(c.id)).toMatchObject({ points: 0, total_visits: 0 })
+    const [row] = await saleRow(r.body.id)
+    expect(row).toMatchObject({ status: 'redeemed', amount: 40, reward_product_id: world().a.plainProductId, earn_tx_id: null })
+    const [tx] = await sql`select type, points, sale_id, note from loyalty_transactions where id = ${row.redeem_tx_id}`
+    expect(tx).toMatchObject({ type: 'redeem', points: -THRESHOLD, sale_id: r.body.id, note: 'Bebida gratis' })
+    const [audit] = await sql`select payload from audit_log where event_type = 'loyalty_redeem' and payload->>'saleId' = ${r.body.id}`
+    expect(audit.payload).toMatchObject({ pointsBefore: THRESHOLD, pointsAfter: 0 })
+  })
+
+  it('2 productos: Ana canjea uno y Beto suma sello con el otro; 1 producto no alcanza para los dos', async () => {
+    const a = await redeemReady('pos-reward-a'); const b = await newCard('pos-reward-b')
+    const one = await sell({ loyaltyCards: [{ token: await scan(a.code), rewardItemIndex: 0 }, { token: await scan(b.code) }] })
+    expect(one.status).toBe(400)
+    const two = await sell({ items: [item(2)], loyaltyCards: [{ token: await scan(a.code), rewardItemIndex: 0 }, { token: await scan(b.code) }] })
+    expect(two.status).toBe(201)
+    expect(Number(two.body.total)).toBe(40)
+    expect(two.body.loyalty.map((x: any) => x.status).sort()).toEqual(['redeemed', 'stamped'])
+  })
+
+  it('por celular no se canjea; sin premio disponible se rechaza; con fecha atrasada no se canjea', async () => {
+    const c = await redeemReady('pos-reward-rules')
+    const phone = await cashier().post('/api/admin/pos/loyalty/scan', { cardId: c.id, via: 'phone' })
+    expect((await sell({ loyaltyCards: [{ token: phone.body.token, rewardItemIndex: 0 }] })).status).toBe(400)
+    const yesterday = new Date(Date.now() - 86400_000).toLocaleDateString('en-CA', { timeZone: 'America/Mexico_City' })
+    const back = await sell({ saleDate: `${yesterday}T00:00:00.000Z`, loyaltyCards: [{ token: await scan(c.code), rewardItemIndex: 0 }] })
+    expect(back.status).toBe(400)
+    expect(back.body.error).toMatch(/otra fecha/)
+    await sql`update loyalty_cards set points = ${THRESHOLD - 1} where id = ${c.id}`
+    const none = await sell({ loyaltyCards: [{ token: await scan(c.code), rewardItemIndex: 0 }] })
+    expect(none.status).toBe(409)
+    expect(none.body.error).toMatch(/ya no tiene un premio/)
+    expect((await points(c.id)).points).toBe(THRESHOLD - 1)
+  })
+
+  it('campaña 2x1 y premio: nunca descuentan la misma unidad', async () => {
+    const p = await admin().post('/api/admin/products', { categoryId: world().a.categoryId, name: `Té 2x1 ${randomUUID().slice(0, 6)}`, price: 30, stock: 50 })
+    expect(p.status).toBe(201)
+    const camp = await admin().post('/api/admin/campaigns', { name: '2x1 té e2e', type: 'nxm', config: { buy: 2, pay: 1 }, productIds: [p.body.id] })
+    expect(camp.status).toBe(201)
+    try {
+      const c = await redeemReady('pos-reward-campaign')
+      // 3 tés: 1 gratis por premio; de los 2 restantes, el 2x1 regala 1 → se paga 1 (30).
+      const r = await sell({ items: [{ productId: p.body.id, quantity: 3, unitPrice: 30 }], loyaltyCards: [{ token: await scan(c.code), rewardItemIndex: 0 }] })
+      expect(r.status).toBe(201)
+      expect(Number(r.body.total)).toBe(30)
+      expect(r.body.rewardDiscount).toBe(30)
+      expect(r.body.campaignDiscount).toBe(30)
+    } finally {
+      await sql`delete from campaigns where id = ${camp.body.id}`
+    }
+  })
+
+  it('cancelar la venta devuelve el premio (lo que se restó en ese canje)', async () => {
+    const c = await redeemReady('pos-reward-cancel')
+    const r = await sell({ loyaltyCards: [{ token: await scan(c.code), rewardItemIndex: 0 }] })
+    expect((await points(c.id)).points).toBe(0)
+    await sql`update loyalty_programs set reward_threshold = ${THRESHOLD + 2} where id = ${programId}` // the goal changed since
+    try {
+      expect((await admin().del(`/api/admin/sales/${r.body.id}`)).status).toBe(200)
+    } finally {
+      await sql`update loyalty_programs set reward_threshold = ${THRESHOLD} where id = ${programId}`
+    }
+    expect((await points(c.id)).points).toBe(THRESHOLD)
+    const [adj] = await sql`select points, note from loyalty_transactions where card_id = ${c.id} and type = 'adjust'`
+    expect(adj).toMatchObject({ points: THRESHOLD })
+    expect(adj.note).toMatch(/premio devuelto/)
+    expect((await saleRow(r.body.id))[0].status).toBe('reversed')
+  })
+
+  it('Point: el cobro ya trae el descuento del premio; si el premio ya no estaba, la venta se registra y queda en auditoría', async () => {
+    const lines = (q: number) => [{ productId: world().a.plainProductId, name: 'Galleta E2E', quantity: q, price: 40 }]
+    const payAndRegister = async (amount: number, body: Record<string, unknown>) => {
+      const charge = await cashier().post('/api/admin/point/charge', { amount })
+      await cashier().post(`/api/admin/point/mock-resolve/${charge.body.orderId}`, { outcome: 'paid' })
+      return cashier().post('/api/admin/point/register-sale', { orderId: charge.body.orderId, total: amount, ...body })
+    }
+    const c = await redeemReady('pos-reward-point')
+    const ok = await payAndRegister(40, { items: lines(2), loyaltyCards: [{ token: await scan(c.code), rewardItemIndex: 0 }] })
+    expect(ok.status).toBe(200)
+    expect(ok.body.loyalty[0].status).toBe('redeemed')
+    expect((await points(c.id)).points).toBe(0)
+
+    // The prize was redeemed in the loyalty scanner while the terminal was charging.
+    const d = await redeemReady('pos-reward-point-gone')
+    const token = await scan(d.code)
+    expect((await cashier().post('/api/admin/loyalty/redeem', { code: d.code, requestId: randomUUID() })).status).toBe(200)
+    const late = await payAndRegister(40, { items: lines(2), loyaltyCards: [{ token, rewardItemIndex: 0 }] })
+    expect(late.status).toBe(200)
+    expect(late.body.loyalty[0].status).toBe('reward_unavailable')
+    const [audit] = await sql`select payload from audit_log where event_type = 'loyalty_reward_without_prize' and entity_id = ${late.body.saleId}`
+    expect(audit.payload).toMatchObject({ cardId: d.id, amount: 40 })
+    expect((await points(d.id)).points).toBe(0)
+  })
+})

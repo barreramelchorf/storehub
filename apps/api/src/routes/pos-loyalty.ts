@@ -12,7 +12,7 @@ import { posLoyaltyScanSchema, normalizeMemberCode } from '@storehub/schemas'
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission } from '../middleware/permissions.js'
 import { signScanReceipt } from '../lib/loyalty/pos-logic.js'
-import { dailyLimitReached } from '../lib/loyalty/stamp.js'
+import { dailyLimitReached } from '../lib/loyalty/movements.js'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -52,6 +52,8 @@ export async function posLoyaltyRoutes(app: FastifyInstance) {
       token: signScanReceipt({ t: tenantId, c: card.id, v: via, r: via === 'qr' && canRedeem, s: now }),
       scannedAt: new Date(now).toISOString(),
       via,
+      // Only a card read from its QR (current passes) can redeem a prize in the sale.
+      canRedeem: via === 'qr' && canRedeem,
       card: { id: card.id, customerName: card.customerName, points: card.points, programName: program.name },
       reward: { description: program.rewardDescription?.trim() || null, threshold, available: threshold ? Math.floor(card.points / threshold) : 0 },
       // Only informative ("ya tiene su sello de hoy"): the sale decides when it is saved.

@@ -7,7 +7,7 @@ import crypto from 'crypto'
 import { pointMockEnabled, createMockOrder, getMockOrder, resolveMockOrder, cancelMockOrder } from '../lib/point-mock.js'
 import { verifyPointOrder } from '../lib/point-orders.js'
 import { priceSaleItems, applyActiveCampaigns } from '../lib/sale-pricing.js'
-import { parseSaleCards } from '../lib/loyalty/pos-logic.js'
+import { parseSaleCards, applyRewardUnits } from '../lib/loyalty/pos-logic.js'
 import { linkSaleCards } from '../lib/loyalty/pos.js'
 import { stepTimer, warnIfSlowSteps } from '../lib/slow-log.js'
 
@@ -213,8 +213,17 @@ export async function pointRoutes(app: FastifyInstance) {
     // Campaign discounts are computed on the server too; the POS computes the
     // same discounts client-side only to display them and set the charge amount.
     timer.mark('precio')
+    // Loyalty cards: the customer already paid, so a card problem never blocks the sale (lenient: bad receipts,
+    // repeated cards and stamp cards beyond the paid units are dropped and logged). A prize the POS applied to the
+    // charge is honored here (same calculation as the POS and the normal checkout) so the amounts match.
+    const loyaltyOn = (request.tenant.config as any)?.modules?.loyalty === true
+    const parsedCards = loyaltyOn && loyaltyCards?.length
+      ? parseSaleCards(loyaltyCards, tenantId, priced.items.map((i) => i.quantity), 'lenient')
+      : null
+    const rewardUnits = parsedCards?.ok ? parsedCards.rewardUnits : priced.items.map(() => 0)
+    const { campaignItems, rewardDiscount, unitAmount } = applyRewardUnits(priced.items, rewardUnits)
     const { campaignDiscount, appliedCampaigns } = await applyActiveCampaigns({
-      tenantId, items: priced.items, log: request.log,
+      tenantId, items: campaignItems, log: request.log,
     })
     timer.mark('campañas')
 
@@ -232,7 +241,7 @@ export async function pointRoutes(app: FastifyInstance) {
     }
 
     const posTip = Math.max(Number(tip ?? 0) || 0, 0)
-    const totalDiscount = Math.round((manualDiscount + campaignDiscount) * 100) / 100
+    const totalDiscount = Math.round((manualDiscount + campaignDiscount + rewardDiscount) * 100) / 100
     const expectedTotal = Math.round((itemsTotal - totalDiscount + posTip) * 100) / 100
 
     // The payment was already made with the client's total. If it differs from
@@ -351,12 +360,14 @@ export async function pointRoutes(app: FastifyInstance) {
       // repeated cards and cards beyond the paid units are dropped and logged).
       timer.mark('guardar')
       let loyalty: Awaited<ReturnType<typeof linkSaleCards>> = []
-      if (loyaltyCards?.length && (request.tenant.config as any)?.modules?.loyalty === true) {
-        const parsed = parseSaleCards(loyaltyCards, tenantId, priced.items.reduce((n, i) => n + i.quantity, 0), 'lenient')
-        if (parsed.ok) {
-          if (parsed.warnings.length) request.log.warn({ orderId, saleId: sale.id, warnings: parsed.warnings }, '[point] loyalty cards dropped')
-          loyalty = await linkSaleCards({ tenantId, sale, cards: parsed.cards, attachedBy: request.user.id, log: request.log })
-        }
+      if (parsedCards?.ok) {
+        if (parsedCards.warnings.length) request.log.warn({ orderId, saleId: sale.id, warnings: parsedCards.warnings }, '[point] loyalty cards dropped')
+        loyalty = await linkSaleCards({
+          tenantId, sale, attachedBy: request.user.id, log: request.log,
+          cards: parsedCards.cards.map((c) => ({
+            ...c, reward: c.rewardIndex !== undefined ? { productId: priced.items[c.rewardIndex].productId, amount: unitAmount[c.rewardIndex] } : undefined,
+          })),
+        })
       }
       timer.mark('lealtad')
       warnIfSlowSteps(request.log, 'ventas: registro de Point lento', { saleId: sale.id, orderId, cards: loyalty.length }, timer)

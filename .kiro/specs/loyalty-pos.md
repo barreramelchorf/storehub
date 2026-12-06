@@ -111,8 +111,8 @@ Puntos por monto, reportes, editar productos de una venta (hoy no existe), premi
 ## 7. Partes (para construir y probar por separado)
 
 1. **Hecha (2026-12-05).** Comprobante de escaneo + ligar tarjetas al crear la venta (`/sales` y Point) + sello al cierre + clave contra duplicados. Incluye también, para no dejar estados a medias en prod: quitar el sello al cancelar (sin la devolución de premio, que llega con la parte 2), ventas con fecha atrasada (sello al aprobarse) y la regla de las 2 h (antes era la parte 5).
-2. Canje como producto en $0 (incluye Point y campañas).
-3. Cancelación (devolver sello / premio).
+2. **Hecha (2026-12-05).** Canje como producto en $0 (incluye Point y campañas). El cajero toca "Usar premio" en la tarjeta (solo leída por QR) y, si hay varios productos, elige cuál va gratis. Vale el precio de catálogo (los modificadores se cobran), las campañas corren sin esa unidad, la tarjeta no suma sello y solo las tarjetas que suman sello necesitan un producto pagado. Venta normal: si la tarjeta ya no tiene premio se rechaza antes de guardar. Point: se registra con el descuento y queda `loyalty_reward_without_prize` en Auditoría. Ventas con fecha atrasada no pueden canjear. Las reglas del premio viven en `applyRewardUnits` (servidor) y `lib/pos-rewards.ts` (POS), con pruebas que las mantienen iguales; el canje usa la misma función que el escáner (`lib/loyalty/movements.ts`).
+3. **Hecha (2026-12-05).** Cancelación: se quita el sello (parte 1) y se devuelve el premio canjeado en la venta (lo que restó ese canje, no la meta actual).
 4. Agregar tarjeta después (3 h + aprobación).
 5. Regla del tiempo entre escaneo y cierre.
 

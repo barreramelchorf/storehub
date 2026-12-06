@@ -274,6 +274,13 @@
       "when": 1796450000000,
       "tag": "0038_pos_loyalty",
       "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1796460000000,
+      "tag": "0039_pos_loyalty_reward",
+      "breakpoints": true
     }
   ]
 }

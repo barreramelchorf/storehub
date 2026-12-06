@@ -10,6 +10,7 @@ import { calculateCampaignDiscount } from '@/lib/pos-campaigns'
 import { registerPointSale } from '@/lib/point-register'
 import { PosLoyaltyModal, type PosCard } from './PosLoyaltyModal'
 import { useConfirmDialog } from '@/components/ConfirmDialog'
+import { rewardPlan, lineKey } from '@/lib/pos-rewards'
 
 interface CartItem { productId: string; name: string; price: number; quantity: number; modifiers?: Array<{ id: string; name: string; price: number; quantity?: number }> }
 interface Comanda { id: string; name: string; cart: CartItem[]; discount: number; tip: number; paymentMethod: string; notes?: string; fromSplit?: boolean; loyalty?: PosCard[] }
@@ -276,34 +277,42 @@ export default function POSPage() {
    */
   const prepareLoyalty = async (): Promise<{ loyaltyCards?: Array<{ token: string; confirmLate?: boolean }> } | null> => {
     if (!loyaltyOn || cartLoyalty.length === 0) return {}
-    const units = cart.reduce((n, i) => n + i.quantity, 0)
-    if (cartLoyalty.length > units) {
+    const plan = rewardPlan(cart, cartLoyalty)
+    if (plan.tooManyCards) {
       await ask({
         title: 'Faltan productos para las tarjetas',
-        message: `Debe haber al menos 1 producto por tarjeta de lealtad: hay ${units} ${units === 1 ? 'producto' : 'productos'} y ${cartLoyalty.length} tarjetas. Quita una tarjeta o agrega productos.`,
+        message: `Debe haber al menos 1 producto por tarjeta de lealtad: hay ${plan.paidUnits} ${plan.paidUnits === 1 ? 'producto' : 'productos'}${plan.rewardDiscount > 0 ? ' pagados' : ''} y ${plan.stampingCards} tarjetas para sumar sello. Quita una tarjeta o agrega productos.`,
         confirmLabel: 'Entendido', hideCancel: true,
       })
       return null
     }
-    const keep: Array<{ token: string; confirmLate?: boolean }> = []
+    const keep: Array<{ token: string; confirmLate?: boolean; rewardItemIndex?: number }> = []
     const drop: string[] = []
     for (const c of cartLoyalty) {
+      const reward = plan.rewardIndex.has(c.cardId) ? { rewardItemIndex: plan.rewardIndex.get(c.cardId) } : {}
       const late = Date.now() - new Date(c.scannedAt).getTime() > LATE_SCAN_MS
-      if (!late) { keep.push({ token: c.token }); continue }
+      if (!late) { keep.push({ token: c.token, ...reward }); continue }
       const yes = await ask({
         title: 'Tarjeta escaneada hace tiempo',
         message: `La tarjeta de ${c.customerName} se escaneó hace ${agoLabel(minutesAgo(c.scannedAt))}. ¿Sumar el sello en esta venta?`,
         confirmLabel: 'Sí, sumar el sello', cancelLabel: 'No, quitar la tarjeta',
       })
-      if (yes) keep.push({ token: c.token, confirmLate: true })
+      if (yes) keep.push({ token: c.token, confirmLate: true, ...reward })
       else drop.push(c.cardId)
     }
-    if (drop.length) setCartLoyalty(prev => prev.filter(c => !drop.includes(c.cardId)))
+    if (drop.length) {
+      setCartLoyalty(prev => prev.filter(c => !drop.includes(c.cardId)))
+      // A removed card took its prize with it: the total changed, so the cashier checks it before charging.
+      if (cartLoyalty.some(c => drop.includes(c.cardId) && c.rewardLineKey)) {
+        await ask({ title: 'Se quitó un premio', message: 'La tarjeta que quitaste tenía un premio aplicado. Revisa el total y vuelve a cobrar.', confirmLabel: 'Entendido', hideCancel: true })
+        return null
+      }
+    }
     return keep.length ? { loyaltyCards: keep } : {}
   }
   const loyaltyToast = (results: any[] | undefined) => {
     if (!results?.length) return
-    const label: Record<string, string> = { stamped: 'sello sumado', daily_limit: 'ya tenía su sello de hoy', late: 'sin sello', inactive: 'tarjeta inactiva', pending: 'sello al aprobarse la venta' }
+    const label: Record<string, string> = { stamped: 'sello sumado', daily_limit: 'ya tenía su sello de hoy', late: 'sin sello', inactive: 'tarjeta inactiva', pending: 'sello al aprobarse la venta', redeemed: 'premio canjeado', reward_unavailable: 'ya no tenía premio (avisa al administrador)' }
     setToast('🎟 ' + results.map(r => `${(r.customerName ?? 'Tarjeta').split(' ')[0]}: ${label[r.status] ?? 'sin sello'}`).join(' · '))
   }
   /** Start a Point charge: same loyalty checks as Cobrar, BEFORE the terminal charges. */
@@ -417,12 +426,15 @@ export default function POSPage() {
   }
 
   const subtotal = cart.reduce((s, i) => s + i.price * i.quantity, 0)
+  // Loyalty prizes in the cart (same rules as the server, lib/pos-rewards.ts): free units leave the campaigns.
+  const rewards = rewardPlan(cart, loyaltyOn ? cartLoyalty : [])
   // Campaign promos only apply to simple (non-split) comandas — splitting a bill
   // would create ambiguity over which half earns a NxM/percentage offer.
   const campaignResult = (multicomandaEnabled && activeComanda?.fromSplit)
     ? { totalDiscount: 0, applied: [] }
-    : calculateCampaignDiscount(cart, campaigns ?? [])
-  const total = computePosTotal(subtotal, discount, campaignResult.totalDiscount, tip)
+    : calculateCampaignDiscount(rewards.campaignCart, campaigns ?? [])
+  // The prize is a discount like the others: subtotal stays the full price list.
+  const total = computePosTotal(subtotal - rewards.rewardDiscount, discount, campaignResult.totalDiscount, tip)
   const itemCount = cart.reduce((s, i) => s + i.quantity, 0)
 
   const handleCheckout = async () => {
@@ -755,17 +767,19 @@ export default function POSPage() {
                   <div key={c.cardId} className="flex items-center justify-between text-xs bg-[var(--color-surface)] rounded-lg px-2 py-1">
                     <span className="truncate">
                       🎟 <span className="font-medium">{c.customerName}</span>
-                      <span className="text-[var(--color-text)]"> · {c.points} pts{c.stampedToday ? ' · ya tiene su sello de hoy' : ''}{c.via === 'phone' ? ' · por celular' : ''}</span>
+                      <span className="text-[var(--color-text)]"> · {c.points} pts{c.stampedToday && !c.rewardLineKey ? ' · ya tiene su sello de hoy' : ''}{c.via === 'phone' ? ' · por celular' : ''}</span>
                       {min * 60_000 > LATE_SCAN_MS && <span className="text-amber-700"> · escaneada hace {agoLabel(min)}</span>}
+                      <RewardControl card={c} cart={cart} usedUnits={rewards.rewardUnits}
+                        onChange={(key) => setCartLoyalty(prev => prev.map(x => x.cardId === c.cardId ? { ...x, rewardLineKey: key } : x))} />
                     </span>
                     <button onClick={() => setCartLoyalty(prev => prev.filter(x => x.cardId !== c.cardId))} aria-label={`Quitar la tarjeta de ${c.customerName}`}
                       className="ml-2 text-[var(--color-text)] hover:text-red-500">✕</button>
                   </div>
                 )
               })}
-              {cartLoyalty.length > itemCount && (
+              {rewards.tooManyCards && (
                 <p className="text-[11px] text-amber-700 bg-amber-50 rounded-lg px-2 py-1" role="status">
-                  ⚠ Hay {cartLoyalty.length} tarjetas y {itemCount} {itemCount === 1 ? 'producto' : 'productos'}: se necesita al menos 1 producto por tarjeta. Agrega otro producto o quita una tarjeta.
+                  ⚠ Hay {rewards.stampingCards} {rewards.stampingCards === 1 ? 'tarjeta' : 'tarjetas'} para sumar sello y {rewards.paidUnits} {rewards.paidUnits === 1 ? 'producto pagado' : 'productos pagados'}: se necesita al menos 1 producto por tarjeta. Agrega otro producto o quita una tarjeta.
                 </p>
               )}
               <button onClick={() => setLoyaltyModalOpen(true)} className="w-full text-xs py-1.5 rounded-lg border border-dashed border-[var(--color-border)] text-[var(--color-text-dark)] hover:bg-[var(--color-surface)]">
@@ -806,11 +820,18 @@ export default function POSPage() {
             <span>Total</span>
             <span className="text-[var(--color-primary)]">${total.toFixed(2)}</span>
           </div>
-          {(discount > 0 || tip > 0 || campaignResult.totalDiscount > 0) && (
+          {rewards.rewardDiscount > 0 && (
+            <div className="flex justify-between text-xs text-green-600">
+              <span>🎟 Premio de lealtad</span>
+              <span>-${rewards.rewardDiscount.toFixed(2)}</span>
+            </div>
+          )}
+          {(discount > 0 || tip > 0 || campaignResult.totalDiscount > 0 || rewards.rewardDiscount > 0) && (
             <div className="flex gap-3 text-[10px] text-[var(--color-text)]">
               <span>Sub: ${subtotal.toFixed(2)}</span>
               {discount > 0 && <span className="text-green-600">-${discount.toFixed(2)}</span>}
               {campaignResult.totalDiscount > 0 && <span className="text-green-600">-${campaignResult.totalDiscount.toFixed(2)} ofertas</span>}
+              {rewards.rewardDiscount > 0 && <span className="text-green-600">-${rewards.rewardDiscount.toFixed(2)} premio</span>}
               {tip > 0 && <span>+${tip.toFixed(2)} prop</span>}
             </div>
           )}
@@ -1023,7 +1044,7 @@ export default function POSPage() {
       {/* Notes modal */}
       {confirmDialog}
       {loyaltyModalOpen && (
-        <PosLoyaltyModal token={token} existing={cartLoyalty} units={itemCount}
+        <PosLoyaltyModal token={token} existing={cartLoyalty} stampingCards={rewards.stampingCards} units={rewards.paidUnits}
           onAdd={(card) => { setCartLoyalty(prev => [...prev, card]); setLoyaltyModalOpen(false); setToast(`🎟 ${card.customerName} agregada a la venta`) }}
           onClose={() => setLoyaltyModalOpen(false)} />
       )}
@@ -1130,7 +1151,7 @@ export default function POSPage() {
             </div>
             <div className="mb-4">
               <input type="number" value={tipReminderAmount} onChange={e => setTipReminderAmount(e.target.value)} className="input w-full text-center" placeholder="$ Otro monto" />
-              {tipReminderAmount && <p className="text-xs text-[var(--color-text)] text-center mt-1">Total: ${computePosTotal(subtotal, discount, campaignResult.totalDiscount, Number(tipReminderAmount)).toFixed(2)}</p>}
+              {tipReminderAmount && <p className="text-xs text-[var(--color-text)] text-center mt-1">Total: ${computePosTotal(subtotal - rewards.rewardDiscount, discount, campaignResult.totalDiscount, Number(tipReminderAmount)).toFixed(2)}</p>}
             </div>
             <div className="space-y-2">
               {tipReminderAmount && Number(tipReminderAmount) > 0 && (
@@ -1140,7 +1161,7 @@ export default function POSPage() {
                   // Proceed after a tick so tip state updates
                   setTimeout(async () => {
                     if (tipReminderAction === 'point') {
-                      await chargePoint(computePosTotal(subtotal, discount, campaignResult.totalDiscount, Number(tipReminderAmount)))
+                      await chargePoint(computePosTotal(subtotal - rewards.rewardDiscount, discount, campaignResult.totalDiscount, Number(tipReminderAmount)))
                     } else { handleCheckout() }
                   }, 100)
                 }} className="btn-primary w-full">Cobrar con propina (${tipReminderAmount})</button>
@@ -1190,6 +1211,47 @@ export default function POSPage() {
         />
       )}
     </>
+  )
+}
+
+/**
+ * A card's prize in the cart: "Usar premio" picks the product that goes free (the only one, or the one the cashier
+ * chooses). Only for cards read from their QR; a phone lookup shows how to redeem instead. Visit OR prize: a card
+ * with its prize applied gets no stamp in this sale.
+ */
+function RewardControl({ card, cart, usedUnits, onChange }: {
+  card: PosCard; cart: CartItem[]; usedUnits: number[]; onChange: (key: string | undefined) => void
+}) {
+  const [choosing, setChoosing] = useState(false)
+  if (card.rewardAvailable <= 0) return null
+  const prize = card.rewardDescription || 'premio'
+  if (!card.canRedeem) return <span className="block text-[10px] text-amber-700">🎁 Tiene {prize}: para canjearlo escanea el QR de su tarjeta</span>
+  if (card.rewardLineKey) {
+    const line = cart.find(l => lineKey(l) === card.rewardLineKey)
+    return (
+      <span className="block text-[10px] text-green-700">
+        🎁 Canjea {prize}{line ? `: ${line.name} gratis` : ''} · sin sello{' '}
+        <button onClick={() => onChange(undefined)} className="underline text-[var(--color-text)]">quitar premio</button>
+      </span>
+    )
+  }
+  // Lines that still have a unit to give (another card may have taken one).
+  const options = cart.map((l, k) => ({ l, k })).filter(({ l, k }) => l.quantity - (usedUnits[k] ?? 0) > 0)
+  if (options.length === 0) return null
+  if (!choosing) {
+    return (
+      <button onClick={() => (options.length === 1 ? onChange(lineKey(options[0].l)) : setChoosing(true))}
+        className="block text-[10px] text-green-700 underline">🎁 Usar premio ({prize})</button>
+    )
+  }
+  return (
+    <select autoFocus defaultValue="" onChange={(e) => { if (e.target.value) onChange(e.target.value); setChoosing(false) }} onBlur={() => setChoosing(false)}
+      className="block mt-0.5 text-[11px] border border-[var(--color-border)] rounded px-1 py-0.5" aria-label="Producto que va gratis">
+      <option value="">¿Qué producto va gratis?</option>
+      {options.map(({ l }) => (
+        <option key={lineKey(l)} value={lineKey(l)}>{l.name}{l.modifiers?.length ? ` (${l.modifiers.map(m => m.name).join(', ')})` : ''}</option>
+      ))}
+    </select>
   )
 }
 

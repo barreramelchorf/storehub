@@ -21,7 +21,7 @@ import { loyaltyProgramSchema, loyaltyScanSchema, loyaltyRedeemSchema, loyaltyAd
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission } from '../middleware/permissions.js'
 import { hasReachedReward, pointsToReward } from '../lib/loyalty/scan-logic.js'
-import { addStamp, dailyLimitReached } from '../lib/loyalty/stamp.js'
+import { addStamp, dailyLimitReached, redeemPrize } from '../lib/loyalty/movements.js'
 import { pushDispatcher } from '../lib/loyalty/push-dispatcher.js'
 import { countReachable } from '../lib/loyalty/campaigns.js'
 import { installView } from '../lib/loyalty/install-state.js'
@@ -571,23 +571,13 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
         if (card.status !== 'active') return { status: 409, body: { error: 'Tarjeta bloqueada; no se puede canjear' } }
 
         const program = await tx.query.loyaltyPrograms.findFirst({ where: (p, { eq }) => eq(p.id, card.programId) })
-        const threshold = program?.rewardThreshold
-        if (!program || !threshold) return { status: 409, body: { error: 'El programa no tiene premio configurado' } }
-        if (card.points < threshold) {
+        if (!program || !program.rewardThreshold) return { status: 409, body: { error: 'El programa no tiene premio configurado' } }
+        // The redemption itself: lib/loyalty/movements.ts (shared with prizes redeemed inside a POS sale).
+        const done = await redeemPrize(tx, card, program, { userId: request.user.id, requestId })
+        if (!done) {
           return { status: 409, body: { error: 'Esta tarjeta todavía no tiene un premio disponible', reward: rewardView(card.points, program) } }
         }
-
-        const description = program.rewardDescription?.trim() || 'Premio'
-        const [updated] = await tx.update(loyaltyCards).set({ points: sql`${loyaltyCards.points} - ${threshold}` })
-          .where(and(eq(loyaltyCards.id, card.id), eq(loyaltyCards.tenantId, tenantId))).returning()
-        await tx.insert(loyaltyTransactions).values({
-          tenantId, cardId: card.id, type: 'redeem', points: -threshold, balanceAfter: updated.points,
-          performedBy: request.user.id, note: description, requestId,
-        })
-        await tx.insert(auditLog).values({
-          tenantId, userId: request.user.id, eventType: 'loyalty_redeem', entityType: 'loyalty_card', entityId: card.id,
-          payload: { requestId, reward: description, pointsBefore: card.points, pointsAfter: updated.points },
-        })
+        const { updated, description } = done
         return {
           status: 200,
           body: { card: scanCardView(updated), redeemed: { description }, reward: rewardView(updated.points, program), replay: false },

@@ -18,12 +18,18 @@ export interface PosCard {
   scannedAt: string
   stampedToday: boolean
   rewardAvailable: number
+  /** Read from the card's QR: can redeem its prize in this sale. */
+  canRedeem: boolean
+  rewardDescription: string | null
+  /** Cart line (lineKey) whose unit goes free as this card's prize; no stamp for the card then. */
+  rewardLineKey?: string
 }
 
-export function PosLoyaltyModal({ token, existing, units, onAdd, onClose }: {
+export function PosLoyaltyModal({ token, existing, stampingCards, units, onAdd, onClose }: {
   token: string
   existing: PosCard[]
-  /** Units in the cart: each card needs one (warning only; checkout enforces it). */
+  /** Cards that will get a stamp (not redeeming) and paid units: each such card needs one (warning only). */
+  stampingCards: number
   units: number
   onAdd: (card: PosCard) => void
   onClose: () => void
@@ -49,6 +55,7 @@ export function PosLoyaltyModal({ token, existing, units, onAdd, onClose }: {
       onAdd({
         token: res.token, cardId: res.card.id, customerName: res.card.customerName, points: res.card.points,
         via: res.via, scannedAt: res.scannedAt, stampedToday: res.stampedToday, rewardAvailable: res.reward?.available ?? 0,
+        canRedeem: res.canRedeem === true, rewardDescription: res.reward?.description ?? null,
       })
     } catch (err: any) {
       if (typeof body.code === 'string') failedCode.current = body.code
@@ -78,9 +85,9 @@ export function PosLoyaltyModal({ token, existing, units, onAdd, onClose }: {
       <div className="bg-white rounded-xl shadow-xl w-full max-w-md p-5" onClick={(e) => e.stopPropagation()}>
         <h2 className="text-lg font-bold text-[var(--color-text-dark)] mb-1">🎟 Tarjeta de lealtad</h2>
         <p className="text-xs text-[var(--color-text)] mb-3">Escanea el QR de la tarjeta del cliente. El sello se suma cuando se cobra la venta.</p>
-        {existing.length >= units && (
+        {stampingCards >= units && (
           <p className="text-[11px] text-amber-700 bg-amber-50 rounded-lg px-2 py-1 mb-3" role="status">
-            ⚠ Ya hay {existing.length} {existing.length === 1 ? 'tarjeta' : 'tarjetas'} para {units} {units === 1 ? 'producto' : 'productos'}. Puedes agregarla, pero para cobrar se necesita al menos 1 producto por tarjeta.
+            ⚠ Ya hay {stampingCards} {stampingCards === 1 ? 'tarjeta' : 'tarjetas'} para {units} {units === 1 ? 'producto' : 'productos'}. Puedes agregarla, pero para cobrar se necesita al menos 1 producto por tarjeta.
           </p>
         )}
         {!byPhone && <QrScanner active={!busy} onScan={(code) => { if (code !== failedCode.current) add({ code }) }} />}

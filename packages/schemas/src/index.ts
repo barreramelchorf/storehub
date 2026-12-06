@@ -276,6 +276,8 @@ export const loyaltyScanSchema = z.object({
 export const saleLoyaltyCardsSchema = z.array(z.object({
   token: z.string().min(10).max(1000),
   confirmLate: z.boolean().optional(),
+  // Parte 2: índice (en `items`) de la línea de la que una unidad va gratis como premio de esta tarjeta.
+  rewardItemIndex: z.number().int().min(0).optional(),
 })).max(50)
 
 // Escaneo en el POS: por QR (código de la tarjeta) o, como alternativa, la tarjeta encontrada por celular.
