@@ -5,7 +5,7 @@
  *  - GET  /api/public/loyalty/card/:id/apple.pkpass  → signed .pkpass download
  *  - GET  /api/public/loyalty/card/:id/google        → redirect to Google save URL
  */
-import { warnIfSlow } from '../lib/loyalty/slow-log.js'
+import { warnIfSlow } from '../lib/slow-log.js'
 import type { FastifyInstance } from 'fastify'
 import crypto from 'node:crypto'
 import { db, loyaltyCards, loyaltyRecoveryTokens, loyaltyTransactions } from '@storehub/db'

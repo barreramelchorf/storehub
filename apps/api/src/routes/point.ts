@@ -9,6 +9,7 @@ import { verifyPointOrder } from '../lib/point-orders.js'
 import { priceSaleItems, applyActiveCampaigns } from '../lib/sale-pricing.js'
 import { parseSaleCards } from '../lib/loyalty/pos-logic.js'
 import { linkSaleCards } from '../lib/loyalty/pos.js'
+import { stepTimer, warnIfSlowSteps } from '../lib/slow-log.js'
 
 export async function pointRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate)
@@ -155,6 +156,7 @@ export async function pointRoutes(app: FastifyInstance) {
 
   // Register sale after Point payment is confirmed (called from frontend after polling)
   app.post('/api/admin/point/register-sale', { preHandler: requirePermission('sales.create') }, async (request, reply) => {
+    const timer = stepTimer() // per-step times, logged only when the registration is slow (> 1 s)
     const { orderId, items, total, discount, tip, onBehalfOfUserId, loyaltyCards } = request.body as {
       orderId: string; items: Array<{ productId: string; name: string; quantity: number; price: number; modifiers?: any[] }>
       total: number; discount?: number; tip?: number; onBehalfOfUserId?: string
@@ -193,6 +195,7 @@ export async function pointRoutes(app: FastifyInstance) {
     // final, so stock shortages and items changed mid-sale are registered (and
     // logged) instead of rejected. Only forgery (a product or modifier that
     // doesn't exist or belongs to another tenant) is rejected.
+    timer.mark('validar')
     const priced = await priceSaleItems({
       tenantId, items,
       canOverridePrice: false,
@@ -209,9 +212,11 @@ export async function pointRoutes(app: FastifyInstance) {
 
     // Campaign discounts are computed on the server too; the POS computes the
     // same discounts client-side only to display them and set the charge amount.
+    timer.mark('precio')
     const { campaignDiscount, appliedCampaigns } = await applyActiveCampaigns({
       tenantId, items: priced.items, log: request.log,
     })
+    timer.mark('campañas')
 
     const itemsTotal = Math.round(priced.items.reduce((sum, i) => sum + i.subtotal, 0) * 100) / 100
 
@@ -247,6 +252,7 @@ export async function pointRoutes(app: FastifyInstance) {
       terminalId: config?.payments?.pointTerminalId,
       expectedTotal,
     })
+    timer.mark('verificar con Mercado Pago')
     if (!verification.ok) {
       if (verification.reason !== 'pending') {
         request.log.warn({ orderId, reason: verification.reason }, '[point] register-sale rejected by order verification')
@@ -343,6 +349,7 @@ export async function pointRoutes(app: FastifyInstance) {
 
       // Loyalty cards: the customer already paid, so a card problem never blocks the sale (lenient: bad receipts,
       // repeated cards and cards beyond the paid units are dropped and logged).
+      timer.mark('guardar')
       let loyalty: Awaited<ReturnType<typeof linkSaleCards>> = []
       if (loyaltyCards?.length && (request.tenant.config as any)?.modules?.loyalty === true) {
         const parsed = parseSaleCards(loyaltyCards, tenantId, priced.items.reduce((n, i) => n + i.quantity, 0), 'lenient')
@@ -351,6 +358,8 @@ export async function pointRoutes(app: FastifyInstance) {
           loyalty = await linkSaleCards({ tenantId, sale, cards: parsed.cards, attachedBy: request.user.id, log: request.log })
         }
       }
+      timer.mark('lealtad')
+      warnIfSlowSteps(request.log, 'ventas: registro de Point lento', { saleId: sale.id, orderId, cards: loyalty.length }, timer)
       return { ok: true, saleId: sale.id, ...(loyalty.length ? { loyalty } : {}) }
     } catch (e: any) {
       // Unique index on point_order_id: a concurrent or retried registration of
