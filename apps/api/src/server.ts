@@ -35,7 +35,6 @@ import { syncAllGoogleClasses } from './lib/loyalty/google-pass.js'
 import { resolveTenant } from './middleware/tenant.js'
 import { GENERAL_LIMIT, TRUST_PROXY, formatWait } from './lib/rate-limits.js'
 import { warmUpWallet } from './lib/loyalty/warmup.js'
-import { warmUpSales } from './lib/sales-warmup.js'
 import { stopProducer } from './lib/jobs/producer.js'
 
 const app = Fastify({
@@ -148,8 +147,6 @@ await app.register(async (tenantApp) => {
 // Warm the wallet pass path BEFORE accepting traffic: the first pass in a fresh process takes ~5 s, and every new pod
 // (deploy, restart, autoscaler) would otherwise make a customer pay it. Never throws; capped at 25 s.
 await warmUpWallet(app.log)
-// Same for the first sale of a fresh pod (~1.5 s cold vs 30-120 ms warm, staging 2026-12-05). Nothing is written.
-await warmUpSales(app.log)
 
 const port = Number(process.env.PORT ?? 3001)
 await app.listen({ port, host: '0.0.0.0' })
