@@ -1,0 +1,112 @@
+# Lealtad en el punto de venta (fase 2)
+
+Estado: **diseño, pendiente de las decisiones de la sección 6**. Fecha: 2026-12-05.
+
+## 1. Objetivo
+
+Ligar cada venta con las tarjetas de lealtad de los clientes que compran, para:
+- dar el sello cuando la venta se cierra (no al escanear);
+- canjear el premio dentro de la venta, como un producto en $0;
+- tener los datos para los reportes de la fase 3 (ingresos de clientes leales, costo de premios, por cajero).
+
+El escáner de la sección Lealtad se queda como está: hay negocios que solo contratan lealtad, sin punto de venta.
+
+## 2. Decisiones de Fernando (2026-12-05)
+
+| # | Tema | Decisión |
+|---|------|----------|
+| D1 | Venta cancelada | Se regresa el sello. Si ese sello ya se usó en un canje, no se resta nada. |
+| D2 | Agregar tarjeta a una venta cerrada | Sí, hasta 3 horas después de la venta. Después, con aprobación de un admin (como la cancelación). |
+| D3 | Límite diario | Un sello por día por tarjeta, sin cambios. |
+| D4 | Canje en la venta | Producto en $0. Si la venta tiene varios productos, el cajero elige cuál es el premio. Siempre se guarda como venta con el descuento de 1 producto. |
+| D5 | Venta que no se cierra | Sin venta no hay sello. Si pasa mucho tiempo entre el escaneo y el cierre, se pregunta si debe acumular. |
+| D6 | Varias tarjetas por venta | Sí, con al menos 1 producto por tarjeta (1 producto = máximo 1 tarjeta). |
+| D7 | Escáner de Lealtad | Se queda. |
+
+## 3. Cómo funciona hoy (lo que condiciona el diseño)
+
+- La venta se crea en **un solo POST** (`/api/admin/sales`, o `/api/admin/point/register-sale` cuando se cobra con la terminal Point). No existe una "venta abierta" en el servidor: el carrito y las comandas viven en el navegador (`localStorage`).
+- Point cobra **primero** y registra la venta después; el servidor revalida el precio. En los últimos 30 días, 36 de 40 ventas con tarjeta fueron por Point.
+- `sales.sale_date` es solo el día (medianoche); la hora real está en `created_at`.
+- Ventas con fecha atrasada de un cajero quedan `pending_approval`; cancelar: directo (admin) o `request-delete` → aprobación.
+- Campañas NxM y porcentaje se aplican en el servidor al crear la venta.
+- Canje (fase 1): solo con el QR, transacción con la tarjeta bloqueada, `request_id` contra dobles canjes. Visita O canje, nunca ambos en el mismo escaneo.
+
+## 4. Diseño propuesto
+
+### 4.1 Escanear en el punto de venta
+- Botón "Tarjeta de lealtad" en el carrito / comanda. Abre el mismo escáner (QR o búsqueda por celular).
+- `POST /api/admin/pos/loyalty/scan` devuelve la tarjeta (nombre, sellos, premio disponible) **sin modificarla** y un **comprobante de escaneo** firmado por el servidor: tarjeta, cómo se leyó (QR o celular), hora del escaneo. El navegador lo guarda con el carrito o la comanda.
+  - La hora sale del servidor (el navegador no la puede falsear) y sirve para la regla D5.
+  - "Leída con QR" queda probado por el servidor: solo un comprobante de QR permite canjear (regla de la fase 1).
+- La tarjeta se puede quitar del carrito antes de cobrar.
+
+### 4.2 Al cerrar la venta
+Los dos caminos (`/sales` y Point `register-sale`) reciben `loyalty: [{ token, rewardItem? }]` y llaman a la misma función, en la **misma transacción** que crea la venta:
+1. Validar cada comprobante (firma, tienda, que no venza: 24 h, para cubrir comandas largas).
+2. Reglas de la venta: no repetir tarjeta; tarjetas ≤ unidades pagadas (D6).
+3. Por tarjeta, con la fila bloqueada (`FOR UPDATE`, igual que el escáner):
+   - **Con canje** (`rewardItem`): solo si el comprobante es de QR y hay premio disponible → movimiento `redeem` ligado a la venta; **sin sello** para esa tarjeta (visita O canje).
+   - **Sin canje**: sello si no tiene ya uno ese día (D3); si ya lo tiene, queda ligada a la venta sin sello.
+   - Tarjeta anulada, bloqueada o de un programa inactivo: la venta se registra igual, sin sello (nunca se bloquea una venta por la lealtad).
+4. Tabla nueva `sale_loyalty_cards` (venta, tarjeta, comprobante, hora de escaneo, movimiento de sello o canje, agregada tarde sí/no, quién). Es la base de los reportes.
+5. Los avisos (visita, premio, canje) salen después del commit, como hoy.
+
+### 4.3 El premio como producto en $0 (D4)
+- El cajero marca **una unidad** de una línea como premio. Si hay un solo producto, se marca solo.
+- El servidor calcula el descuento (no lo manda el navegador): el precio de esa unidad. Se guarda como descuento de la venta y en `sale_loyalty_cards`.
+- La unidad del premio **no cuenta** para campañas NxM/porcentaje (evita doble descuento) ni para la regla "1 producto por tarjeta".
+- **Point**: el monto que se cobra ya incluye el descuento. Si al registrar la venta el premio ya no está disponible (otro cajero lo canjeó en esos segundos), la venta se registra igual (el cliente ya pagó) y queda una alerta en Auditoría para que un admin decida.
+
+### 4.4 Mucho tiempo entre escaneo y cierre (D5)
+- Si pasaron más de **N minutos** (sección 6) entre el escaneo y el cobro, antes de cobrar sale: "Esta tarjeta se escaneó hace 3 h 10 min. ¿Sumar el sello en esta venta?" Sí / No (si es No, la tarjeta se quita).
+- El servidor revisa lo mismo con la hora del comprobante: sin la confirmación, no da el sello.
+
+### 4.5 Agregar la tarjeta después (D2)
+- En Ventas → detalle de la venta: "Agregar tarjeta".
+- Hasta 3 h después de `created_at`: directo. Después: solicitud que aprueba un admin en Aprobaciones.
+- El sello cuenta para el **día de la venta** (límite diario de ese día).
+- Mismas reglas de 4.2 (no repetir, 1 producto por tarjeta), contando las tarjetas que ya tiene la venta.
+- No se puede agregar a una venta cancelada ni pendiente de cancelar.
+
+### 4.6 Cancelación (D1)
+Al pasar la venta a `cancelled` (directo o al aprobar la solicitud), por cada tarjeta ligada:
+- **Sello**: se quita si todavía está en la tarjeta (`puntos ≥ sello`). Si ya se consumió en un canje, no se resta nada y queda anotado. Nunca puntos negativos. Si ese sello había completado un premio que aún no se canjea, el premio desaparece (es lo correcto: el sello no debió existir).
+- **Canje dentro de la venta cancelada**: ver sección 6.
+- Movimiento `adjust` con nota "Venta cancelada", ligado a la venta, y aviso a la tarjeta (sin notificación).
+
+### 4.7 Fuera de alcance de esta fase
+Puntos por monto, reportes, editar productos de una venta (hoy no existe), premio ligado a productos o categorías específicas.
+
+## 5. Casos especiales revisados
+
+| Caso | Qué pasa |
+|------|----------|
+| Doble clic / reintento al cobrar | La venta no tiene hoy protección contra duplicados. Se agrega una clave por cobro (como el canje): un reintento no crea otra venta ni da otro sello. |
+| Misma tarjeta en dos comandas abiertas | Se permite escanear; al cerrar, la segunda venta del día queda sin sello (D3). Si la segunda trae canje y el premio ya se usó en la primera: sin canje, se avisa al cajero antes de cobrar (en Point, ver 4.3). |
+| La tarjeta recibió sello en el escáner de Lealtad ese día | La venta queda ligada, sin sello (D3). |
+| Se cancela la primera venta del día y había una segunda sin sello | El sello no "pasa" a la segunda. Más simple y raro; se puede agregar después si hace falta. |
+| Cliente sin teléfono | Búsqueda por celular: se liga y da sello, pero no permite canjear (fase 1). |
+| Carrito recargado / navegador cerrado | El comprobante está en `localStorage` con el carrito; vence a las 24 h. |
+| Venta con fecha atrasada (`pending_approval`) | Ver sección 6. |
+| Tienda sin módulo de lealtad, o cajero sin `loyalty.scan` | No aparece el botón. |
+| Tienda con varios programas | Cada tarjeta acumula en su propio programa. |
+
+## 6. Pendiente de decidir
+
+1. **Cancelar una venta que incluía un canje**: ¿se le devuelve el premio a la tarjeta (los 10 sellos)? Propuesta: sí, porque la venta se anuló, pero queda anotado.
+2. **Agregar tarjeta después con búsqueda por celular** (el cliente ya se fue y no puede mostrar el QR): ¿se permite? Propuesta: sí, solo para el sello; el canje tardío no se permite.
+3. **N minutos de la regla D5**: propuesta 120 min (las comandas de mesa duran más de una hora con normalidad).
+4. **Ventas con fecha atrasada**: ¿se permite ligar tarjetas? Propuesta: sí, el sello se da al aprobarse, para el día de la venta; sin canje.
+5. **"1 producto por tarjeta" cuenta unidades** (2 lattes = 2 productos) y no cuenta la unidad del premio. ¿Correcto?
+6. **Producto del premio**: ¿cualquier producto puede ser el premio? ¿Los modificadores (ej. shot extra) se cobran o también van en $0? Propuesta: cualquier producto, modificadores se cobran.
+
+## 7. Partes (para construir y probar por separado)
+
+1. Comprobante de escaneo + ligar tarjetas al crear la venta (`/sales` y Point) + sello al cierre + clave contra duplicados.
+2. Canje como producto en $0 (incluye Point y campañas).
+3. Cancelación (devolver sello / premio).
+4. Agregar tarjeta después (3 h + aprobación).
+5. Regla del tiempo entre escaneo y cierre.
+
+Cada parte con pruebas de API y de navegador, en staging antes de prod.
