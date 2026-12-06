@@ -362,7 +362,8 @@ export const loyaltyTransactions = pgTable('loyalty_transactions', {
 // Loyalty cards in a POS sale (migration 0038, .kiro/specs/loyalty-pos.md). One row per card and sale.
 // status: stamped | daily_limit (already had today's stamp) | late (scanned > 2 h before checkout, not confirmed) |
 //   inactive (card or program not active) | pending (backdated sale waiting for approval) | rejected (that sale was
-//   rejected) | reversed (sale cancelled, stamp taken back).
+//   rejected) | reversed (sale cancelled, stamp taken back or prize given back) | redeemed (prize used in the sale,
+//   no stamp) | reward_unavailable (a prize was applied but the card no longer had it: see the audit log).
 export const saleLoyaltyCards = pgTable('sale_loyalty_cards', {
   id: uuid('id').primaryKey().defaultRandom(),
   tenantId: uuid('tenant_id').notNull().references(() => tenants.id, { onDelete: 'cascade' }),
@@ -372,6 +373,10 @@ export const saleLoyaltyCards = pgTable('sale_loyalty_cards', {
   scannedVia: text('scanned_via').notNull(),
   status: text('status').notNull(),
   earnTxId: uuid('earn_tx_id').references(() => loyaltyTransactions.id, { onDelete: 'set null' }),
+  // Prize redeemed in this sale (migration 0039): the product that went free, the amount it took off, the movement.
+  rewardProductId: uuid('reward_product_id').references(() => products.id, { onDelete: 'set null' }),
+  rewardAmount: numeric('reward_amount', { precision: 10, scale: 2 }),
+  redeemTxId: uuid('redeem_tx_id').references(() => loyaltyTransactions.id, { onDelete: 'set null' }),
   attachedBy: uuid('attached_by').references(() => users.id, { onDelete: 'set null' }),
   createdAt: timestamp('created_at').notNull().defaultNow(),
 }, (t) => [

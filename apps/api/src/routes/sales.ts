@@ -5,9 +5,9 @@ import { saleSchema, saleEditSchema } from '@storehub/schemas'
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission, requireAnyPermission } from '../middleware/permissions.js'
 import { priceSaleItems, applyActiveCampaigns } from '../lib/sale-pricing.js'
-import { parseSaleCards } from '../lib/loyalty/pos-logic.js'
+import { parseSaleCards, applyRewardUnits, isLateScan } from '../lib/loyalty/pos-logic.js'
 import { stepTimer, warnIfSlowSteps } from '../lib/slow-log.js'
-import { linkSaleCards, reverseSaleCards, stampPendingSaleCards, rejectPendingSaleCards, saleCards } from '../lib/loyalty/pos.js'
+import { linkSaleCards, reverseSaleCards, stampPendingSaleCards, rejectPendingSaleCards, saleCards, cardWithoutPrize } from '../lib/loyalty/pos.js'
 
 export async function saleRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate)
@@ -79,10 +79,18 @@ export async function saleRoutes(app: FastifyInstance) {
     if (earlier) return answerDuplicate(earlier)
 
     // Loyalty cards (POS): checked before anything is written, so the cashier can fix the cart (nothing was charged).
-    const loyalty = parseSaleCards(body.data.loyaltyCards, tenantId, items.reduce((n, i) => n + i.quantity, 0), 'strict')
+    const loyalty = parseSaleCards(body.data.loyaltyCards, tenantId, items.map((i) => i.quantity), 'strict')
     if (!loyalty.ok) return reply.code(400).send({ error: loyalty.error })
     if (loyalty.cards.length > 0 && (request.tenant.config as any)?.modules?.loyalty !== true) {
       return reply.code(400).send({ error: 'Lealtad no está activa en esta tienda' })
+    }
+    const rewardCards = loyalty.cards.filter((c) => c.rewardIndex !== undefined)
+    if (rewardCards.some((c) => isLateScan(c.receipt.s) && !c.confirmLate)) {
+      return reply.code(400).send({ error: 'La tarjeta del premio se escaneó hace más de 2 horas: confirma el canje o vuelve a escanearla.' })
+    }
+    if (rewardCards.length) {
+      const without = await cardWithoutPrize(tenantId, rewardCards.map((c) => c.receipt.c))
+      if (without) return reply.code(409).send({ error: `La tarjeta de ${without} ya no tiene un premio disponible. Quita el premio de la venta.` })
     }
 
     // Cash sessions gate: if the module is on, a session must be open to sell.
@@ -129,6 +137,8 @@ export async function saleRoutes(app: FastifyInstance) {
     // Admin/manager can backdate directly; others go through approval
     const canAutoApprove = request.user.permissions.includes('sales.backdate')
     const status = isBackdated && !canAutoApprove ? 'pending_approval' : 'approved'
+    // Decision 2026-12-05: a backdated sale can carry cards (stamp on its day) but never redeem a prize.
+    if (isBackdated && rewardCards.length) return reply.code(400).send({ error: 'En una venta con otra fecha no se puede canjear un premio de lealtad.' })
 
     // Server-side pricing: product and modifier prices come from the DB, never
     // from the browser (SEC-021). Shared with the Point register-sale flow (SEC-005).
@@ -148,15 +158,18 @@ export async function saleRoutes(app: FastifyInstance) {
     }))
     let total = priced.items.reduce((sum, i) => sum + i.subtotal, 0)
 
+    // Loyalty prizes in the sale: free units at catalog price, left out of the campaigns (lib/loyalty/pos-logic.ts).
+    const { campaignItems, rewardDiscount, unitAmount } = applyRewardUnits(priced.items, loyalty.rewardUnits)
+
     // Apply active offer campaigns (NxM, percentage) — server-side source of truth
     const { campaignDiscount, appliedCampaigns } = await applyActiveCampaigns({
-      tenantId, items: priced.items, date: saleDate ? new Date(saleDate) : undefined, log: request.log,
+      tenantId, items: campaignItems, date: saleDate ? new Date(saleDate) : undefined, log: request.log,
     })
 
     timer.mark('campañas')
-    total = total - discount - campaignDiscount + tip
+    total = Math.round((total - discount - campaignDiscount - rewardDiscount + tip) * 100) / 100
 
-    const totalDiscount = discount + campaignDiscount
+    const totalDiscount = Math.round((discount + campaignDiscount + rewardDiscount) * 100) / 100
 
     let sale: typeof sales.$inferSelect
     try {
@@ -208,12 +221,17 @@ export async function saleRoutes(app: FastifyInstance) {
     timer.mark('guardar')
     // Stamps for the sale's loyalty cards (after the sale exists; never undoes it).
     const loyaltyResults = loyalty.cards.length
-      ? await linkSaleCards({ tenantId, sale, cards: loyalty.cards, attachedBy: request.user.id, log: request.log })
+      ? await linkSaleCards({
+        tenantId, sale, attachedBy: request.user.id, log: request.log,
+        cards: loyalty.cards.map((c) => ({
+          ...c, reward: c.rewardIndex !== undefined ? { productId: priced.items[c.rewardIndex].productId, amount: unitAmount[c.rewardIndex] } : undefined,
+        })),
+      })
       : []
     timer.mark('lealtad')
     warnIfSlowSteps(request.log, 'ventas: venta lenta', { saleId: sale.id, items: items.length, cards: loyalty.cards.length }, timer)
 
-    return reply.code(201).send({ ...sale, appliedCampaigns, campaignDiscount, loyalty: loyaltyResults })
+    return reply.code(201).send({ ...sale, appliedCampaigns, campaignDiscount, rewardDiscount, loyalty: loyaltyResults })
   })
 
   app.post('/api/admin/sales/:id/approve', { preHandler: requirePermission('sales.view') }, async (request, reply) => {
