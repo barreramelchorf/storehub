@@ -4,8 +4,8 @@ config:
   storehub:ingressHost: storehub-staging.barreramelchorf.top
   # Max ms "Agregar a Wallet" shows "Preparando tu tarjeta…" (web WALLET_PENDING_MS, 1000-30000).
   storehub:walletPendingMs: "6000"
-  storehub:version: dbb97aa
-  storehub:migrationsVersion: dbb97aa
+  storehub:version: 5007514
+  storehub:migrationsVersion: 5007514
   storehub:defaultTenantSlug: ""
   storehub:nextPublicApiUrl: ""
   storehub:logLevel: debug
