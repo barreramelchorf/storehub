@@ -12,9 +12,8 @@
  *    in a redemption, nothing is subtracted (decision D1) and the case is left in the audit log. Never negative.
  */
 import { db, loyaltyCards, loyaltyTransactions, saleLoyaltyCards, auditLog } from '@storehub/db'
-import { and, asc, eq, gte, isNotNull, lte, sql } from 'drizzle-orm'
-import { earnedPrizeNow } from '@storehub/schemas'
-import { canEarnToday, countScansOnBusinessDay } from './scan-logic.js'
+import { and, asc, eq, gte, sql } from 'drizzle-orm'
+import { addStamp, dailyLimitReached } from './stamp.js'
 import { businessNoon, isLateScan, type ScanReceipt } from './pos-logic.js'
 import { pushDispatcher } from './push-dispatcher.js'
 
@@ -24,7 +23,7 @@ export interface SaleCardResult { cardId: string; customerName: string | null; s
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0]
 
-/** Give one stamp for a sale at `at`, with the card row locked by the caller's transaction. */
+/** Lock the card and give one stamp for a sale at `at` (rules: lib/loyalty/stamp.ts). */
 async function stampInTx(tx: Tx, cardId: string, o: { tenantId: string; saleId: string; userId: string; at: Date }) {
   const [card] = await tx.select().from(loyaltyCards)
     .where(and(eq(loyaltyCards.id, cardId), eq(loyaltyCards.tenantId, o.tenantId))).for('update')
@@ -32,29 +31,9 @@ async function stampInTx(tx: Tx, cardId: string, o: { tenantId: string; saleId: 
   const program = await tx.query.loyaltyPrograms.findFirst({ where: (p, { eq }) => eq(p.id, card.programId) })
   if (card.status !== 'active' || !program?.active) return { status: 'inactive' as const, card }
 
-  // Daily limit on the business day of `at` (same counting as the scanner: earn movements made by a person).
-  const window = 48 * 3600_000
-  const near = await tx.select({ createdAt: loyaltyTransactions.createdAt }).from(loyaltyTransactions).where(and(
-    eq(loyaltyTransactions.cardId, card.id), eq(loyaltyTransactions.type, 'earn'), isNotNull(loyaltyTransactions.performedBy),
-    gte(loyaltyTransactions.createdAt, new Date(o.at.getTime() - window)), lte(loyaltyTransactions.createdAt, new Date(o.at.getTime() + window)),
-  ))
-  if (!canEarnToday(countScansOnBusinessDay(near.map((r) => r.createdAt), o.at), program.maxScansPerDay)) {
-    return { status: 'daily_limit' as const, card }
-  }
-  const earned = program.pointsPerVisit
-  const [updated] = await tx.update(loyaltyCards).set({
-    points: sql`${loyaltyCards.points} + ${earned}`,
-    totalVisits: sql`${loyaltyCards.totalVisits} + 1`,
-    lastScanAt: sql`greatest(${loyaltyCards.lastScanAt}, ${o.at.toISOString()}::timestamp)`,
-  }).where(eq(loyaltyCards.id, card.id)).returning()
-  const [earnTx] = await tx.insert(loyaltyTransactions).values({
-    tenantId: o.tenantId, cardId: card.id, type: 'earn', points: earned, balanceAfter: updated.points,
-    performedBy: o.userId, note: 'Venta', saleId: o.saleId, createdAt: o.at,
-  }).returning({ id: loyaltyTransactions.id })
-  return {
-    status: 'stamped' as const, card: updated, earned, earnTxId: earnTx.id,
-    prizeEarned: earnedPrizeNow(card.points, updated.points, program.rewardThreshold),
-  }
+  if (await dailyLimitReached(tx, card.id, program.maxScansPerDay, o.at)) return { status: 'daily_limit' as const, card }
+  const s = await addStamp(tx, card, program, { at: o.at, userId: o.userId, note: 'Venta', saleId: o.saleId })
+  return { status: 'stamped' as const, card: s.updated, earned: s.earned, earnTxId: s.earnTxId, prizeEarned: s.prizeEarned }
 }
 
 /** Saved sale (as written) → the moment its stamp is recorded: now, or noon of the sale's day if backdated. */

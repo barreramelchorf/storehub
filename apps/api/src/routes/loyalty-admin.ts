@@ -14,13 +14,14 @@ import { getWebServiceBaseUrl, getGoogleConfig } from '../lib/loyalty/config.js'
 import { logoUrlProblem } from '../lib/loyalty/logo-url.js'
 import { syncGoogleClassSafely } from '../lib/loyalty/google-pass.js'
 import { db, loyaltyPrograms, loyaltyCards, loyaltyTransactions, loyaltyCampaigns, applePassRegistrations, loyaltyRecoveryTokens, auditLog } from '@storehub/db'
-import { eq, and, sql, gte, gt, isNull, isNotNull } from 'drizzle-orm'
+import { eq, and, sql, gt, isNull } from 'drizzle-orm'
 import crypto from 'node:crypto'
 import { HANDOFF_TTL_MS, handoffStatus, handoffBlockedReason } from '../lib/loyalty/card-handoff.js'
-import { loyaltyProgramSchema, loyaltyScanSchema, loyaltyRedeemSchema, loyaltyAdjustSchema, loyaltyCampaignSchema, normalizeMxPhone, normalizeMemberCode, earnedPrizeNow } from '@storehub/schemas'
+import { loyaltyProgramSchema, loyaltyScanSchema, loyaltyRedeemSchema, loyaltyAdjustSchema, loyaltyCampaignSchema, normalizeMxPhone, normalizeMemberCode } from '@storehub/schemas'
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission } from '../middleware/permissions.js'
-import { canEarnToday, hasReachedReward, pointsToReward, countScansOnBusinessDay } from '../lib/loyalty/scan-logic.js'
+import { hasReachedReward, pointsToReward } from '../lib/loyalty/scan-logic.js'
+import { addStamp, dailyLimitReached } from '../lib/loyalty/stamp.js'
 import { pushDispatcher } from '../lib/loyalty/push-dispatcher.js'
 import { countReachable } from '../lib/loyalty/campaigns.js'
 import { installView } from '../lib/loyalty/install-state.js'
@@ -468,24 +469,8 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
       const program = await tx.query.loyaltyPrograms.findFirst({ where: (p, { eq }) => eq(p.id, card.programId) })
       if (!program || !program.active) return { status: 409, body: { error: 'Programa inactivo' } }
 
-      // Count earn-scans already registered TODAY (business day) for this card.
-      // Only scans (performedBy not null) count toward the cap; welcome points and
-      // manual adjustments are excluded.
-      // Read the last 48h with typed Drizzle operators (a raw Date inside sql`` isn't
-      // serializable by the driver) and bucket them by BUSINESS day in code, so the
-      // day boundary is midnight in BUSINESS_TIMEZONE, not midnight UTC.
-      const since = new Date(now.getTime() - 48 * 60 * 60 * 1000)
-      const recentScans = await tx.select({ createdAt: loyaltyTransactions.createdAt })
-        .from(loyaltyTransactions)
-        .where(and(
-          eq(loyaltyTransactions.cardId, card.id),
-          eq(loyaltyTransactions.type, 'earn'),
-          isNotNull(loyaltyTransactions.performedBy),
-          gte(loyaltyTransactions.createdAt, since),
-        ))
-      const scansToday = countScansOnBusinessDay(recentScans.map((r) => r.createdAt), now)
-
-      if (!canEarnToday(scansToday, program.maxScansPerDay)) {
+      // Daily limit and the stamp itself: lib/loyalty/stamp.ts (shared with POS sales).
+      if (await dailyLimitReached(tx, card.id, program.maxScansPerDay, now)) {
         const limitMsg = program.maxScansPerDay === 1
           ? 'Ya se registró una visita hoy'
           : `Ya se registró el máximo de ${program.maxScansPerDay} visitas hoy`
@@ -522,21 +507,11 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
         }
       }
 
-      const earned = program.pointsPerVisit
-      const [updated] = await tx.update(loyaltyCards).set({
-        points: sql`${loyaltyCards.points} + ${earned}`,
-        totalVisits: sql`${loyaltyCards.totalVisits} + 1`,
-        lastScanAt: now,
-      }).where(and(eq(loyaltyCards.id, card.id), eq(loyaltyCards.tenantId, tenantId))).returning()
-
-      await tx.insert(loyaltyTransactions).values({
-        tenantId, cardId: card.id, type: 'earn', points: earned, balanceAfter: updated.points,
-        performedBy: request.user.id,
+      const { updated, earned, prizeEarned } = await addStamp(tx, card, program, {
+        at: now, userId: request.user.id,
         // Audit: visits registered by phone lookup (no QR) are flagged.
         note: parsed.data.via === 'phone' ? 'Visita por teléfono' : null,
       })
-
-      const prizeEarned = earnedPrizeNow(card.points, updated.points, program.rewardThreshold)
       return {
         status: 200,
         body: {
