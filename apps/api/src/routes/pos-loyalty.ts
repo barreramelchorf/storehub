@@ -6,13 +6,13 @@
  * the fallback for a customer without their phone and can never redeem.
  */
 import type { FastifyInstance } from 'fastify'
-import { db, loyaltyCards, loyaltyTransactions } from '@storehub/db'
-import { and, eq, gte, isNotNull } from 'drizzle-orm'
+import { db, loyaltyCards } from '@storehub/db'
+import { and, eq } from 'drizzle-orm'
 import { posLoyaltyScanSchema, normalizeMemberCode } from '@storehub/schemas'
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission } from '../middleware/permissions.js'
 import { signScanReceipt } from '../lib/loyalty/pos-logic.js'
-import { countScansOnBusinessDay, canEarnToday } from '../lib/loyalty/scan-logic.js'
+import { dailyLimitReached } from '../lib/loyalty/stamp.js'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -46,11 +46,6 @@ export async function posLoyaltyRoutes(app: FastifyInstance) {
     const program = await db.query.loyaltyPrograms.findFirst({ where: (p, { eq }) => eq(p.id, card.programId) })
     if (!program?.active) return reply.code(409).send({ error: 'Programa inactivo' })
 
-    // Only informative ("ya tiene su sello de hoy"): the sale decides when it is saved.
-    const recent = await db.select({ createdAt: loyaltyTransactions.createdAt }).from(loyaltyTransactions).where(and(
-      eq(loyaltyTransactions.cardId, card.id), eq(loyaltyTransactions.type, 'earn'), isNotNull(loyaltyTransactions.performedBy),
-      gte(loyaltyTransactions.createdAt, new Date(Date.now() - 48 * 3600_000)),
-    ))
     const now = Date.now()
     const threshold = program.rewardThreshold && program.rewardThreshold > 0 ? program.rewardThreshold : null
     return {
@@ -59,7 +54,8 @@ export async function posLoyaltyRoutes(app: FastifyInstance) {
       via,
       card: { id: card.id, customerName: card.customerName, points: card.points, programName: program.name },
       reward: { description: program.rewardDescription?.trim() || null, threshold, available: threshold ? Math.floor(card.points / threshold) : 0 },
-      stampedToday: !canEarnToday(countScansOnBusinessDay(recent.map((r) => r.createdAt), new Date(now)), program.maxScansPerDay),
+      // Only informative ("ya tiene su sello de hoy"): the sale decides when it is saved.
+      stampedToday: await dailyLimitReached(db, card.id, program.maxScansPerDay, new Date(now)),
     }
   })
 }

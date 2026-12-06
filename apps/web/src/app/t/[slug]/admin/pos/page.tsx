@@ -9,6 +9,7 @@ import { computePosTotal } from '@/lib/pos-totals'
 import { calculateCampaignDiscount } from '@/lib/pos-campaigns'
 import { registerPointSale } from '@/lib/point-register'
 import { PosLoyaltyModal, type PosCard } from './PosLoyaltyModal'
+import { useConfirmDialog } from '@/components/ConfirmDialog'
 
 interface CartItem { productId: string; name: string; price: number; quantity: number; modifiers?: Array<{ id: string; name: string; price: number; quantity?: number }> }
 interface Comanda { id: string; name: string; cart: CartItem[]; discount: number; tip: number; paymentMethod: string; notes?: string; fromSplit?: boolean; loyalty?: PosCard[] }
@@ -90,6 +91,8 @@ export default function POSPage() {
   const [printingBill, setPrintingBill] = useState(false)
   const [selectedCashierId, setSelectedCashierId] = useState<string>('')
   const [toast, setToast] = useState<string>('')
+  // Themed questions (Xalli colors) instead of the browser's confirm()/alert().
+  const { ask, dialog: confirmDialog } = useConfirmDialog()
   // Loyalty cards of the single cart (multicomanda keeps them in each comanda).
   const [singleLoyalty, setSingleLoyalty] = useState<PosCard[]>([])
   const [loyaltyModalOpen, setLoyaltyModalOpen] = useState(false)
@@ -271,11 +274,15 @@ export default function POSPage() {
    * Cards to send with the sale, after the cashier's checks. null = the cashier must fix something (nothing is sent).
    * 1 product per card (units count); scanned > 2 h ago → ask; "No" removes that card from the sale.
    */
-  const prepareLoyalty = (): { loyaltyCards?: Array<{ token: string; confirmLate?: boolean }> } | null => {
+  const prepareLoyalty = async (): Promise<{ loyaltyCards?: Array<{ token: string; confirmLate?: boolean }> } | null> => {
     if (!loyaltyOn || cartLoyalty.length === 0) return {}
     const units = cart.reduce((n, i) => n + i.quantity, 0)
     if (cartLoyalty.length > units) {
-      alert(`Debe haber al menos 1 producto por tarjeta de lealtad: hay ${units} ${units === 1 ? 'producto' : 'productos'} y ${cartLoyalty.length} tarjetas. Quita una tarjeta o agrega productos.`)
+      await ask({
+        title: 'Faltan productos para las tarjetas',
+        message: `Debe haber al menos 1 producto por tarjeta de lealtad: hay ${units} ${units === 1 ? 'producto' : 'productos'} y ${cartLoyalty.length} tarjetas. Quita una tarjeta o agrega productos.`,
+        confirmLabel: 'Entendido', hideCancel: true,
+      })
       return null
     }
     const keep: Array<{ token: string; confirmLate?: boolean }> = []
@@ -283,7 +290,12 @@ export default function POSPage() {
     for (const c of cartLoyalty) {
       const late = Date.now() - new Date(c.scannedAt).getTime() > LATE_SCAN_MS
       if (!late) { keep.push({ token: c.token }); continue }
-      if (window.confirm(`La tarjeta de ${c.customerName} se escaneó hace ${agoLabel(minutesAgo(c.scannedAt))}.\n\n¿Sumar el sello en esta venta?`)) keep.push({ token: c.token, confirmLate: true })
+      const yes = await ask({
+        title: 'Tarjeta escaneada hace tiempo',
+        message: `La tarjeta de ${c.customerName} se escaneó hace ${agoLabel(minutesAgo(c.scannedAt))}. ¿Sumar el sello en esta venta?`,
+        confirmLabel: 'Sí, sumar el sello', cancelLabel: 'No, quitar la tarjeta',
+      })
+      if (yes) keep.push({ token: c.token, confirmLate: true })
       else drop.push(c.cardId)
     }
     if (drop.length) setCartLoyalty(prev => prev.filter(c => !drop.includes(c.cardId)))
@@ -296,13 +308,13 @@ export default function POSPage() {
   }
   /** Start a Point charge: same loyalty checks as Cobrar, BEFORE the terminal charges. */
   const chargePoint = async (amount: number) => {
-    const prep = prepareLoyalty()
+    const prep = await prepareLoyalty()
     if (!prep) return
     pointLoyalty.current = prep.loyaltyCards
     try {
       const res = await api('/api/admin/point/charge', { method: 'POST', token, body: JSON.stringify({ amount, description: `Venta POS - ${itemCount} productos`, items: cart }) })
       setPointModal({ orderId: res.orderId, status: 'created' })
-    } catch (e: any) { alert(e.message ?? 'Error') }
+    } catch (e: any) { await ask({ title: 'No se pudo enviar a la terminal', message: e.message ?? 'Error', confirmLabel: 'Entendido', hideCancel: true }) }
   }
 
   const openCashMutation = useMutation({
@@ -413,12 +425,16 @@ export default function POSPage() {
   const total = computePosTotal(subtotal, discount, campaignResult.totalDiscount, tip)
   const itemCount = cart.reduce((s, i) => s + i.quantity, 0)
 
-  const handleCheckout = () => {
+  const handleCheckout = async () => {
     // Computed now, not when the page loaded. Without a hand-picked date the sale is today, whatever the picker shows.
     const today = businessToday()
     const isToday = !saleDateTouched || saleDate === today || !saleDate
-    if (!isToday && !window.confirm(`Esta venta se registrará con fecha ${formatDay(saleDate)}, no hoy (${formatDay(today)}).\n\n¿Seguro que quieres registrarla en ese día?`)) return
-    const loyalty = prepareLoyalty()
+    if (!isToday && !(await ask({
+      title: 'La fecha no es hoy',
+      message: `Esta venta se registrará con fecha ${formatDay(saleDate)}, no hoy (${formatDay(today)}). ¿Seguro que quieres registrarla en ese día?`,
+      confirmLabel: 'Sí, registrar en ese día',
+    }))) return
+    const loyalty = await prepareLoyalty()
     if (!loyalty) return
 
     saleMutation.mutate({
@@ -747,6 +763,11 @@ export default function POSPage() {
                   </div>
                 )
               })}
+              {cartLoyalty.length > itemCount && (
+                <p className="text-[11px] text-amber-700 bg-amber-50 rounded-lg px-2 py-1" role="status">
+                  ⚠ Hay {cartLoyalty.length} tarjetas y {itemCount} {itemCount === 1 ? 'producto' : 'productos'}: se necesita al menos 1 producto por tarjeta. Agrega otro producto o quita una tarjeta.
+                </p>
+              )}
               <button onClick={() => setLoyaltyModalOpen(true)} className="w-full text-xs py-1.5 rounded-lg border border-dashed border-[var(--color-border)] text-[var(--color-text-dark)] hover:bg-[var(--color-surface)]">
                 🎟 Agregar tarjeta de lealtad
               </button>
@@ -1000,8 +1021,9 @@ export default function POSPage() {
       )}
 
       {/* Notes modal */}
+      {confirmDialog}
       {loyaltyModalOpen && (
-        <PosLoyaltyModal token={token} existing={cartLoyalty}
+        <PosLoyaltyModal token={token} existing={cartLoyalty} units={itemCount}
           onAdd={(card) => { setCartLoyalty(prev => [...prev, card]); setLoyaltyModalOpen(false); setToast(`🎟 ${card.customerName} agregada a la venta`) }}
           onClose={() => setLoyaltyModalOpen(false)} />
       )}

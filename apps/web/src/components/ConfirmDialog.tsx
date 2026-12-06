@@ -1,4 +1,5 @@
 'use client'
+import { useState, type ReactNode } from 'react'
 
 interface ConfirmDialogProps {
   open: boolean
@@ -8,6 +9,8 @@ interface ConfirmDialogProps {
   cancelLabel?: string
   danger?: boolean
   loading?: boolean
+  /** Only one button (a notice that must be read, e.g. "Entendido"). */
+  hideCancel?: boolean
   onConfirm: () => void
   onCancel: () => void
 }
@@ -19,7 +22,7 @@ interface ConfirmDialogProps {
 export function ConfirmDialog({
   open, title, message,
   confirmLabel = 'Confirmar', cancelLabel = 'Cancelar',
-  danger = true, loading = false,
+  danger = true, loading = false, hideCancel = false,
   onConfirm, onCancel,
 }: ConfirmDialogProps) {
   if (!open) return null
@@ -36,11 +39,33 @@ export function ConfirmDialog({
           >
             {loading ? '...' : confirmLabel}
           </button>
-          <button onClick={onCancel} className="flex-1 py-2.5 rounded-lg border border-[var(--color-border)] text-sm text-[var(--color-text-dark)] hover:bg-[var(--color-surface)] transition-colors">
-            {cancelLabel}
-          </button>
+          {!hideCancel && (
+            <button onClick={onCancel} className="flex-1 py-2.5 rounded-lg border border-[var(--color-border)] text-sm text-[var(--color-text-dark)] hover:bg-[var(--color-surface)] transition-colors">
+              {cancelLabel}
+            </button>
+          )}
         </div>
       </div>
     </div>
   )
+}
+
+type AskOptions = Pick<ConfirmDialogProps, 'title' | 'message' | 'confirmLabel' | 'cancelLabel' | 'danger' | 'hideCancel'>
+
+/**
+ * ConfirmDialog as an awaitable question, for flows that used `window.confirm()` / `alert()`:
+ *   const { ask, dialog } = useConfirmDialog()
+ *   if (!(await ask({ title, message }))) return
+ *   …render {dialog} once in the component.
+ * Resolves true on confirm, false on cancel or click outside. Not destructive by default (danger: false).
+ */
+export function useConfirmDialog(): { ask: (o: AskOptions) => Promise<boolean>; dialog: ReactNode } {
+  const [pending, setPending] = useState<(AskOptions & { resolve: (v: boolean) => void }) | null>(null)
+  const ask = (o: AskOptions) => new Promise<boolean>((resolve) => setPending({ danger: false, ...o, resolve }))
+  const close = (v: boolean) => { pending?.resolve(v); setPending(null) }
+  const dialog = pending ? (
+    <ConfirmDialog open title={pending.title} message={pending.message} confirmLabel={pending.confirmLabel} cancelLabel={pending.cancelLabel}
+      danger={pending.danger} hideCancel={pending.hideCancel} onConfirm={() => close(true)} onCancel={() => close(false)} />
+  ) : null
+  return { ask, dialog }
 }
