@@ -12,7 +12,7 @@ vi.mock('@storehub/db', () => ({
 }))
 
 import { warmUpWallet } from '../lib/loyalty/warmup'
-import { warnIfSlow } from '../lib/loyalty/slow-log'
+import { warnIfSlow } from '../lib/slow-log'
 
 const log = () => ({ info: vi.fn(), warn: vi.fn() })
 const program = (over: Record<string, unknown> = {}) => ({ name: 'Sellos', branding: {}, tenantId: 't1', rewardThreshold: 8, welcomePoints: 1, ...over })

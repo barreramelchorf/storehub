@@ -8,7 +8,7 @@
  * the card by serialNumber (globally unique) and authenticate with the pass's
  * per-card authenticationToken via the "Authorization: ApplePass <token>" header.
  */
-import { warnIfSlow } from '../lib/loyalty/slow-log.js'
+import { warnIfSlow } from '../lib/slow-log.js'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { db, loyaltyCards, applePassRegistrations } from '@storehub/db'
 import { eq, and } from 'drizzle-orm'

@@ -6,6 +6,7 @@ import { authenticate } from '../middleware/auth.js'
 import { requirePermission, requireAnyPermission } from '../middleware/permissions.js'
 import { priceSaleItems, applyActiveCampaigns } from '../lib/sale-pricing.js'
 import { parseSaleCards } from '../lib/loyalty/pos-logic.js'
+import { stepTimer, warnIfSlowSteps } from '../lib/slow-log.js'
 import { linkSaleCards, reverseSaleCards, stampPendingSaleCards, rejectPendingSaleCards, saleCards } from '../lib/loyalty/pos.js'
 
 export async function saleRoutes(app: FastifyInstance) {
@@ -62,6 +63,7 @@ export async function saleRoutes(app: FastifyInstance) {
   })
 
   app.post('/api/admin/sales', { preHandler: requirePermission('sales.create') }, async (request, reply) => {
+    const timer = stepTimer() // per-step times, logged only when the sale is slow (> 1 s)
     const body = saleSchema.safeParse(request.body)
     if (!body.success) return reply.code(400).send({ error: 'Revisa los datos de la venta.' })
 
@@ -130,11 +132,13 @@ export async function saleRoutes(app: FastifyInstance) {
 
     // Server-side pricing: product and modifier prices come from the DB, never
     // from the browser (SEC-021). Shared with the Point register-sale flow (SEC-005).
+    timer.mark('validar')
     const priced = await priceSaleItems({
       tenantId, items,
       canOverridePrice: request.user.permissions.includes('sales.override_price'),
       honorOverrides: true,
     })
+    timer.mark('precio')
     if (!priced.ok) return reply.code(priced.status).send({ error: priced.error })
 
     const saleItemValues = priced.items.map(i => ({
@@ -149,6 +153,7 @@ export async function saleRoutes(app: FastifyInstance) {
       tenantId, items: priced.items, date: saleDate ? new Date(saleDate) : undefined, log: request.log,
     })
 
+    timer.mark('campañas')
     total = total - discount - campaignDiscount + tip
 
     const totalDiscount = discount + campaignDiscount
@@ -200,10 +205,13 @@ export async function saleRoutes(app: FastifyInstance) {
       })
     }
 
+    timer.mark('guardar')
     // Stamps for the sale's loyalty cards (after the sale exists; never undoes it).
     const loyaltyResults = loyalty.cards.length
       ? await linkSaleCards({ tenantId, sale, cards: loyalty.cards, attachedBy: request.user.id, log: request.log })
       : []
+    timer.mark('lealtad')
+    warnIfSlowSteps(request.log, 'ventas: venta lenta', { saleId: sale.id, items: items.length, cards: loyalty.cards.length }, timer)
 
     return reply.code(201).send({ ...sale, appliedCampaigns, campaignDiscount, loyalty: loyaltyResults })
   })
