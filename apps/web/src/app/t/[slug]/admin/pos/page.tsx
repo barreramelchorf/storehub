@@ -18,6 +18,15 @@ const COMANDAS_KEY = 'storehub-comandas'
 const POS_EXTRAS_KEY = 'storehub-pos-extras'
 
 // Legacy single-cart helpers (used when multicomanda is OFF)
+/** Today's date (YYYY-MM-DD) in the business time zone, at the moment it is called. */
+function businessToday(): string {
+  return new Date().toLocaleDateString('en-CA', { timeZone: process.env.NEXT_PUBLIC_TIMEZONE ?? 'America/Mexico_City' })
+}
+/** "2026-12-04" → "jueves 4 de diciembre". */
+function formatDay(ymd: string): string {
+  const d = new Date(`${ymd}T12:00:00Z`)
+  return Number.isNaN(d.getTime()) ? ymd : d.toLocaleDateString('es-MX', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' })
+}
 function loadCart(): CartItem[] { try { return JSON.parse(localStorage.getItem(CART_KEY) ?? '[]') } catch { return [] } }
 function saveCart(cart: CartItem[]) { localStorage.setItem(CART_KEY, JSON.stringify(cart)) }
 function loadPosExtras(): { discount: number; tip: number; paymentMethod: string } {
@@ -63,6 +72,10 @@ export default function POSPage() {
   const [tipReminderAmount, setTipReminderAmount] = useState('')
 
   const [saleDate, setSaleDate] = useState('')
+  // true only when the cashier picked a date by hand. Otherwise the sale is always "today" at the moment of the
+  // sale: the counter PC stays on for days with the POS open, and a date set when the page loaded went stale
+  // overnight (prod 2026-12: sales saved with the previous day's date).
+  const [saleDateTouched, setSaleDateTouched] = useState(false)
   const [notes, setNotes] = useState('')
   const [notesModalOpen, setNotesModalOpen] = useState(false)
   const [confirmAction, setConfirmAction] = useState<{ title: string; message: string; onConfirm: () => void } | null>(null)
@@ -132,12 +145,16 @@ export default function POSPage() {
   const requireCashAmount = tenantConfig?.config?.modules?.requireCashAmount ?? false
   const tipReminderEnabled = tenantConfig?.config?.modules?.tipReminder ?? false
 
-  // Initialize date
+  // Date shown in the picker: today, refreshed every minute and when the tab comes back, unless picked by hand.
   useEffect(() => {
-    const tz = process.env.NEXT_PUBLIC_TIMEZONE ?? 'America/Mexico_City'
-    const today = new Date().toLocaleDateString('en-CA', { timeZone: tz })
-    setSaleDate(today)
-  }, [])
+    if (saleDateTouched) return
+    const refresh = () => setSaleDate(businessToday())
+    refresh()
+    const timer = setInterval(refresh, 60_000)
+    document.addEventListener('visibilitychange', refresh)
+    window.addEventListener('focus', refresh)
+    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', refresh); window.removeEventListener('focus', refresh) }
+  }, [saleDateTouched])
 
   // Load single cart
   useEffect(() => { setSingleCart(loadCart()); setSingleCartLoaded(true) }, [])
@@ -241,6 +258,8 @@ export default function POSPage() {
         setSingleCart([])
       }
       setDiscount(0); setTip(0); setPaidWith(''); setMobileCartOpen(false); setNotes('')
+      // A hand-picked date applies to that sale only: the next one starts on today again.
+      setSaleDateTouched(false); setSaleDate(businessToday())
       clearPosExtras()
       queryClient.invalidateQueries({ queryKey: ['products'] })
     },
@@ -318,9 +337,10 @@ export default function POSPage() {
   const itemCount = cart.reduce((s, i) => s + i.quantity, 0)
 
   const handleCheckout = () => {
-    const tz = process.env.NEXT_PUBLIC_TIMEZONE ?? 'America/Mexico_City'
-    const today = new Date().toLocaleDateString('en-CA', { timeZone: tz })
-    const isToday = saleDate === today || !saleDate
+    // Computed now, not when the page loaded. Without a hand-picked date the sale is today, whatever the picker shows.
+    const today = businessToday()
+    const isToday = !saleDateTouched || saleDate === today || !saleDate
+    if (!isToday && !window.confirm(`Esta venta se registrará con fecha ${formatDay(saleDate)}, no hoy (${formatDay(today)}).\n\n¿Seguro que quieres registrarla en ese día?`)) return
 
     saleMutation.mutate({
       items: cart.map(i => ({
@@ -641,7 +661,10 @@ export default function POSPage() {
               </select>
             </div>
             <div><label className="label text-[10px]">Fecha</label>
-              <DatePicker value={saleDate} onChange={setSaleDate} />
+              <DatePicker value={saleDate} onChange={(v) => { setSaleDate(v); setSaleDateTouched(v !== businessToday()) }} />
+              {saleDateTouched && saleDate !== businessToday() && (
+                <p className="text-[10px] text-amber-700 mt-0.5">⚠ No es hoy</p>
+              )}
             </div>
           </div>
 

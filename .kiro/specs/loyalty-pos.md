@@ -1,6 +1,6 @@
 # Lealtad en el punto de venta (fase 2)
 
-Estado: **diseño, pendiente de las decisiones de la sección 6**. Fecha: 2026-12-05.
+Estado: **diseño cerrado; listo para construir por partes (sección 7)**. Fecha: 2026-12-05.
 
 ## 1. Objetivo
 
@@ -92,14 +92,21 @@ Puntos por monto, reportes, editar productos de una venta (hoy no existe), premi
 | Tienda sin módulo de lealtad, o cajero sin `loyalty.scan` | No aparece el botón. |
 | Tienda con varios programas | Cada tarjeta acumula en su propio programa. |
 
-## 6. Pendiente de decidir
+## 6. Decisiones adicionales (2026-12-05)
 
-1. **Cancelar una venta que incluía un canje**: ¿se le devuelve el premio a la tarjeta (los 10 sellos)? Propuesta: sí, porque la venta se anuló, pero queda anotado.
-2. **Agregar tarjeta después con búsqueda por celular** (el cliente ya se fue y no puede mostrar el QR): ¿se permite? Propuesta: sí, solo para el sello; el canje tardío no se permite.
-3. **N minutos de la regla D5**: propuesta 120 min (las comandas de mesa duran más de una hora con normalidad).
-4. **Ventas con fecha atrasada**: ¿se permite ligar tarjetas? Propuesta: sí, el sello se da al aprobarse, para el día de la venta; sin canje.
-5. **"1 producto por tarjeta" cuenta unidades** (2 lattes = 2 productos) y no cuenta la unidad del premio. ¿Correcto?
-6. **Producto del premio**: ¿cualquier producto puede ser el premio? ¿Los modificadores (ej. shot extra) se cobran o también van en $0? Propuesta: cualquier producto, modificadores se cobran.
+1. **Cancelar una venta que incluía un canje: se devuelve el premio.** Los premios no se guardan aparte: la tarjeta
+   tiene un solo saldo de puntos y los premios disponibles se calculan (`puntos ÷ meta`, hacia abajo). Canjear resta
+   la meta; devolver el premio suma **lo que se restó en ese canje** (guardado en el movimiento), no la meta actual,
+   por si la meta del programa cambió entre el canje y la cancelación. Movimiento `adjust` "Venta cancelada:
+   premio devuelto", ligado a la venta.
+2. **Agregar tarjeta después por celular: sí, solo para el sello**, y nunca como opción principal: el escáner de QR
+   es siempre lo primero que se ofrece (también al ligar tarjetas a una comanda); la búsqueda por celular queda
+   como enlace secundario "¿No trae su teléfono?". El canje tardío no se permite.
+3. **Pregunta por tiempo entre escaneo y cierre: 120 minutos.**
+4. **Ventas con fecha atrasada: sí se pueden ligar tarjetas.** El sello se da al aprobarse, para el día de la
+   venta; sin canje.
+5. **"1 producto por tarjeta" cuenta unidades** (2 lattes = 2 tarjetas). La unidad del premio no cuenta.
+6. **Cualquier producto puede ser el premio** (el cajero sabe cuáles entran); los modificadores se cobran.
 
 ## 7. Partes (para construir y probar por separado)
 
