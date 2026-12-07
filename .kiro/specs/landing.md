@@ -51,12 +51,11 @@ nuevas de UI.
 - Beneficio de cada función en una frase, escrita para un dueño de cafetería o tienda. Ejemplos:
   - Tarjeta en el celular: "Tus clientes llevan su tarjeta en Apple Wallet o Google Wallet. No pierden la
     tarjeta de cartón y tú no imprimes nada."
-  - Punto de venta: "Escaneas la tarjeta al cobrar. El sello se da al cerrar la venta y el premio sale como un
-    producto en $0."
+  - Escáner de Lealtad: "Abres el escáner en tu celular o tu computadora y se suma la visita. Si ya completó sus
+    sellos, eliges si le das su premio o le sumas la visita."
   - Campañas: "Manda una oferta a todas las tarjetas. Usa {nombre} para que cada cliente vea su nombre."
   - Cumpleaños y última visita: "Felicita a tus clientes en su cumpleaños y recuérdales volver cuando llevan
     días sin venir."
-  - Aprobaciones: "Las ventas con fecha pasada o las eliminaciones las aprueba tu gerente."
   - Solo tarjetas instaladas: "El envío llega a las tarjetas que sí están en un celular, para que sepas a cuántas
     personas llegas."
 - Los textos finales se afinan al construir y se listan en el reporte. Nada de "SaaS", "multi-tenant", "pase".
@@ -70,9 +69,12 @@ nuevas de UI.
 - Un script (`scripts/landing-screenshots.mjs`, navegador sin cabeza) las genera, para que se puedan repetir si
   cambia la interfaz. Cada captura se recorta al contenido, se convierte a WebP (y AVIF si ayuda) con `sharp`, en
   2 tamaños, y se guarda en `apps/web/public/landing/` con ancho y alto fijos (sin saltos de diseño).
-- Capturas planeadas: tarjeta en Apple Wallet y en Google Wallet; escáner del POS con la tarjeta; venta con
-  premio como producto en $0; editor de campaña con variables; avisos de cumpleaños y última visita; pantalla de
-  aprobaciones; vista de tarjetas con el indicador "instalada".
+- Capturas: tarjeta en Apple Wallet y en Google Wallet; escáner de Lealtad en un celular (tarjeta con premio:
+  canjear o sumar visita); editor de campaña con variables; avisos de cumpleaños y última visita; vista de tarjetas
+  con el indicador "instalada".
+- **Regla (2026-12-07): StoreHub son dos productos que se venden por separado, POS y Lealtad.** La integración
+  (tarjeta en la venta, premio como producto en $0, sello al cobrar, aprobaciones de ventas) solo existe si la tienda
+  contrata los dos. La landing promueve Lealtad sola: nada de lo que muestra puede depender del POS.
 - **Límite honesto**: Apple Wallet y Google Wallet reales no corren en Compose. La captura de la tarjeta
   en la billetera se hace con el pase real renderizado (la vista previa de la tarjeta que ya muestra el panel o
   el `.pkpass` abierto en un simulador de iPhone). Se dice en el reporte exactamente qué es cada imagen.

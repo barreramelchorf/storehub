@@ -210,7 +210,7 @@ export function LandingDemo({ walletPendingMs }: { walletPendingMs?: number }) {
 
           <section aria-labelledby="demo-step2">
             <h4 id="demo-step2" className="font-semibold text-[var(--color-text-dark)]"><span className="mr-2 inline-flex h-6 w-6 items-center justify-center rounded-full bg-[var(--color-primary)] text-xs text-white">2</span>Simula una visita</h4>
-            <p className="mt-1 text-sm">Es lo que pasa cuando un cliente compra: tu celular recibe el sello como notificación.</p>
+            <p className="mt-1 text-sm">Es lo que pasa cuando escaneas la tarjeta de un cliente: tu celular recibe el sello como notificación.</p>
             <ol className="mt-3 flex gap-2" aria-label={stampsText(card)}>
               {Array.from({ length: goal }, (_, i) => (
                 <li key={i} className={`flex h-10 w-10 items-center justify-center rounded-full text-lg ${i < card.points ? 'bg-[#7C4A2D] text-amber-100' : 'bg-gray-100 text-gray-300'}`} aria-hidden="true">★</li>
