@@ -189,3 +189,147 @@ No verificable en Compose: Apple Wallet real, Google Wallet real (aprobación de
 
 Diferencias con las secciones anteriores: no hay endpoints `DELETE` (quitar = guardar sin logo); la subida del programa no recibe el id del programa.
 Sin migración. `programLogoSchema.logoUrl` acepta ahora la ruta relativa `/api/public/storage/...` además de URLs absolutas.
+
+---
+
+# 9. Recorte del logo y textos para dueños de tienda (PROPUESTA, esperando decisiones)
+
+Estado: nada programado. Rama `feat/store-logo` ya está sobre `origin/main` (a7ea123, incluye lo de la sección 1-8 integrado por Kiro).
+
+## 9.1 Recorte
+
+### Contrato de la API (la subida actual crece, no cambia)
+
+`POST /api/admin/branding/logo` y `POST /api/admin/loyalty/logo` (mismos permisos, misma ruta, mismo límite de uso):
+
+| Campo multipart | Obligatorio | Contenido |
+|---|---|---|
+| `file` | sí | El archivo ORIGINAL, tal como lo eligió el usuario (el navegador no lo recodifica). |
+| `crop` | no | JSON `{"x":n,"y":n,"width":n,"height":n}` en píxeles de la imagen YA girada por EXIF. |
+| `sourceWidth`, `sourceHeight` | solo con `crop` | Tamaño de la imagen que vio el navegador (ya girada). |
+
+- El servidor lee las partes con `request.parts()`, así el orden de los campos no importa.
+- Una sola pasada de `sharp`: `.rotate()` (EXIF) → `.extract(crop)` → `.resize(1024)` → PNG. No hay archivo intermedio (un recorte de una foto de 40 MP no se guarda en memoria como PNG gigante). `normalizeLogo(input, { crop })` recibe el recorte y las validaciones (formato real, 10 MB, 40 MP, mínimo 660 px por el lado largo) se aplican al RESULTADO del recorte.
+- Validación de `crop` (400 en español, mismo mensaje: "El recorte no es válido. Vuelve a elegir la zona del logo."): JSON mal formado, campos que faltan o sobran, no numéricos (`"10"`, `NaN`, `Infinity`, `null`), negativos, no enteros (el navegador redondea; el servidor no), `width`/`height` ≤ 0, y `x+width` o `y+height` fuera de la imagen girada.
+- `sourceWidth/sourceHeight` deben coincidir con las medidas de la imagen girada que calcula el servidor. Si no coinciden (un navegador que no aplicó el EXIF, por ejemplo) se rechaza con 400 en vez de recortar en otro lugar. Mensaje: "No pudimos recortar esta foto. Prueba con otra o sube la imagen sin recortar."
+- Respuesta: igual que hoy más `"cropped": true` cuando se aplicó el recorte.
+- Sin `crop`: se comporta exactamente como hoy (la pantalla vieja sigue funcionando durante el despliegue).
+- **Despliegue gradual al revés** (pantalla nueva con un pod viejo): el pod viejo ignoraría `crop` y guardaría la imagen completa sin avisar. Por eso la pantalla exige `cropped: true` en la respuesta cuando mandó un recorte; si no viene, no usa el archivo y dice "No se pudo recortar. Intenta de nuevo en un minuto." (el archivo queda sin referencia y la limpieza de 7 días lo borra).
+
+### "Quitar márgenes"
+
+- Endpoint nuevo `POST /api/admin/branding/logo/trim` y `POST /api/admin/loyalty/logo/trim` (mismos permisos y límite). Recibe una copia reducida de la imagen (la que ya usa el recortador, máx. 1600 px por lado, PNG para no perder transparencia) y responde SOLO el rectángulo `{x,y,width,height}` que deja `sharp().trim({ threshold })` (borde blanco o transparente). No guarda nada.
+- El navegador escala el rectángulo al tamaño real y lo pone como recorte inicial; el usuario lo ajusta. El archivo original se sube una sola vez, al final.
+- Casos: imagen toda blanca o toda transparente → "No encontramos el logo en esta imagen."; sin márgenes → "Tu imagen ya no tiene márgenes que quitar."; JPEG con borde casi blanco (ruido de compresión) → umbral de tolerancia, con prueba; logo con fondo de color liso → el color de la esquina cuenta como margen (se documenta, se prueba).
+- Costo: una llamada por clic, dentro del mismo límite de 60 subidas por 10 minutos.
+
+### Pantalla
+
+Flujo: elegir archivo → se abre el recortador (ventana propia) → "Usar este recorte" sube original + recorte → mismo flujo de hoy (`onChange(url)`, "falta guardar").
+
+- Siempre se abre el recortador al elegir un archivo. Si el usuario no mueve nada, el recorte es la imagen completa y NO se manda `crop` (cero cambio de comportamiento).
+- Controles: arrastrar para mover, rueda o pellizco con dos dedos para acercar, botones **+** y **−** y un deslizador (todos ≥ 40 px), "Quitar márgenes", "Cancelar", "Usar este recorte". Teclas de flecha mueven el recorte.
+- Dos vistas previas en vivo debajo del recortador: franja de Apple (caja de 160×50 con el color de la tarjeta) y círculo de Google (margen de 15 %, color de la tarjeta). Se actualizan al soltar y mientras se mueve (limitado a ~10 por segundo).
+- Aviso antes de subir si la zona elegida es chica: "Esta zona es muy chica y el logo se vería borroso. Acércate menos o usa una imagen más grande." y "Usar este recorte" queda desactivado (el servidor igual responde 400).
+- Imagen enorme en Safari de iPhone: el recortador nunca dibuja el original. Se crea una copia reducida (≤ 2048 px por lado, con el EXIF ya aplicado por el navegador) y las coordenadas del recorte se escalan al tamaño real con `naturalWidth/Height` del original. Si el celular no puede abrir la imagen: "Tu celular no pudo abrir esta imagen. Prueba con otra más chica."
+- Cancelar: se cierra, no se sube nada, `value` del logo no cambia, el archivo elegido se descarta.
+- "Volver a recortar": ver decisión (b).
+
+### Casos especiales (cada uno con prueba)
+
+| # | Caso | Qué pasa | Prueba |
+|---|---|---|---|
+| 1 | Foto con EXIF 5-8 | El recorte cae donde el usuario lo vio (coordenadas en la imagen girada) | Unitaria: JPEG con cuadros de color en las esquinas y orientación 6 y 8 (y 5, 7), se recorta cada esquina y se comprueba el color. Navegador: foto girada en Chrome |
+| 2 | Recorte con lado largo < 660 | Aviso en pantalla y botón desactivado; servidor 400 | Navegador + unitaria + e2e |
+| 3 | Imagen enorme (40 MP) | Copia reducida para mostrar, coordenadas escaladas; el servidor valida contra el tamaño real | Navegador con imagen de ~36 MP en Chrome (Safari de iPhone real: NO verificable) |
+| 4 | Coordenadas inválidas (negativas, fuera, no numéricas, área 0, JSON roto, campos de más o de menos) | 400 en español, no se guarda nada | Unitaria + e2e |
+| 5 | `sourceWidth/Height` distintos a los del servidor | 400, no recorta | Unitaria + e2e |
+| 6 | Sin recorte | Igual que hoy | e2e existente + uno nuevo |
+| 7 | Volver a recortar un logo guardado | Según decisión (b) | Navegador + e2e |
+| 8 | Cancelar | No se sube nada; el logo anterior sigue | Navegador (se cuentan las llamadas a la API) |
+| 9 | Pantalla nueva con pod viejo | Falta `cropped: true` → no se usa el archivo | Unitaria del cliente |
+| 10 | WebP animado | Se recorta el primer cuadro | Unitaria |
+| 11 | Dos clics seguidos en "Usar este recorte" | Botón desactivado mientras sube; una sola subida | Navegador |
+| 12 | Recorte sobre imagen con transparencia | Se conserva el alfa y el resto del flujo (icono, Google) no cambia | Unitaria |
+| 13 | Celular: pellizco no desplaza la página | `touch-action: none` en el recortador, ventana con scroll bloqueado | Navegador con emulación táctil de Chrome (dos dedos con eventos táctiles); pellizco real en teléfono: NO verificable |
+| 14 | Quitar márgenes: imagen toda blanca / sin márgenes / transparente / JPEG ruidoso | Mensajes de arriba | Unitaria + e2e |
+
+## 9.2 Textos
+
+### Aviso al guardar el logo de la tienda
+
+- Se pregunta SOLO si hay programas que usan el logo de la tienda (sin logo propio). El servidor lo dice: `GET /api/admin/branding/logo/impact` (`settings.manage`) → `{ programs: n }`, donde `n` = programas de la tienda sin logo propio, y 0 si el módulo de lealtad está apagado. La pantalla lo consulta al pulsar "Guardar cambios" (no antes, para que no esté viejo). Si la consulta falla, se pregunta igual (lado seguro).
+- Si `n = 0`: guarda sin preguntar.
+- Al cambiar: título "Cambiar el logo de la tienda". Mensaje: "Tus clientes verán el nuevo logo en la tarjeta de lealtad de su celular. No reciben ningún aviso y no tienen que hacer nada." Botones **Guardar** / **Cancelar**.
+- Al quitar: título "Quitar el logo de la tienda". Mensaje: "La tarjeta de lealtad de tus clientes mostrará el dibujo de sellos en lugar del logo. No reciben ningún aviso." Botones **Quitar logo** / **Cancelar**.
+- El botón "Quitar logo" del logo de la tienda ya no abre su propia pregunta (la tienda se aplica al guardar y el aviso sale ahí; hoy se preguntaría dos veces).
+
+### Revisión del resto de textos (antes → después)
+
+| Dónde | Antes | Después |
+|---|---|---|
+| Ayuda del logo de la tienda | "Se muestra en tu tienda, en el ícono de la pestaña y en las tarjetas de lealtad (Apple y Google Wallet). PNG, JPG o WebP de al menos 660 px por el lado largo; con fondo transparente se ve mejor." | "Aparece en tu tienda en línea, en la pestaña del navegador y en la tarjeta de lealtad que tus clientes guardan en su celular. Usa una imagen grande y nítida; si tiene fondo transparente, se ve mejor." |
+| Ayuda del logo del programa (con logo de tienda) | "Si no subes uno, la tarjeta usa el logo de tu tienda." | Igual |
+| Ayuda del logo del programa (sin logo de tienda) | "Si no subes uno, la tarjeta usa el logo de tu tienda o, si no hay, un sello. PNG, JPG o WebP de al menos 660 px por el lado largo." | "Si no subes uno, la tarjeta mostrará el dibujo de sellos." |
+| Marca de pendiente | "El cambio de logo se aplica al guardar." | "Falta guardar para aplicar el cambio." |
+| Subida correcta | "Logo subido." / "Logo subido. Se verá bien, pero con una imagen más grande se vería más nítido." | "Logo listo." / "Logo listo. Con una imagen más grande se vería más nítido." |
+| Quitar logo del programa (diálogo) | "Al guardar el programa, la tarjeta usará el logo de la tienda (o el dibujo de sellos si la tienda no tiene). Las tarjetas instaladas se actualizarán." | Con logo en la tienda: "La tarjeta de tus clientes usará el logo de tu tienda cuando guardes el programa. No reciben ningún aviso." Sin logo en la tienda: "La tarjeta de tus clientes mostrará el dibujo de sellos cuando guardes el programa. No reciben ningún aviso." Botones **Quitar logo** / **Cancelar** |
+| Formato no permitido | "Formato no permitido. Sube un archivo PNG, JPG o WebP (no SVG ni GIF)." | "Ese archivo no es una imagen que podamos usar. Prueba con una foto o con tu logo guardado como imagen (JPG, PNG o WebP)." |
+| Imagen muy pequeña | "La imagen es muy pequeña (200×200). Debe medir al menos 660 px por el lado más largo para verse bien en las tarjetas." | "La imagen es muy chica y se vería borrosa en las tarjetas. Usa una más grande." |
+| Pesa demasiado | "La imagen pesa más de 10 MB. Elige una más ligera." | "La imagen pesa demasiado. Elige una más ligera (menos de 10 MB)." |
+| Demasiados píxeles | "La imagen tiene demasiados píxeles. Usa una de máximo 40 megapíxeles." | "La imagen es demasiado grande. Prueba con una más chica." |
+| Vacía | "La imagen llegó vacía (0 bytes). Si viene de iCloud, descárgala primero e intenta de nuevo." | "La imagen llegó vacía. Si está en iCloud, descárgala primero en tu celular e intenta de nuevo." |
+| No se pudo leer / procesar | "No se pudo leer la imagen. Sube un archivo PNG, JPG o WebP." / "No se pudo procesar la imagen. Prueba con otro archivo PNG, JPG o WebP." | "No pudimos abrir esa imagen. Prueba con otra." |
+| Configuración, logo que no es de la tienda | "El logo debe subirse desde el panel (Configuración → Logo de la tienda)." | "Sube el logo desde Configuración → Logo de la tienda." |
+| Recorte | (nuevo) | Título "Ajusta tu logo". Ayuda: "Mueve la imagen con el dedo o el mouse y acércala con los botones + y −." Botones "Quitar márgenes", "Cancelar", "Usar este recorte". Vistas previas: "Así se verá en Apple" y "Así se verá en Android". |
+| Etiquetas internas | "heredar", "maestro", "re-emitir" | No aparecen en pantalla (solo en código y registros) |
+
+## 9.3 Qué se reutiliza y qué no
+
+| Pieza | Uso |
+|---|---|
+| `LogoUploader.tsx` | Sigue siendo el control del panel; ahora abre el recortador antes de subir. Misma ruta de subida, mismos permisos, mismo límite de uso. |
+| `ConfirmDialog` / `useConfirmDialog` | Todos los avisos y preguntas (guardar, quitar). |
+| `PassPreview.tsx` | Se extraen sus dos dibujos del logo (franja de Apple y círculo de Google) como componentes exportados y los usan tanto la vista previa de la tarjeta como el recortador, para que las reglas visuales sean una sola. No se mete la tarjeta completa en el recortador: necesita nombre, sellos y programa, que el recortador no tiene. Cambio pequeño en `PassPreview.tsx`. |
+| `normalizeLogo`, `saveLogo`, ruta de subida, `pruneUnusedLogos` | Reutilizados; `normalizeLogo` recibe `{ crop }` opcional. |
+| NO reutilizado: `ConfirmDialog` como contenedor del recortador | Es una ventana angosta (max-w-xs) para preguntas; el recortador necesita pantalla casi completa en celular. No hay un modal genérico en `components/`; se crea `LogoCropper.tsx` con el mismo estilo de fondo y esquinas. |
+| NO reutilizado: `ImageUpload.tsx` | Sigue atado a productos y usa `alert()`. |
+
+## 9.4 "No reciben ningún aviso": cómo está verificado y qué falta
+
+- Por código (ya revisado): la re-emisión (`refreshProgramCards` → `sendCardUpdate(id)`) no manda oferta ni texto de aviso; el campo "Último aviso" conserva su valor, y Apple solo muestra notificación cuando cambia un campo con `changeMessage` (los contadores no tienen; el logo es una imagen). En Google no se agrega mensaje al objeto (`notify` es falso sin oferta) y la clase no define `notifyPreference` (la documentación de Google dice que sin él no se notifica).
+- Prueba que se agregará: unitaria que arma el `pass.json` de Apple con dos logos distintos y comprueba que todos los campos (valores y `changeMessage`) son idénticos, y que el payload de la clase de Google con logo nuevo no trae `messages` ni `notifyPreference`.
+- NO verificable sin teléfono real: que iOS y Android de verdad no muestren nada en la pantalla de bloqueo al llegar el logo nuevo. Hay que probarlo con un iPhone y un Android reales en staging antes de dejar el texto "No reciben ningún aviso" a producción.
+
+## 9.5 Decisiones que necesito
+
+**a) Forma del recorte**
+- A (tu propuesta): libre (cualquier proporción, con asas en las esquinas), con las dos vistas previas.
+- B: proporción fija con tres botones: "Cuadrado" (1:1), "Ancho" (3,2:1, la franja de Apple) y "Como la imagen". La imagen se mueve y se acerca bajo un marco fijo.
+- Recomendación: A si el dueño puede subir logos de cualquier forma (horizontales, verticales); B es más simple para quien no sabe de recortes. Con "Quitar márgenes" la proporción sale sola del logo, así que A no complica el caso común.
+
+**b) Volver a recortar un logo ya guardado**
+- A: recortar el archivo guardado (1024 px). No pide nada al usuario y funciona en celular. Límite: no se puede dejar menos de 660 px, así que un logo guardado de 700×700 casi no admite recorte, y no se recupera resolución.
+- B: pedir el archivo otra vez. Mejor calidad y sin límite extra, pero el dueño tiene que encontrar el archivo.
+- C: guardar también el original. NO lo recomiendo: el almacenamiento público (`/api/public/storage/*`) no tiene control de acceso y el original puede traer ubicación GPS en sus metadatos.
+- Recomendación: A como acción principal ("Ajustar logo guardado") y B como "Subir otra imagen".
+
+**c) Librería o componente propio** (datos de npm al 2026-12-07; no los he probado en este proyecto)
+
+| | react-easy-crop 6.2.5 | cropperjs 2.3.1 | react-image-crop 11.1.2 | Propio |
+|---|---|---|---|---|
+| Licencia | MIT | MIT | ISC | n/a |
+| Tamaño sin comprimir | 281 KB (1 dependencia) | 557 KB (2 paquetes del mismo autor) | 115 KB (sin dependencias) | ~0 |
+| Descargas por semana | 5,8 M | no consulté | 4,6 M | n/a |
+| Última versión | 2026-11-09 | 2026-10-16 | 2026-06-21 | n/a |
+| Arrastre y zoom con rueda | sí | según su documentación (no pude leer el README: el enlace no cargó) | arrastre sí; zoom no incluido | por escribir |
+| Zoom con dos dedos | sí (gestos táctiles propios) | por verificar | no incluido | por escribir |
+| Recorte libre con asas | **no**: solo proporción fija (`aspect`) | sí | sí | por escribir |
+| Integración con React 18 / Next 14 | nativa | componentes web: requiere cargarlo solo en el navegador y tipos propios | nativa | nativa |
+| Resultado | `croppedAreaPixels` en píxeles de la imagen original | por verificar | píxeles de la imagen mostrada (hay que escalar) | el que definamos |
+
+- Si eliges (a) = B → **react-easy-crop**: es lo que mejor cubre arrastre + zoom + dos dedos + píxeles reales, mantenimiento reciente y MIT.
+- Si eliges (a) = A → ninguna librería probada cubre libre + dos dedos a la vez sin riesgo: **cropperjs 2** parece cubrirlo pero no lo he comprobado (por eso la tabla dice "por verificar"); lo valido con una prueba de humo antes de comprometerme y, si no pasa, hago un componente propio (~250 líneas, la parte táctil es la de más riesgo).
+- Recomendación general: (a) = B con react-easy-crop si quieres el camino más corto y seguro; (a) = A con cropperjs 2 si el recorte libre importa más que el riesgo.
+
+**d) (menor)** Quitar el aviso propio del botón "Quitar logo" de la tienda (se pregunta una sola vez al guardar). Recomendación: sí, como está descrito arriba.
