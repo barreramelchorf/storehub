@@ -51,7 +51,8 @@ Solo escáner de Lealtad y panel `/admin/loyalty`. **No se toca** `routes/sales.
 ### 3.2 `loyalty_cards`
 - `balance_cents integer not null default 0 CHECK (balance_cents >= 0)`. Último seguro contra saldo negativo, además de la lógica (sección 4.2).
 - `expires_at timestamp null`: vigencia de la tarjeta (cupón, descuento, regalo con vencimiento). El canje/uso lo revisa al momento; no hace falta un cron para que deje de funcionar.
-- `points` sigue igual. En `coupon`, `points` se usa como **usos disponibles** (se inicializa con `uses`): es el mismo patrón "contador entero" y reutiliza el canje con bloqueo; el pase de cupón no usa `stampState`.
+- `uses_left integer null`: usos disponibles del cupón (se inicializa con `uses`). `points` **no** se reutiliza para cupón: así un sello perdido (caso 30) no regala un uso de más.
+- `points` sigue igual.
 
 ### 3.3 `loyalty_transactions` (el libro)
 - Tipos nuevos en el enum `loyalty_tx_type`: `topup` (carga de saldo), `spend` (gasto de saldo), `cashback`, `coupon_use`, `discount_use`, `reversal`, `expire`. `ALTER TYPE … ADD VALUE IF NOT EXISTS` en un archivo de migración **propio** (el valor nuevo no puede usarse en la misma transacción que lo crea; ver 0026 como precedente). Los valores existentes (`earn`, `redeem`, `adjust`) no cambian.
@@ -88,7 +89,7 @@ Operación: `POST /api/admin/loyalty/operate` con `{ code, via: 'qr'|'phone', op
 
 **Tarjeta de regalo (`gift`).** Solo `staff` emite: "Vender tarjeta de regalo" (gerente/admin) captura monto y, opcional, nombre/correo; se crea la tarjeta con saldo (`topup`) y se entrega con `card-handoff` (QR de un solo uso). Recarga permitida si `allowTopUp`. Gasto: 4.2. Vencimiento opcional (D2).
 **Cashback (`cashback`).** Inscripción pública como sellos. Compra: el cajero captura el monto, confirma, se acumula. Gasto: igual que regalo. Bono de bienvenida en pesos: no en v1.
-**Cupón (`coupon`).** Inscripción pública (adquisición) con tope `maxCards` y una tarjeta por correo (y por celular si se captura). Canje: `points - 1` donde `points > 0`, con bloqueo y `request_id`. Al agotarse los usos el pase se marca `voided`/expirado (mecanismo que ya existe). Vigencia en `expires_at`, calculada al emitir.
+**Cupón (`coupon`).** Inscripción pública (adquisición) con tope `maxCards` y una tarjeta por correo (y por celular si se captura). Canje: `uses_left - 1` donde `uses_left > 0`, con bloqueo y `request_id`. Al agotarse los usos el pase se marca `voided`/expirado (mecanismo que ya existe). Vigencia en `expires_at`, calculada al emitir.
 **Descuento (`discount`).** Emisión pública o `staff` (configurable). El escáner muestra "10 % de descuento" bien visible; el cajero lo aplica a mano. Opcional: capturar el monto para registrar el ahorro (`discount_use`, sin mover saldo). Sin límite diario; cada uso queda en el libro.
 
 ### 4.4 Correcciones y devoluciones
@@ -103,7 +104,13 @@ Operación: `POST /api/admin/loyalty/operate` con `{ code, via: 'qr'|'phone', op
 - **Borrar** (`DELETE /cards/:id`, que hoy borra también el libro): se rechaza para tipos de dinero con movimientos. Se usa anular.
 - Volver a inscribirse con el mismo correo tras anular: regalo/cashback empiezan en 0 (no se hereda el saldo; lo que quedó se resolvió al anular).
 
-### 4.6 Vencimiento
+### 4.6 Vencimiento (decisión D2, 2026-12-06)
+- Default: **no vence** (`expiresMonths = null`). El negocio puede activarlo por programa (regalo y cashback; cupón y descuento ya tienen vigencia).
+- Se puede cambiar en programas ya emitidos, **con advertencia** en un `ConfirmDialog`: cambiar o activar un vencimiento sobre tarjetas ya emitidas podría infringir leyes de protección al consumidor si no se avisa con al menos 1 mes de anticipación a todos los clientes. Texto prudente ("podría"), sin afirmar una conclusión jurídica.
+- `expires_at` vive **en la tarjeta**. Un cambio de regla del programa solo afecta tarjetas emitidas o cargadas después; para aplicarlo a las ya emitidas hay una acción explícita ("Aplicar a tarjetas ya emitidas") con su propia advertencia.
+- Recarga: renueva la vigencia de toda la tarjeta (propuesta, ver P1).
+- Alargar un vencimiento no necesita advertencia; acortarlo o activarlo sí.
+
 - Cupón y descuento: pueden vencer (promoción informada). Fin del día de vencimiento en `BUSINESS_TIMEZONE`.
 - Regalo y cashback: ver D2. Si se activa vencimiento: se muestra en el pase y en la pantalla de venta, y se agenda un aviso previo (parte 6, kind `expiring` en `scheduled-notices`, una vez por tarjeta y periodo con el `loyalty_notice_log` único que ya existe).
 - Al vencer el saldo se registra un movimiento `expire` que lo lleva a 0 (el libro explica por qué bajó). Lo hace un job pg-boss diario del worker existente, idempotente (movimiento único por tarjeta+vencimiento).
@@ -169,7 +176,7 @@ Regla del dueño: listados antes de proponer. Marcados con su resolución.
 17. Contable y fiscal: el saldo sin usar es un pasivo del negocio y la carga no es ingreso hasta consumirse; el tratamiento fiscal (CFDI de la carga/consumo, IVA) **no está verificado**: consultarlo con el contador antes de vender saldo.
 
 **Cupón**
-18. Un solo uso: `points > 0` con `FOR UPDATE` + `request_id`; dos cajeros a la vez: uno canjea, el otro recibe "ya usado".
+18. Un solo uso: `uses_left > 0` con `FOR UPDATE` + `request_id`; dos cajeros a la vez: uno canjea, el otro recibe "ya usado".
 19. Cupón vencido: se rechaza al escanear (mensaje "Cupón vencido el …"), el pase queda `voided`/expirado.
 20. Alta masiva con correos falsos para obtener muchos cupones: una por correo y por celular, `maxCards`, y el cupón se inscribe como los sellos (sin QR compartido distinto). El límite por celular solo sirve si el celular se captura; no es una defensa fuerte; si es problema, `enrollment: 'staff'`.
 21. Cupón reclamado y programa pausado/desactivado: igual que hoy, "Programa inactivo".
@@ -192,7 +199,7 @@ Regla del dueño: listados antes de proponer. Marcados con su resolución.
 29. Expiración en el pase: Apple `expirationDate`, Google `validTimeInterval`/`state`. Un pase de regalo con saldo no se marca vencido salvo que el negocio haya activado vencimiento.
 
 **POS**
-30. **C1. La tarjeta de otro tipo escaneada en el POS.** `lib/loyalty/pos.ts` llama `addStamp` a cualquier tarjeta activa: a un cliente con tarjeta de regalo le daría "sellos" y rompería su saldo lógico. Esto exige tocar `pos.ts` (estado `inactive` si el tipo no es `stamps`) y el escaneo de `pos-loyalty.ts` (mensaje "Esta tarjeta no se usa en el punto de venta"), **fuera de lo que se me permite sin tu OK** (D3). Un `throw` en `addStamp` no sirve: una venta de Point ya cobrada nunca debe fallar por lealtad.
+30. **C1 (resuelto: no se toca el POS).** `lib/loyalty/pos.ts` llama `addStamp` a cualquier tarjeta activa, sin revisar el tipo. Si un cajero liga una tarjeta de regalo/cupón/cashback/descuento a una venta del POS, esa tarjeta recibe un "sello" sin sentido: `points`, `total_visits`, `last_scan_at` y una fila `earn` en el libro. **No mueve dinero ni usos** (el saldo está en `balance_cents` y los usos en `uses_left`) y la venta no falla. En mi código el constructor del pase de esos tipos ignora ese `earn` (sin aviso de visita). Queda como **limitación conocida a corregir cuando se integre lealtad de tipos con el POS** (esa fase pondrá la guarda de tipo en `pos.ts`/`pos-loyalty.ts`). Se avisa al integrador en el resumen de entrega.
 31. Lo que dejamos preparado sin cerrar puertas: las funciones de dinero aceptan `saleId?` y `at`, y el libro ya tiene `sale_id`, para que una fase futura de POS acumule cashback o cobre con saldo con el mismo código.
 
 ## 8. Partes (cada una con pruebas unitarias, e2e en Compose y navegador con la imagen de producción)
@@ -220,3 +227,9 @@ Regla del dueño: listados antes de proponer. Marcados con su resolución.
 | D10 | Orden de partes (sección 8) y alcance de v1 (¿todas las partes?) | Confirmar o cambiar. | El orden propuesto. |
 
 Hasta que respondas no escribo código.
+
+## 10. Decisiones tomadas (2026-12-06)
+
+D1 `storeCard` + `LoyaltyClass` para todos. D2 vencimiento opcional, default sin vencimiento, editable con advertencia (4.6). D3 **no se toca el POS** (caso 30). D4 solo `loyalty.manage` carga y revierte. D5 el dinero de regalo/cashback queda fuera del arqueo y de ventas en esta fase: aviso fijo en el panel de esos programas, sin cambios en caja. D6 sin cambio (add-on sobre lealtad). D7 cashback inmediato. D8 topes $5,000 regalo y $2,000 cashback. D9 regalo sin correo permitido. D10 orden de partes de la sección 8.
+
+Pendiente de confirmar: **P1** ¿una recarga renueva la vigencia de toda la tarjeta? **P2** ¿"Aplicar a tarjetas ya emitidas" exige que el servidor ponga como fecha mínima hoy + 30 días y mande el aviso a las tarjetas, o solo advertencia?
