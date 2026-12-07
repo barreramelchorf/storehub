@@ -99,6 +99,8 @@ export default function POSPage() {
   const [loyaltyModalOpen, setLoyaltyModalOpen] = useState(false)
   // Card whose actions are open (sheet), and card waiting for the cashier to tap the product that goes free.
   const [cardSheet, setCardSheet] = useState<string | null>(null)
+  // Descuento and Fecha are rarely used (Xalli, Nov-Dec 2026: discount in 2% of sales): folded under "Más opciones".
+  const [moreOptions, setMoreOptions] = useState(false)
   const [choosingRewardFor, setChoosingRewardFor] = useState<string | null>(null)
   // One key per checkout: a retry or double click of the same checkout cannot register a second sale.
   const checkoutKey = useRef<string | null>(null)
@@ -819,22 +821,35 @@ export default function POSPage() {
             </div>
           )}
           <div className="grid grid-cols-2 gap-2">
-            <div><label className="label text-[10px]">Descuento</label><input type="number" value={discount || ''} onChange={e => setDiscount(Number(e.target.value))} className="input py-1 text-sm" placeholder="$0" /></div>
-            <div><label className="label text-[10px]">Propina</label><input type="number" value={tip || ''} onChange={e => setTip(Number(e.target.value))} className="input py-1 text-sm" placeholder="$0" /></div>
-          </div>
-          <div className="grid grid-cols-2 gap-2">
             <div><label className="label text-[10px]">Pago</label>
               <select value={paymentMethod} onChange={e => setPaymentMethod(e.target.value)} className="input py-1 text-sm">
                 <option value="cash">Efectivo</option><option value="card">Tarjeta</option><option value="transfer">Transferencia</option>
               </select>
             </div>
-            <div><label className="label text-[10px]">Fecha</label>
-              <DatePicker value={saleDate} onChange={(v) => { setSaleDate(v); setSaleDateTouched(v !== businessToday()) }} />
-              {saleDateTouched && saleDate !== businessToday() && (
-                <p className="text-[10px] text-amber-700 mt-0.5">⚠ No es hoy</p>
-              )}
-            </div>
+            <div><label className="label text-[10px]">Propina</label><input type="number" value={tip || ''} onChange={e => setTip(Number(e.target.value))} className="input py-1 text-sm" placeholder="$0" /></div>
           </div>
+          {(() => {
+            const notToday = saleDateTouched && saleDate !== businessToday()
+            const summary = [discount > 0 ? `Descuento $${discount.toFixed(2)}` : '', notToday ? `Fecha ${formatDay(saleDate)}` : ''].filter(Boolean).join(' · ')
+            return (
+              <>
+                <button onClick={() => setMoreOptions(v => !v)} aria-expanded={moreOptions}
+                  className="w-full min-h-[36px] flex items-center justify-between text-xs text-[var(--color-text)] hover:text-[var(--color-text-dark)]">
+                  <span>{moreOptions ? '▾' : '▸'} Más opciones <span className="text-[var(--color-text)]">(descuento, fecha)</span></span>
+                  {!moreOptions && summary && <span className={notToday ? 'text-amber-700' : 'text-[var(--color-text-dark)]'}>{notToday ? '⚠ ' : ''}{summary}</span>}
+                </button>
+                {moreOptions && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <div><label className="label text-[10px]">Descuento</label><input type="number" value={discount || ''} onChange={e => setDiscount(Number(e.target.value))} className="input py-1 text-sm" placeholder="$0" /></div>
+                    <div><label className="label text-[10px]">Fecha</label>
+                      <DatePicker value={saleDate} onChange={(v) => { setSaleDate(v); setSaleDateTouched(v !== businessToday()) }} />
+                      {notToday && <p className="text-[10px] text-amber-700 mt-0.5">⚠ No es hoy</p>}
+                    </div>
+                  </div>
+                )}
+              </>
+            )
+          })()}
 
           {campaignResult.applied.length > 0 && (
             <div className="space-y-0.5">
@@ -980,11 +995,9 @@ export default function POSPage() {
         {/* Mobile cart overlay */}
         {mobileCartOpen && (
           <div className="fixed inset-0 z-50 bg-white flex flex-col">
-            <div className="flex items-center justify-between p-4 border-b border-[var(--color-border)] flex-shrink-0">
-              <h2 className="text-lg font-bold text-[var(--color-text-dark)]">
-                {multicomandaEnabled && activeComanda ? activeComanda.name : 'Resumen de venta'}
-              </h2>
-              <button onClick={() => setMobileCartOpen(false)} className="text-2xl text-[var(--color-text)] hover:text-[var(--color-text-dark)]">✕</button>
+            {/* The summary below already has the title (and the comanda name): this bar only goes back. */}
+            <div className="flex items-center px-2 border-b border-[var(--color-border)] flex-shrink-0">
+              <button onClick={() => setMobileCartOpen(false)} className="min-h-[44px] px-2 text-sm text-[var(--color-text)] hover:text-[var(--color-text-dark)]">← Volver a productos</button>
             </div>
             <div className="flex-1 p-4 min-h-0 overflow-hidden">
               {cartContent}
