@@ -15,6 +15,20 @@ loyalty program with Apple Wallet / Google Wallet passes. **It is live in produc
 - Tenant isolation is done in application code (`tenant_id` filters + the tenant check in
   `authenticate()`); there is no RLS yet (SEC-010).
 
+### Two products: POS and Loyalty
+
+StoreHub sells **two separate products**: **POS** (point of sale, inventory, cash sessions, sales) and
+**Loyalty** (Wallet cards, scanner, campaigns, notices). A store can contract one or both.
+
+- The **integration** (a loyalty card added to a sale, the prize as a $0 product, the stamp at checkout,
+  approvals of backdated or deleted sales, anything in `lib/loyalty/pos*.ts` or `routes/pos-loyalty.ts`)
+  exists **only when the store has both**.
+- Loyalty alone works with its own scanner (Lealtad → Escáner, on a phone or a computer) and its own panel.
+- Work, copy, demos, screenshots and docs about Loyalty **must not assume or show POS features**, and the other
+  way around. For every feature ask: "does this need POS?" If yes, it belongs to the integration and must be
+  labelled as such (or left out).
+- Current focus (2026-12): **Loyalty alone**.
+
 ## Production facts you must not break
 
 These come from real production data (verify numbers again if they matter to your change). If your change
