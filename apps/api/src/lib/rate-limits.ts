@@ -39,6 +39,9 @@ export const LOGIN_IP_LIMIT = { max: 30, windowMs: 15 * 60_000 } as const
 /** Public card enrollment per client IP (a shop's WiFi shares one IP: keep it roomy). */
 export const ENROLL_IP_LIMIT = { max: 60, timeWindow: '1 hour' } as const
 
+/** Logo uploads by the admin panel (each one is decoded and re-encoded by sharp). */
+export const LOGO_UPLOAD_LIMIT = { max: 20, timeWindow: '10 minutes' } as const
+
 /** Public "recover my card" requests per client IP. */
 export const RECOVER_IP_LIMIT = { max: 30, timeWindow: '1 hour' } as const
 

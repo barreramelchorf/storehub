@@ -8,6 +8,7 @@ import { QrScanner } from './QrScanner'
 import QRCode from 'qrcode'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { PassPreview } from './PassPreview'
+import { LogoUploader } from '@/components/LogoUploader'
 import { normalizeMxPhone, normalizeMemberCode, MAX_STAMPS, DEFAULT_STAMP_COLORS, STAMP_ICONS, DEFAULT_STAMP_ICON, getStampIcon,
   resolveNotifications, resolveNoticeSendHour, DEFAULT_NOTICE_SEND_HOUR, renderNotification, DEFAULT_NOTIFICATIONS, NOTIFICATION_VARIABLES, NOTIFICATION_MESSAGE_MAX,
   type LoyaltyNotifications, type NotificationContext } from '@storehub/schemas'
@@ -1221,6 +1222,16 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
             <p className="text-xs text-gray-400 mt-1">Lo que dejes vacío se hereda de los colores de tu tienda.</p>
           </div>
           <div>
+            <p className="text-sm font-medium text-gray-700 mb-2">Logo</p>
+            <LogoUploader
+              value={current.branding?.logoUrl || undefined} token={token} endpoint="/api/admin/loyalty/logo"
+              unsaved={(current.branding?.logoUrl || '') !== (program?.branding?.logoUrl || '')}
+              onChange={(url) => brand({ logoUrl: url })}
+              help={info?.config?.branding?.logoUrl ? 'Si no subes uno, la tarjeta usa el logo de tu tienda.' : 'Si no subes uno, la tarjeta usa el logo de tu tienda o, si no hay, un sello. PNG, JPG o WebP de al menos 660 px por el lado largo.'}
+              removeMessage="Al guardar el programa, la tarjeta usará el logo de la tienda (o el dibujo de sellos si la tienda no tiene). Las tarjetas instaladas se actualizarán."
+            />
+          </div>
+          <div className="border-t border-gray-100 pt-4">
             <p className="text-sm font-medium text-gray-700 mb-2">Tarjeta</p>
             <div className="grid grid-cols-3 gap-3">
               <ColorField label="Fondo" value={current.branding?.bgColor ?? ''} onChange={(v) => brand({ bgColor: v || undefined })} />

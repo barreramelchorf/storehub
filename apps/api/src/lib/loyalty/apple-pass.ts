@@ -15,7 +15,7 @@
  */
 import { PKPass } from 'passkit-generator'
 import { getAppleConfig, getWebServiceBaseUrl } from './config.js'
-import { fetchLogoBuffer } from './logo-url.js'
+import { appleLogoFilesFor } from './logo-images.js'
 import { stampState, rewardProgress, resolveStampColors } from '@storehub/schemas'
 import { renderAppleStrips, renderAppleIcons, renderAppleLogos } from './card-visuals.js'
 import { type PassData, DEFAULT_BRANDING, hexToRgb } from './pass-data.js'
@@ -68,9 +68,9 @@ export async function buildApplePass(data: PassData): Promise<Buffer> {
     ? renderAppleStrips(state.filled, state.total, stampColors)
     : Promise.resolve({})
   stripsPromise.catch(() => {}) // still awaited below; avoids an unhandled rejection while the logo downloads
-  const uploaded = await fetchLogoBuffer(data.branding.logoUrl, { baseUrl: getWebServiceBaseUrl() })
+  const uploaded = await appleLogoFilesFor(data.branding.logoUrl, data.branding.bgColor ?? DEFAULT_BRANDING.bgColor)
   const [icons, logos] = uploaded
-    ? [{ 'icon.png': uploaded, 'icon@2x.png': uploaded }, { 'logo.png': uploaded, 'logo@2x.png': uploaded }]
+    ? [uploaded.icons, uploaded.logos]
     : await Promise.all([renderAppleIcons(stampColors), renderAppleLogos(stampColors)])
   const strips = await stripsPromise
 

@@ -240,7 +240,8 @@ export const loyaltyProgramSchema = z.object({
   rewardThreshold: z.number().int().min(1).max(100000).nullable().optional(),
   rewardDescription: z.string().max(300).nullable().optional(),
   branding: z.object({
-    logoUrl: z.string().url().optional(),
+    // Absolute URL (legacy, set by API) or the relative path of a logo uploaded from the panel.
+    logoUrl: z.string().max(500).refine((v) => /^\/api\/public\/storage\/[A-Za-z0-9._\/-]+$/.test(v) && !v.includes('..') || z.string().url().safeParse(v).success, 'El logo no es válido. Súbelo de nuevo.').optional(),
     bgColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
     fgColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
     labelColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
@@ -303,3 +304,4 @@ export const loyaltyCampaignSchema = z.object({
   expiresAt: z.string().datetime().nullable().optional(),
   programId: z.string().uuid().optional(),
 })
+export * from './store-logo'

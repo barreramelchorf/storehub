@@ -22,6 +22,7 @@ import { userRoutes } from './routes/users.js'
 import { profileRoutes } from './routes/profile.js'
 import { auditRoutes } from './routes/audit.js'
 import { settingsRoutes } from './routes/settings.js'
+import { brandingRoutes } from './routes/branding.js'
 import { platformRoutes } from "./routes/platform.js"
 import { webhookRoutes } from './routes/webhooks.js'
 import { publicRoutes } from './routes/public.js'
@@ -139,6 +140,7 @@ await app.register(async (tenantApp) => {
   await tenantApp.register(profileRoutes)
   await tenantApp.register(auditRoutes)
   await tenantApp.register(settingsRoutes)
+  await tenantApp.register(brandingRoutes)
   await tenantApp.register(loyaltyPublicRoutes)
   await tenantApp.register(loyaltyAdminRoutes)
   await tenantApp.register(posLoyaltyRoutes)

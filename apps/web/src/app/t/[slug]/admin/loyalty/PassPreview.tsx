@@ -1,5 +1,6 @@
 'use client'
 import { useState } from 'react'
+import { assetUrl } from '@/lib/assets'
 import { stampState, rewardProgress, resolveStampColors, buildStampsSvg, buildPassIconSvg } from '@storehub/schemas'
 
 // Same neutral defaults the real pass generator uses (apps/api .../pass-data.ts DEFAULT_BRANDING).
@@ -85,10 +86,14 @@ export function PassPreview(p: PassPreviewProps) {
   // Google without logo: the same stamp on the stamp background, shown inside a circle.
   const stampLogo = `data:image/svg+xml;utf8,${encodeURIComponent(buildPassIconSvg(colors, 34, { transparent: true }))}`
   const stampLogoRound = `data:image/svg+xml;utf8,${encodeURIComponent(buildPassIconSvg(colors, 66))}`
+  // Apple draws the logo up to 160x50 pt keeping its proportion; Google draws it inside a circle on the
+  // card color with a 15 % margin (see apps/api .../logo-images.ts).
   const Logo = ({ size, round }: { size: number; round?: boolean }) =>
     logo
       // eslint-disable-next-line @next/next/no-img-element
-      ? <img src={logo} alt="" style={{ height: size, width: size }} className={`object-contain ${round ? 'rounded-full bg-white' : 'rounded'}`} />
+      ? round
+        ? <img src={assetUrl(logo)} alt="" data-testid="passpreview-logo" style={{ height: size, width: size, padding: size * 0.15, backgroundColor: bg }} className="object-contain rounded-full" />
+        : <img src={assetUrl(logo)} alt="" data-testid="passpreview-logo" style={{ height: size, width: 'auto', maxWidth: size * 3.2 }} className="object-contain" />
       // eslint-disable-next-line @next/next/no-img-element
       : <img src={round ? stampLogoRound : stampLogo} alt="" style={{ height: size, width: size }} className={round ? 'rounded-full' : ''} />
 

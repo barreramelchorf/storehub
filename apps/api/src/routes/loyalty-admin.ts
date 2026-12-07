@@ -12,6 +12,8 @@
 import type { FastifyInstance } from 'fastify'
 import { getWebServiceBaseUrl, getGoogleConfig } from '../lib/loyalty/config.js'
 import { logoUrlProblem } from '../lib/loyalty/logo-url.js'
+import { managedLogoProblem } from '../lib/branding/logo-store.js'
+import { pruneLogosSafely } from '../lib/branding/logo-events.js'
 import { syncGoogleClassSafely } from '../lib/loyalty/google-pass.js'
 import { db, loyaltyPrograms, loyaltyCards, loyaltyTransactions, loyaltyCampaigns, applePassRegistrations, loyaltyRecoveryTokens, auditLog } from '@storehub/db'
 import { eq, and, sql, gt, isNull } from 'drizzle-orm'
@@ -75,6 +77,8 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
     const data = parsed.data
     const logoProblem = logoUrlProblem(data.branding?.logoUrl, getWebServiceBaseUrl())
     if (logoProblem) return reply.code(400).send({ error: logoProblem })
+    const ownLogoProblem = await managedLogoProblem(data.branding?.logoUrl, request.tenant.id)
+    if (ownLogoProblem) return reply.code(400).send({ error: ownLogoProblem })
 
     // Multi-program is a separate add-on. Without it, a tenant may have at most
     // one program. Editing the existing one is always allowed (PUT); only
@@ -102,6 +106,7 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
       notifications: data.notifications,
     }).returning()
     void syncGoogleClassSafely(created.id, request.log)
+    pruneLogosSafely(request.tenant.id, request.log)
     return reply.code(201).send(created)
   })
 
@@ -113,6 +118,8 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
     const data = parsed.data
     const logoProblem = logoUrlProblem(data.branding?.logoUrl, getWebServiceBaseUrl())
     if (logoProblem) return reply.code(400).send({ error: logoProblem })
+    const ownLogoProblem = await managedLogoProblem(data.branding?.logoUrl, request.tenant.id)
+    if (ownLogoProblem) return reply.code(400).send({ error: ownLogoProblem })
     const before = await db.query.loyaltyPrograms.findFirst({
       where: (p, { eq, and }) => and(eq(p.id, id), eq(p.tenantId, request.tenant.id)),
     })
@@ -129,6 +136,7 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
     }).where(and(eq(loyaltyPrograms.id, id), eq(loyaltyPrograms.tenantId, request.tenant.id))).returning()
     if (!updated) return reply.code(404).send({ error: 'Programa no encontrado' })
     void syncGoogleClassSafely(updated.id, request.log)
+    pruneLogosSafely(request.tenant.id, request.log)
     if (passLookChanged(before, updated)) pushDispatcher.refreshProgram(updated.id).catch((err) => request.log.error({ err }, 'no se pudo encolar el reenvío de tarjetas'))
     return updated
   })
@@ -150,6 +158,8 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
     const data = parsed.data
     const logoProblem = logoUrlProblem(data.branding?.logoUrl, getWebServiceBaseUrl())
     if (logoProblem) return reply.code(400).send({ error: logoProblem })
+    const ownLogoProblem = await managedLogoProblem(data.branding?.logoUrl, request.tenant.id)
+    if (ownLogoProblem) return reply.code(400).send({ error: ownLogoProblem })
 
     const existing = await db.query.loyaltyPrograms.findFirst({
       where: (p, { eq }) => eq(p.tenantId, tenantId),
@@ -168,6 +178,7 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
         notifications: data.notifications,
       }).where(eq(loyaltyPrograms.id, existing.id)).returning()
       void syncGoogleClassSafely(updated.id, request.log)
+      pruneLogosSafely(request.tenant.id, request.log)
       if (passLookChanged(existing, updated)) pushDispatcher.refreshProgram(updated.id).catch((err) => request.log.error({ err }, 'no se pudo encolar el reenvío de tarjetas'))
       return updated
     }
@@ -184,6 +195,7 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
       notifications: data.notifications,
     }).returning()
     void syncGoogleClassSafely(created.id, request.log)
+    pruneLogosSafely(request.tenant.id, request.log)
     return reply.code(201).send(created)
   })
 

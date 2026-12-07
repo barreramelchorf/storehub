@@ -45,7 +45,8 @@ export async function api<T = any>(path: string, opts: FetchOptions = {}): Promi
 
   const res = await fetch(url, {
     headers: {
-      ...((rest as any).body != null && { 'Content-Type': 'application/json' }),
+      // FormData sets its own multipart Content-Type (with the boundary).
+      ...((rest as any).body != null && !((rest as any).body instanceof FormData) && { 'Content-Type': 'application/json' }),
       ...(token && { Authorization: `Bearer ${token}` }),
       ...(isServer && host && { 'x-forwarded-host': host }),
       ...(isServer && host && { 'x-tenant-slug': resolveSlug(host) }),
