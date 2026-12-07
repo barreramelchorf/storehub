@@ -79,6 +79,8 @@ Crea `apps/api/e2e/<tema>.e2e.test.ts`. Usa `world()` para obtener las tiendas `
 - `pnpm e2e` incluye `landing-demo.e2e.test.ts` (token, límites, caducidad, tiendas reales intactas).
 - Navegador con las imágenes de producción (escritorio, iPhone y Android emulados): `node scripts/browser-landing.mjs`
   (arriba del archivo está el comando para levantar web y API en `production`).
+- En Compose no hay Wallet: las pruebas "instalan" la tarjeta con un registro de iPhone (`apple_pass_registrations`) o abriendo el enlace de Google
+  (`google_link_opened_at`). Los avisos reales de "Ganar mi premio", cumpleaños, "Te extrañamos" y oferta solo se ven en un teléfono.
 - Carga: `node scripts/landing-load.mjs 10 50 100` (no mide la firma real del pase: no hay certificados en Compose).
 - Capturas reales de la landing: `node scripts/landing-screenshots.mjs` (siembra una tienda local con datos inventados y la borra).
 

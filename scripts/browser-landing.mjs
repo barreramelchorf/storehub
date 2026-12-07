@@ -90,6 +90,12 @@ async function createCard(p, name) {
   await clickButton(p, 'Crear mi tarjeta de prueba')
   await waitText(p, /Tu tarjeta de prueba/)
 }
+const cardIdOf = async (p) => JSON.parse(await p.evaluate(() => localStorage.getItem('storehub-landing-demo'))).cardId
+/** A phone with the card: iOS registers the device with our web service when the pass is added (Compose has no Wallet). */
+const installCard = (id) => psql(`insert into apple_pass_registrations (card_id, device_library_id, push_token) values ('${id}', 'nav-${MARK}-${Math.random().toString(36).slice(2)}', 'fake-token')`)
+const SIX = ['Simular una visita', '🎁 Ganar mi premio', 'Canjear premio', 'Mandar una oferta', 'Mandar aviso de cumpleaños', 'Mandar aviso de "Te extrañamos"']
+const dbOne = (q) => psql(q)
+const waitDb = async (q, ok, ms = 6000) => { const t0 = Date.now(); for (;;) { const v = psql(q); if (ok(v) || Date.now() - t0 > ms) return v; await sleep(200) } }
 const demoCards = () => psql(`select id from loyalty_cards where customer_name like '${MARK}%'`).split('\n').filter(Boolean)
 const realCounts = () => psql(`select (select count(*) from loyalty_cards c where c.demo_expires_at is null), (select count(*) from loyalty_transactions t join loyalty_cards c on c.id = t.card_id where c.demo_expires_at is null), (select coalesce(sum(points),0) from loyalty_cards where demo_expires_at is null)`)
 
@@ -155,6 +161,31 @@ try {
     await waitText(d, /Tu tarjeta de prueba/)
   })
 
+  let anaId = ''
+  await test('sin instalar: los seis botones están a la vista, apagados y con "Agrega la tarjeta a tu celular primero."', async () => {
+    anaId = await cardIdOf(d)
+    const state = await d.evaluate((labels) => labels.map((l) => { const b = [...document.querySelectorAll('button')].find((e) => e.textContent.trim() === l); return b ? { l, disabled: b.disabled, h: Math.round(b.getBoundingClientRect().height) } : { l, missing: true } }), SIX)
+    check(state.every((x) => !x.missing), `faltan botones: ${JSON.stringify(state.filter((x) => x.missing))}`)
+    check(state.every((x) => x.disabled), `deben estar apagados: ${JSON.stringify(state.filter((x) => !x.disabled))}`)
+    check(state.every((x) => x.h >= 40), `botones de menos de 40 px: ${JSON.stringify(state.filter((x) => x.h < 40))}`)
+    const t = await text(d)
+    check((t.match(/Agrega la tarjeta a tu celular primero\./g) ?? []).length === 6, 'cada botón debe decir por qué está apagado')
+    const titles = ['Suma una visita', 'Gana tu premio', 'Canjéalo', 'Recibe una oferta', 'Tu cumpleaños', 'Te extrañamos']
+    const idx = titles.map((x) => t.indexOf(x))
+    check(idx.every((i, k) => i >= 0 && (k === 0 || i > idx[k - 1])), `el orden de los pasos no es el pedido: ${idx}`)
+    check(/Tú escribes la oferta y la mandas a todos tus clientes desde tu panel/.test(t) && /En tu negocio llega solo, el día de su cumpleaños, a la hora que elijas/.test(t) && /Llega solo cuando un cliente lleva 30 días sin venir/.test(t), 'faltan las líneas de cómo funciona en un negocio real')
+    const demoText = await d.evaluate(() => document.querySelector('#demo')?.innerText ?? '')
+    check(!/punto de venta|\bPOS\b|\bcobr|\bcaja\b|\bventa/i.test(demoText), 'la demo menciona el punto de venta')
+    check(!/con sonido/.test(t), 'en escritorio no debe verse la línea de sonido (es solo de Android)')
+    await d.screenshot({ path: `${SHOTS}/desktop-not-installed.png` })
+  })
+  await test('al agregar la tarjeta (el celular se registra) los botones se encienden menos canjear (aún no hay premio)', async () => {
+    installCard(anaId)
+    await waitText(d, /Tarjeta agregada a tu celular/)
+    for (const l of SIX) check((await isDisabled(d, l)) === (l === 'Canjear premio'), `estado inesperado de "${l}"`)
+    await waitText(d, /Gana tu premio primero/)
+  })
+
   await test('visita: suma un sello; una segunda muy rápida recibe el aviso de espera', async () => {
     await clickButton(d, 'Simular una visita')
     await waitText(d, /1 de 5 sellos/)
@@ -165,6 +196,7 @@ try {
     for (let n = 2; n <= 5; n++) { await sleep(3200); await clickButton(d, 'Simular una visita'); await waitText(d, new RegExp(`${n} de 5 sellos`)) }
     await waitText(d, /Completaste tus sellos/)
     check((await isDisabled(d, 'Canjear premio')) === false, '"Canjear premio" sigue desactivado')
+    check((await isDisabled(d, 'Simular una visita')) === true, 'con un premio sin canjear la visita se apaga')
     await d.screenshot({ path: `${SHOTS}/desktop-prize.png` })
   })
   await test('canjear: llega la confirmación y los sellos vuelven a 0; el botón se desactiva', async () => {
@@ -173,28 +205,87 @@ try {
     await waitText(d, /0 de 5 sellos/)
     check((await isDisabled(d, 'Canjear premio')) === true, '"Canjear premio" debe quedar desactivado')
   })
-  await test('límite por tarjeta: al llegar al tope de visitas el botón avisa y se detiene', async () => {
-    const [id] = demoCards()
-    const sys = psql(`select u.id from users u join tenants t on t.id = u.tenant_id where u.email like 'demo-system@%' limit 1`)
-    const tn = psql(`select tenant_id from loyalty_cards where id = '${id}'`)
-    for (let i = 0; i < 12; i++) psql(`insert into loyalty_transactions (tenant_id, card_id, type, points, balance_after, performed_by, created_at) values ('${tn}', '${id}', 'earn', 1, 0, '${sys}', now() - interval '2 hours')`)
+
+  await test('"🎁 Ganar mi premio": llena hasta la meta, un solo aviso (el de premio), y otro toque llena otra ronda', async () => {
+    const before = Number(dbOne(`select count(*) from audit_log where entity_id = '${anaId}' and event_type = 'demo_notice'`))
+    await sleep(3200)
+    await clickButton(d, '🎁 Ganar mi premio')
+    await waitText(d, /Premio ganado/)
+    await waitText(d, /5 de 5 sellos · Premios: 1/)
+    check((await isDisabled(d, 'Canjear premio')) === false, '"Canjear premio" debe habilitarse')
+    const kinds = dbOne(`select string_agg(payload->>'kind', ',' order by created_at) from (select * from audit_log where entity_id = '${anaId}' and event_type = 'demo_notice' order by created_at desc limit 1) x`)
+    check(kinds === 'prize', `el último aviso debe ser el de premio (fue ${kinds})`)
+    check(Number(dbOne(`select count(*) from audit_log where entity_id = '${anaId}' and event_type = 'demo_notice'`)) === before + 1, 'debe mandar UN solo aviso, no uno por sello')
+    check(dbOne(`select last_notice from loyalty_cards where id = '${anaId}'`) === '¡Completaste tus sellos! Gana Café de cortesía: toca "Canjear premio" en la página.', 'la tarjeta debe mostrar el texto del aviso de premio del programa')
+    await d.screenshot({ path: `${SHOTS}/desktop-win.png` })
+    await sleep(3200)
+    await clickButton(d, '🎁 Ganar mi premio')
+    await waitText(d, /5 de 5 sellos · Premios: 2/)
+    // 3 prizes in total is the limit (5 visits + 2 rounds = 15 stamps): "Ganar mi premio" turns off and says why.
+    check((await isDisabled(d, '🎁 Ganar mi premio')) === true, 'con 15 sellos ganados debe apagarse')
+    await waitText(d, /Ya ganaste los 3 premios/)
+  })
+  await test('canjear los dos premios: "Premios: 1", luego "Premios: 0" y "Canjear premio" se apaga con su razón', async () => {
+    await clickButton(d, 'Canjear premio')
+    await waitText(d, /Premios: 1/)
+    await sleep(300)
+    await clickButton(d, 'Canjear premio')
+    await waitText(d, /Premios: 0/)
+    await waitText(d, /Gana tu premio primero/)
+    check((await isDisabled(d, 'Canjear premio')) === true, '"Canjear premio" debe apagarse sin premios')
+  })
+  await test('límite por tarjeta: al llegar al tope de sellos la visita se apaga y lo explica', async () => {
     await d.reload({ waitUntil: 'networkidle0' })
     await waitText(d, /Ya probaste todas las visitas/)
     check((await isDisabled(d, 'Simular una visita')) === true, 'el botón debe estar desactivado')
   })
   await test('caducidad: con la tarjeta vencida la página lo dice y ofrece crear otra', async () => {
-    const [id] = demoCards()
-    psql(`update loyalty_cards set demo_expires_at = now() at time zone 'UTC' - interval '1 minute' where id = '${id}'`)
-    await waitText(d, /caducó/, 15000)
+    psql(`update loyalty_cards set demo_expires_at = now() at time zone 'UTC' - interval '1 minute' where id = '${anaId}'`)
+    // An installed card is read every 30 s (slow polling); any tap shows it at once. Wait for the next read.
+    await waitText(d, /caducó/, 45000)
     await waitText(d, /Crea tu tarjeta de prueba/)
     await d.screenshot({ path: `${SHOTS}/desktop-expired.png` })
     const stored = await d.evaluate(() => localStorage.getItem('storehub-landing-demo'))
     check(!stored, 'la tarjeta vencida debe borrarse del navegador')
   })
+
+  // ── Avisos simulados (sin datos reales) ───────────────────────────────────
+  let daniId = ''
+  await test('avisos simulados: oferta, cumpleaños y "Te extrañamos" llegan a la tarjeta, una vez cada uno los dos últimos, sin datos reales', async () => {
+    await createCard(d, `${MARK} Dani`)
+    daniId = await cardIdOf(d)
+    installCard(daniId)
+    await waitText(d, /Tarjeta agregada a tu celular/)
+    const before = dbOne(`select coalesce(last_scan_at::text,'-') || '|' || coalesce(birth_date::text,'-') || '|' || points from loyalty_cards where id = '${daniId}'`)
+    await clickButton(d, 'Mandar una oferta')
+    await waitText(d, /Oferta enviada/)
+    const offer1 = await waitDb(`select coalesce(current_offer,'') from loyalty_cards where id = '${daniId}'`, (v) => v.length > 0)
+    check(/2x1 en capuchinos/.test(offer1), `texto de la primera oferta inesperado: ${offer1}`)
+    await sleep(3200)
+    await clickButton(d, 'Mandar una oferta')
+    const offer2 = await waitDb(`select coalesce(current_offer,'') from loyalty_cards where id = '${daniId}'`, (v) => v !== offer1)
+    check(offer2 !== offer1 && !/[{}]/.test(offer2), 'la oferta debe rotar a otro texto, sin variables sueltas')
+    await sleep(3200)
+    await clickButton(d, 'Mandar aviso de cumpleaños')
+    await waitText(d, /Aviso de cumpleaños enviado/)
+    check((await isDisabled(d, 'Mandar aviso de cumpleaños')) === true, 'el aviso de cumpleaños debe quedar apagado')
+    await waitText(d, /Ya lo probaste/)
+    const bday = await waitDb(`select coalesce(last_notice,'') from loyalty_cards where id = '${daniId}'`, (v) => /cumplea/.test(v))
+    check(/Feliz cumplea/.test(bday), `texto de cumpleaños inesperado: ${bday}`)
+    await sleep(3200)
+    await clickButton(d, 'Mandar aviso de "Te extrañamos"')
+    await waitText(d, /Aviso de "Te extrañamos" enviado/)
+    check((await isDisabled(d, 'Mandar aviso de "Te extrañamos"')) === true, '"Te extrañamos" debe quedar apagado')
+    const miss = await waitDb(`select coalesce(last_notice,'') from loyalty_cards where id = '${daniId}'`, (v) => /extra/.test(v))
+    check(/te extrañamos/.test(miss), `texto de última visita inesperado: ${miss}`)
+    check((await text(d)).match(/Ya lo probaste/g).length === 2, 'los dos avisos de una vez deben decir "Ya lo probaste"')
+    // Nothing real: no birthday saved, the last visit and the points are untouched, and nothing in the worker's table.
+    check(dbOne(`select coalesce(last_scan_at::text,'-') || '|' || coalesce(birth_date::text,'-') || '|' || points from loyalty_cards where id = '${daniId}'`) === before, 'cambió la última visita, el cumpleaños o los puntos')
+    check(dbOne(`select count(*) from loyalty_notice_log where card_id = '${daniId}'`) === '0', 'quedó una fila en loyalty_notice_log')
+    await d.screenshot({ path: `${SHOTS}/desktop-notices.png` })
+  })
   await test('con la tarjeta vencida, al recargar se ofrece crear otra', async () => {
-    await createCard(d, `${MARK} Beto`)
-    const [, id2] = demoCards().length > 1 ? demoCards() : [null, demoCards()[0]]
-    psql(`update loyalty_cards set demo_expires_at = now() at time zone 'UTC' - interval '1 minute' where customer_name = '${MARK} Beto'`)
+    psql(`update loyalty_cards set demo_expires_at = now() at time zone 'UTC' - interval '1 minute' where id = '${daniId}'`)
     await d.reload({ waitUntil: 'networkidle0' })
     await waitText(d, /caducó/)
     await waitText(d, /Crea tu tarjeta de prueba/)
@@ -215,42 +306,61 @@ try {
   })
 
   // ── iPhone ────────────────────────────────────────────────────────────────
-  await test('iPhone sin la tarjeta instalada: la página lo dice y no deja simular la visita', async () => {
+  await test('iPhone sin la tarjeta instalada: la página lo dice y apaga los botones; sin la línea de sonido (es de Android)', async () => {
     const p = await newPage(browser, { mobile: true, ua: IPHONE })
     await p.goto(`${WEB}/`, { waitUntil: 'networkidle0' })
     await createCard(p, `${MARK} Ivan`)
     await waitText(p, /Aún no vemos la tarjeta en tu iPhone/)
-    check((await isDisabled(p, 'Simular una visita')) === true, 'el botón debe estar desactivado')
+    for (const l of SIX) check((await isDisabled(p, l)) === true, `"${l}" debe estar apagado`)
     await p.screenshot({ path: `${SHOTS}/iphone-not-installed.png` })
 
     // The phone adds the pass: iOS registers the device with our web service. The page notices within a few seconds.
-    const id = JSON.parse(await p.evaluate(() => localStorage.getItem('storehub-landing-demo'))).cardId
-    psql(`insert into apple_pass_registrations (card_id, device_library_id, push_token) values ('${id}', 'nav-${MARK}', 'fake-token')`)
+    const id = await cardIdOf(p)
+    installCard(id)
     await waitText(p, /Tarjeta agregada a tu celular/)
     check((await isDisabled(p, 'Simular una visita')) === false, 'con la tarjeta instalada el botón debe activarse')
     await clickButton(p, 'Simular una visita')
     await waitText(p, /1 de 5 sellos/)
+    await sleep(3200)
+    await clickButton(p, 'Mandar una oferta')
+    await waitText(p, /Oferta enviada/)
+    check(!/con sonido/.test(await text(p)), 'iPhone no debe ver la línea de avisos con sonido')
 
     // The visitor deletes the card from Wallet: iOS unregisters the device.
     psql(`delete from apple_pass_registrations where card_id = '${id}'`)
     await waitText(p, /quitaste la tarjeta/, 40000)
-    check((await isDisabled(p, 'Simular una visita')) === true, 'tras borrarla el botón debe desactivarse')
+    for (const l of SIX) check((await isDisabled(p, l)) === true, `tras borrarla "${l}" debe apagarse`)
     await p.close()
   })
 
   // ── Android ───────────────────────────────────────────────────────────────
-  await test('Android: no se bloquea por el estado de instalación y explica el límite de 3 avisos con sonido', async () => {
+  await test('Android: apagado hasta abrir el enlace de Google; luego "Te quedan N avisos con sonido hoy" y, al pasar el límite, se explica sin bloquear', async () => {
     const p = await newPage(browser, { mobile: true, ua: ANDROID })
     await p.goto(`${WEB}/`, { waitUntil: 'networkidle0' })
     await createCard(p, `${MARK} Luis`)
-    check((await isDisabled(p, 'Simular una visita')) === false, 'en Android el botón no debe bloquearse')
-    for (let n = 1; n <= 3; n++) { if (n > 1) await sleep(3200); await clickButton(p, 'Simular una visita'); await waitText(p, new RegExp(`${n} de 5 sellos`)) }
-    await waitText(p, /avisa con sonido hasta 3 veces al día/)
-    await p.screenshot({ path: `${SHOTS}/android-sound-note.png` })
+    const id = await cardIdOf(p)
+    check((await isDisabled(p, 'Simular una visita')) === true, 'sin abrir el enlace de Google los botones deben estar apagados')
+    await waitText(p, /Agrega la tarjeta a tu celular primero/)
+    // The visitor opens "Agregar a Google Wallet": the server records it and the page stops saying "not installed".
+    psql(`update loyalty_cards set google_link_opened_at = now() where id = '${id}'`)
+    await waitText(p, /Esperando la confirmación de Google Wallet/, 20000)
+    check((await isDisabled(p, 'Simular una visita')) === false, 'con el enlace abierto no se bloquea (Google confirma tarde)')
+    await waitText(p, /Te quedan 3 avisos con sonido hoy/)
+    await clickButton(p, 'Simular una visita'); await waitText(p, /1 de 5 sellos/)
+    await waitText(p, /Te quedan 2 avisos con sonido hoy/)
+    await sleep(3200); await clickButton(p, 'Mandar una oferta'); await waitText(p, /Oferta enviada/)
+    await waitText(p, /Te quedan 1 aviso con sonido hoy/)
+    await sleep(3200); await clickButton(p, 'Mandar aviso de cumpleaños'); await waitText(p, /Aviso de cumpleaños enviado/)
+    await waitText(p, /Ya usaste los 3 avisos con sonido de hoy/)
+    await p.screenshot({ path: `${SHOTS}/android-sound-limit.png` })
+    // Past the limit nothing is blocked: the notice still goes to the card.
+    check((await isDisabled(p, 'Mandar aviso de "Te extrañamos"')) === false, 'pasado el límite el botón no se bloquea')
+    await sleep(3200); await clickButton(p, 'Mandar aviso de "Te extrañamos"'); await waitText(p, /Aviso de "Te extrañamos" enviado/)
+    check(/Ya usaste los 3 avisos con sonido de hoy/.test(await text(p)), 'la explicación debe seguir')
     await p.close()
   })
 
-  await test('celular (390 px): sin desplazamiento horizontal y sin controles fuera de pantalla', async () => {
+  await test('celular (390 px): sin desplazamiento horizontal, botones de 40 px o más, y todos visibles', async () => {
     const p = await newPage(browser, { mobile: true, ua: ANDROID })
     await p.goto(`${WEB}/`, { waitUntil: 'networkidle0' })
     const over = await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
@@ -258,6 +368,8 @@ try {
     await createCard(p, `${MARK} Mo`)
     const over2 = await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
     check(over2 <= 0, `desbordamiento con la tarjeta: ${over2}px`)
+    const boxes = await p.evaluate((labels) => labels.map((l) => { const b = [...document.querySelectorAll('button')].find((e) => e.textContent.trim() === l); const r = b?.getBoundingClientRect(); return { l, h: r ? Math.round(r.height) : 0, w: r ? Math.round(r.width) : 0, right: r ? Math.round(r.right) : 0 } }), SIX)
+    check(boxes.every((x) => x.h >= 40 && x.w > 0 && x.right <= 390), `botones fuera de medida: ${JSON.stringify(boxes.filter((x) => x.h < 40 || x.right > 390))}`)
     await p.screenshot({ path: `${SHOTS}/mobile-card.png`, fullPage: true })
     await p.close()
   })

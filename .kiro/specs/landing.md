@@ -419,3 +419,130 @@ Qué falta y hace Kiro (los agentes no tocamos servidores):
 | 5 | **Validar antes de consultar.** Formato del id y encabezado del token se revisan sin tocar la base; `loadDemo()` se guarda en memoria 10 s (`DEMO_CACHE_MS`; Compose usa 200 ms para que el e2e cambie la configuración). | `routes/loyalty-demo.ts`, `lib/loyalty/demo-loader.ts` | `landing-demo-routes.test.ts` (base inexistente: las peticiones mal formadas responden 404/400 sin error de base) y `landing-demo-loader.test.ts` (una consulta por ventana). |
 | 6 | **IPv6 por /64.** Las rutas de la demo usan `keyGenerator` con `ipLimitKey` (mismo plugin de límites; IPv4 igual, `::ffff:a.b.c.d` como IPv4, IPv6 por prefijo /64). | `lib/rate-limits.ts` | `landing-demo-ip.test.ts`: 20 direcciones del mismo /64 agotan un límite. |
 | 7 | **Sin seed, advertencia clara una sola vez** (al arrancar la API y una vez por causa), con el comando a correr. | `lib/loyalty/demo-loader.ts` | `landing-demo-loader.test.ts`. |
+
+## 17. Probar todo lo que presume la página, sin tocar 5 veces "Simular una visita" (2026-12-07)
+
+Regla del producto (AGENTS.md, "Two products"): esto es **Lealtad sola**. Nada de lo que sigue depende del POS ni lo menciona (sin
+"cobrar", "caja", "venta", "punto de venta" en textos, botones, pruebas ni capturas).
+
+### 17.1 Decisiones del dueño (2026-12-07)
+
+1. "Simular una visita" se queda igual: un sello por toque.
+2. Botón nuevo **"🎁 Ganar mi premio"**: llena la tarjeta **hasta la meta** (con 2 de 5 suma 3; con 0 suma 5), manda **un solo
+   aviso**, el de premio (mismo texto que manda una tienda real en la visita que completa la meta), con un premio sin canjear otro
+   toque llena otra ronda, tope de 3 premios por tarjeta.
+3. Avisos simulados, sin datos reales (no se pide ni guarda cumpleaños, no cambia la última visita): **Cumpleaños**, **Te extrañamos**
+   (con los días de la configuración del programa) y **Mandar una oferta** (textos de ejemplo fijos, sin texto libre).
+
+### 17.2 Recorrido en la página
+
+Debajo del paso "Agrégala a tu billetera", seis pasos, todos visibles (se puede saltar), botones de 44 px o más:
+
+| # | Paso | Botón | Línea de cómo funciona en un negocio real |
+|---|---|---|---|
+| 1 | Suma una visita | Simular una visita | Es lo que pasa cuando un cliente te visita: su celular recibe el sello como notificación. |
+| 2 | Gana tu premio | 🎁 Ganar mi premio | Con un toque llenas la tarjeta hasta la meta y llega el aviso del premio. |
+| 3 | Canjéalo | Canjear premio | Al entregar el premio, el sello vuelve a empezar y llega el aviso del canje. |
+| 4 | Recibe una oferta | Mandar una oferta | Tú escribes la oferta y la mandas a todos tus clientes desde tu panel. |
+| 5 | Tu cumpleaños | Mandar aviso de cumpleaños | En tu negocio llega solo, el día de su cumpleaños, a la hora que elijas. |
+| 6 | Te extrañamos | Mandar aviso de "Te extrañamos" | Llega solo cuando un cliente lleva N días sin venir. (N = días del programa; hoy 30.) |
+
+Progreso como hoy: estrellas llenas (`puntos mod meta`; llenas cuando hay premio) y "Premios: N" (premios sin canjear).
+Botones apagados con la razón al lado: tarjeta sin instalar → "Agrega la tarjeta a tu celular primero"; canjear sin premio →
+"Gana tu premio primero"; cumpleaños y "Te extrañamos" ya enviados → "Ya lo probaste"; topes → mensaje en español.
+Solo en Android se muestra "Te quedan N avisos con sonido hoy"; al llegar a 0: "Ya usaste los 3 avisos con sonido de hoy. Los
+siguientes llegan a tu tarjeta sin sonido: ábrela en Google Wallet para verlos." El botón no se bloquea.
+
+### 17.3 Endpoints (todos bajo `/api/public/demo/cards/:id`, mismas reglas de seguridad que visit y redeem)
+
+Mismo orden de validación: formato del id y encabezado `x-demo-token` sin consultar, tienda demo (en memoria), token **sin bloquear**,
+tope global, y solo entonces el bloqueo de la fila y el movimiento. Solo tarjetas demo de la tienda demo; cualquier otra: 404.
+
+| Endpoint | Cuerpo | Qué hace |
+|---|---|---|
+| `POST …/win` | `{ requestId }` | Suma de golpe los sellos que faltan para la meta con `addStamp` (uno por sello, en una transacción, la fila bloqueada) y manda **un** aviso de premio. |
+| `POST …/notice` | `{ kind: 'birthday' \| 'inactive' \| 'offer', requestId }` | Manda ese aviso a esa tarjeta. No toca puntos, ni `birth_date`, ni `last_scan_at`. |
+| `GET …` y las respuestas de visit, redeem, win y notice | | Traen el estado ampliado (17.5). |
+
+Con `requestId` repetido (doble toque, reintento) la respuesta es la primera (`replay: true`) y **no se vuelve a mandar** nada.
+
+### 17.4 Qué se manda y por qué camino
+
+- **Premio (win)**: `pushDispatcher.updateCard(id, undefined, { prizeEarned: true, earned: true })`, igual que el escáner cuando una visita
+  completa la meta. Texto: `resolveNotifications(programa.notifications).prize.message`. Apple lo toma del último movimiento
+  (el último sello cruza la meta); Google, de `addMessage`.
+- **Cumpleaños y Te extrañamos**: `sendCardUpdate(id, undefined, { noticeText })` con
+  `renderNotification(setting.message, { nombre, negocio, progreso… })` del programa demo, **igual que el último paso de `deliverNotice`**
+  ("Último aviso" en Apple, `addMessage` en Google). Se usa el texto del programa aunque el aviso esté apagado en el programa
+  (la demo existe para enseñarlo); los días de "Te extrañamos" son `inactive.days` del programa.
+- **Oferta**: igual que el paso por tarjeta de `processCampaign`: `sendCardUpdate(id, renderCampaignMessage(texto, contexto))`
+  (guarda la oferta en la tarjeta y la manda). Textos fijos, en orden rotativo, nunca iguales dos veces seguidas:
+  1. `¡{nombre}, hoy 2x1 en capuchinos! Muestra tu tarjeta y aprovecha.`
+  2. `{nombre}, solo esta semana: una galleta de regalo con tu café.`
+  3. `¡Hola {nombre}! Llevas {progreso}. Ven hoy y te acercas a tu {premio}.`
+  4. `{nombre}, este fin de semana: 15% de descuento en toda la carta.`
+
+**Qué NO se reutiliza y por qué**
+- `runNoticesTick` / `deliverNotice` completos: trabajan con filas de `loyalty_notice_log` (que lee el worker), con la fecha de cumpleaños
+  y la última visita reales y con la cola. La demo no tiene cumpleaños ni escribe esas filas. Solo se reutiliza su último paso.
+- `loyalty_campaigns`, `processCampaign`, `saveRenderedOffers`, `reachableSql`: crean campañas y las manda el worker a un programa
+  completo, con texto libre. La demo manda un texto fijo a una sola tarjeta. Solo se reutiliza el render por tarjeta.
+- `dailyLimitReached` (un sello por día): sigue sin llamarse en la demo.
+- Tabla nueva: no. Cada aviso que manda la demo se anota como una fila de `audit_log` con `event_type = 'demo_notice'` y
+  `payload = { kind, variant?, requestId? }`: el worker no la lee, la limpieza de las 24 h ya borra las filas de auditoría de la tarjeta
+  y no hace falta migración. La fila se escribe dentro de la misma transacción que bloquea la tarjeta, así que el `requestId`
+  y los contadores no se cruzan entre dos toques. No se guarda el texto (lleva el nombre).
+
+### 17.5 Topes (por tarjeta y globales)
+
+Por tarjeta (24 h de vida):
+
+| Tope | Valor | Antes |
+|---|---|---|
+| Sellos ganados en total (visitas + "Ganar mi premio") | 3 × la meta (15 con meta 5) = **3 premios** | 12 sellos |
+| Canjes | 3 | 3 |
+| Cumpleaños | 1 | no existía |
+| Te extrañamos | 1 | no existía |
+| Ofertas | 6 (rotan entre los 4 textos) | no existía |
+| Avisos enviados en total | 30 (máximo natural: 15 + 3 + 3 + 8 = 29) | no existía |
+| Separación entre dos avisos de la misma tarjeta | 3 s | 3 s entre visitas |
+
+El premio sin canjear no bloquea "Ganar mi premio" mientras no se pase de 3 premios; "Simular una visita" sí se detiene con un
+premio sin canjear (como hoy).
+
+Globales: los avisos nuevos cuentan igual que visitas y canjes. El tope de **300 acciones por minuto en todo el sitio** pasa a contar
+**avisos enviados** (cada uno hace que el celular pida el pase otra vez) más tarjetas creadas, no movimientos de sellos
+(un "Ganar mi premio" son 5 movimientos pero un aviso). Por IP: los tres botones nuevos usan el mismo límite que visit y redeem
+(120 por hora; con la clave por /64 para IPv6).
+
+### 17.6 Casos especiales
+
+| Caso | Qué pasa | Prueba |
+|---|---|---|
+| Google: 3 avisos con sonido en 24 h | Se cuentan todos los avisos de la tarjeta (visita, premio, canje y los nuevos) con las filas `demo_notice` de las últimas 24 h. `soundsLeft = max(0, 3 − enviados)`. Solo en Android se muestra "Te quedan N…"; al pasar el límite se explica. El botón no se bloquea. | unitaria del conteo; e2e; navegador con Android |
+| iPhone no vuelve a notificar con el mismo texto | Cumpleaños y Te extrañamos: una vez por tarjeta, luego "Ya lo probaste". La oferta rota entre 4 textos distintos. Si dos premios seguidos tuvieran el mismo texto, `sendCardUpdate` ya alterna un carácter invisible (`nextNoticeValue`). | unitaria de la rotación; e2e |
+| Tarjeta sin instalar | Botones apagados con "Agrega la tarjeta a tu celular primero" (detección existente). El servidor también rechaza los avisos simulados (409). | unitaria; e2e; navegador |
+| Vencida | 410 y no se manda nada. | e2e |
+| Abuso | Topes de 17.5; solo la tarjeta de ese navegador (token) y solo la tienda demo; 404 con tarjetas reales. | e2e |
+| Doble toque o reintento | `requestId`: un reintento devuelve la primera respuesta y no manda dos avisos; dos toques simultáneos, uno solo. | e2e |
+| El worker no manda nada después | Ninguna fila en `loyalty_notice_log`, `birth_date` sigue vacío, `last_scan_at` no cambia con los avisos simulados. | e2e |
+| Tiendas reales | Sin cambios; los conteos de tarjetas, movimientos y avisos de otras tiendas no se mueven. | e2e y navegador |
+
+### 17.7 Qué cambia respecto a lo que ya está
+
+- Instalación: la detección existente apaga los botones cuando `installed = 'no'` en cualquier celular (antes solo en iPhone). Eso es
+  cierto en Android también: `no` significa que nunca abrió el enlace de Google, y el servidor no manda nada a esa tarjeta.
+  `unknown` (abrió el enlace, Google aún no confirma) **no** apaga nada.
+- `androidMaySkipSound` se reemplaza por `soundsLeft` (compatibilidad: `androidMaySkipSound = soundsLeft === 0`).
+- Los tests de la demo que simulan un teléfono insertan el registro de iPhone o la apertura del enlace de Google, porque Compose no
+  tiene Wallet.
+
+### 17.8 Cómo quedó (2026-12-07)
+
+- Los mensajes de resultado ("Premio ganado…", errores) y la línea de sonido de Android van **justo debajo del progreso**, arriba de los
+  seis pasos, para que se vean en el celular sin bajar.
+- Una tarjeta ya instalada se vuelve a leer cada 30 s (antes de instalarse, cada 4 a 10 s); cualquier toque muestra al instante que venció.
+- Tope global: el conteo de acciones por minuto usa las filas `demo_notice` (avisos enviados) y las tarjetas creadas.
+- Sin migración ni tabla nueva: cada aviso es una fila de `audit_log` (`event_type = 'demo_notice'`), que la limpieza de las 24 h ya borra.
+- Pruebas: unitarias (`landing-demo-logic`, `landing-demo-notices`, web `landing-demo`), e2e (`landing-demo.e2e.test.ts`, 41 casos) y
+  `scripts/browser-landing.mjs` (28 casos, escritorio, iPhone y Android emulados).

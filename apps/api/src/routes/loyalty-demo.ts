@@ -5,7 +5,9 @@
  *  - POST /api/public/demo/cards                 → create a 24 h demo card (name only), returns the browser token
  *  - GET  /api/public/demo/cards/:id             → state of the card (stamps, installed on the phone, time left)
  *  - POST /api/public/demo/cards/:id/visit       → "Simular una visita" (a stamp + the notification)
+ *  - POST /api/public/demo/cards/:id/win         → "Ganar mi premio" (fills the card up to the goal, ONE prize notice)
  *  - POST /api/public/demo/cards/:id/redeem      → "Canjear premio"
+ *  - POST /api/public/demo/cards/:id/notice      → simulated birthday / "Te extrañamos" / example offer notice (no real data)
  *
  * Safety (every card route): the card must have demo_expires_at set AND belong to the demo store AND the request must
  * carry the token given when the card was created (x-demo-token; only its SHA-256 is stored). Anything else is a 404,
@@ -15,18 +17,21 @@
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { z } from 'zod'
-import { db, loyaltyCards, loyaltyTransactions, applePassRegistrations } from '@storehub/db'
+import { db, loyaltyCards, loyaltyTransactions, applePassRegistrations, auditLog } from '@storehub/db'
+import { renderNotification, resolveNotifications } from '@storehub/schemas'
 import { and, desc, eq, isNotNull, sql } from 'drizzle-orm'
 import { addStamp, redeemPrize } from '../lib/loyalty/movements.js'
 import { insertCard } from '../lib/loyalty/create-card.js'
 import { createDemoLoader } from '../lib/loyalty/demo-loader.js'
-import { pushDispatcher } from '../lib/loyalty/push-dispatcher.js'
+import { pushDispatcher, sendCardUpdate } from '../lib/loyalty/push-dispatcher.js'
+import { renderCampaignMessage } from '../lib/loyalty/campaigns.js'
 import { isAppleConfigured, isGoogleConfigured, getWebServiceBaseUrl } from '../lib/loyalty/config.js'
 import { DEMO_ACTION_RATE, DEMO_CREATE_RATE, DEMO_STATUS_RATE } from '../lib/rate-limits.js'
 import {
-  DEMO_MAX_CREATED_PER_HOUR, DEMO_MAX_LIVE_CARDS, DEMO_MAX_REDEEMS, DEMO_MAX_STAMPS, DEMO_TTL_MS,
-  androidMaySkipSound, canRedeem, canStamp, cleanDemoName, demoInstallState, demoTokenMatches, hashDemoToken,
-  demoOverloaded, demoTenantSlug, isDemoExpired, minutesLeft, newDemoToken,
+  DEMO_MAX_CREATED_PER_HOUR, DEMO_MAX_LIVE_CARDS, DEMO_MAX_NOTICES_PER_CARD, DEMO_MAX_OFFERS, DEMO_MAX_PRIZES, DEMO_MAX_REDEEMS, DEMO_OFFERS, DEMO_TTL_MS,
+  androidMaySkipSound, canRedeem, canSendNotice, canStamp, canWin, cleanDemoName, demoInstallState, demoMaxEarned, demoOverloaded, demoTenantSlug,
+  demoTokenMatches, hashDemoToken, isDemoExpired, minutesLeft, newDemoToken, soundsLeft, winAmount,
+  type DemoNoticeKind, type SimulatedKind,
 } from '../lib/loyalty/demo-logic.js'
 
 type Card = typeof loyaltyCards.$inferSelect
@@ -35,6 +40,8 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0]
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const createSchema = z.object({ name: z.unknown() })
 const redeemSchema = z.object({ requestId: z.string().uuid() })
+const winSchema = redeemSchema
+const noticeSchema = z.object({ kind: z.enum(['birthday', 'inactive', 'offer']), requestId: z.string().uuid() })
 
 let demoLog: { warn: (msg: string) => void } = { warn: (m) => console.warn(m) }
 const cacheMs = Number(process.env.DEMO_CACHE_MS)
@@ -70,50 +77,102 @@ function isDemoCardOf(card: Card | undefined | null, demo: Demo): card is Card {
 }
 
 async function movementCounts(ex: Pick<typeof db, 'select'>, cardId: string) {
-  const day = new Date(Date.now() - 24 * 3600_000)
   const [row] = await ex.select({
-    stamps: sql<number>`(count(*) filter (where ${loyaltyTransactions.type} = 'earn' and ${loyaltyTransactions.performedBy} is not null))::int`,
+    // Points earned by the system user (visits and "Ganar mi premio"); redemptions are not subtracted: it is a lifetime cap.
+    earned: sql<number>`(coalesce(sum(${loyaltyTransactions.points}) filter (where ${loyaltyTransactions.type} = 'earn' and ${loyaltyTransactions.performedBy} is not null), 0))::int`,
     redeems: sql<number>`(count(*) filter (where ${loyaltyTransactions.type} = 'redeem'))::int`,
-    recent: sql<number>`(count(*) filter (where ${loyaltyTransactions.type} in ('earn', 'redeem') and ${loyaltyTransactions.performedBy} is not null and ${loyaltyTransactions.createdAt} > ${day.toISOString()}::timestamp))::int`,
   }).from(loyaltyTransactions).where(eq(loyaltyTransactions.cardId, cardId))
-  // Typed select so the timestamp comes back as a real Date (a raw max() would return text without a time zone).
-  const [last] = await ex.select({ createdAt: loyaltyTransactions.createdAt }).from(loyaltyTransactions)
-    .where(and(eq(loyaltyTransactions.cardId, cardId), eq(loyaltyTransactions.type, 'earn'), isNotNull(loyaltyTransactions.performedBy)))
-    .orderBy(desc(loyaltyTransactions.createdAt)).limit(1)
-  return { stamps: row?.stamps ?? 0, redeems: row?.redeems ?? 0, recent: row?.recent ?? 0, lastVisitAt: last?.createdAt ?? null }
+  return { earned: row?.earned ?? 0, redeems: row?.redeems ?? 0 }
 }
 
-/** Cards created plus visits and redemptions in the last minute, across all visitors (the site-wide load of the demo). */
+// Every notice the demo sends is one audit_log row (event_type 'demo_notice', payload { kind, variant?, requestId? }). The worker
+// never reads these rows (no loyalty_notice_log), the 24 h cleanup already deletes the audit rows of the card, and no text is
+// stored (it carries the name). They give: the notices already sent (sound count, caps, "once" flags), the offer rotation and the
+// requestId of retried taps. They are written in the same transaction that locks the card row, so two taps never cross.
+const noticeRows = (cardId: string) => and(eq(auditLog.entityType, 'loyalty_card'), eq(auditLog.entityId, cardId), eq(auditLog.eventType, 'demo_notice'))
+const kindOf = (k: DemoNoticeKind) => sql`${auditLog.payload}->>'kind' = ${k}`
+
+async function noticeCounts(ex: Pick<typeof db, 'select'>, cardId: string) {
+  const day = new Date(Date.now() - 24 * 3600_000).toISOString()
+  const [row] = await ex.select({
+    total: sql<number>`count(*)::int`,
+    birthday: sql<number>`(count(*) filter (where ${kindOf('birthday')}))::int`,
+    inactive: sql<number>`(count(*) filter (where ${kindOf('inactive')}))::int`,
+    offer: sql<number>`(count(*) filter (where ${kindOf('offer')}))::int`,
+    last24h: sql<number>`(count(*) filter (where ${auditLog.createdAt} > ${day}::timestamp))::int`,
+  }).from(auditLog).where(noticeRows(cardId))
+  // Typed select so the timestamp comes back as a real Date.
+  const [last] = await ex.select({ createdAt: auditLog.createdAt }).from(auditLog).where(noticeRows(cardId)).orderBy(desc(auditLog.createdAt)).limit(1)
+  return { noticesTotal: row?.total ?? 0, birthday: row?.birthday ?? 0, inactive: row?.inactive ?? 0, offer: row?.offer ?? 0, last24h: row?.last24h ?? 0, lastNoticeAt: last?.createdAt ?? null }
+}
+
+async function recordNotice(tx: Tx, demo: Demo, cardId: string, kind: DemoNoticeKind, extra: { variant?: number; requestId?: string } = {}) {
+  await tx.insert(auditLog).values({
+    tenantId: demo.tenant.id, userId: demo.systemUserId, eventType: 'demo_notice', entityType: 'loyalty_card', entityId: cardId,
+    payload: { kind, ...(extra.variant !== undefined ? { variant: extra.variant } : {}), ...(extra.requestId ? { requestId: extra.requestId } : {}) },
+  })
+}
+
+/** A tap already answered (same requestId on this card): the first answer is repeated and nothing is sent again. */
+async function alreadyDone(tx: Tx, cardId: string, requestId: string): Promise<boolean> {
+  const [row] = await tx.select({ id: auditLog.id }).from(auditLog).where(and(noticeRows(cardId), sql`${auditLog.payload}->>'requestId' = ${requestId}`)).limit(1)
+  return !!row
+}
+
+/** Cards created plus notices sent in the last minute, across all visitors (the site-wide load of the demo: each notice makes the phone pull the pass again). */
 async function actionsLastMinute(tenantId: string): Promise<number> {
   const since = new Date(Date.now() - 60_000).toISOString()
   const [r] = await db.select({
     cards: sql<number>`(select count(*) from loyalty_cards where tenant_id = ${tenantId} and created_at > ${since}::timestamp)::int`,
-    moves: sql<number>`(select count(*) from loyalty_transactions where tenant_id = ${tenantId} and created_at > ${since}::timestamp)::int`,
+    notices: sql<number>`(select count(*) from audit_log where tenant_id = ${tenantId} and event_type = 'demo_notice' and created_at > ${since}::timestamp)::int`,
   }).from(sql`(select 1) as one`)
-  return (r?.cards ?? 0) + (r?.moves ?? 0)
+  return (r?.cards ?? 0) + (r?.notices ?? 0)
+}
+
+async function installOf(ex: Pick<typeof db, 'select'>, card: Card) {
+  const [reg] = await ex.select({ n: sql<number>`count(*)::int` }).from(applePassRegistrations).where(eq(applePassRegistrations.cardId, card.id))
+  return demoInstallState({ appleDevices: reg?.n ?? 0, googleLinkOpened: card.googleLinkOpenedAt !== null, googleHasUsers: card.googleHasUsers })
 }
 
 async function cardView(card: Card, demo: Demo, ex: Pick<typeof db, 'select'> = db) {
   const goal = demo.program.rewardThreshold as number
+  const ppv = demo.program.pointsPerVisit || 1
+  // One after another: inside a transaction everything goes through its single connection.
   const counts = await movementCounts(ex, card.id)
-  const [reg] = await ex.select({ n: sql<number>`count(*)::int` }).from(applePassRegistrations).where(eq(applePassRegistrations.cardId, card.id))
-  const install = demoInstallState({ appleDevices: reg?.n ?? 0, googleLinkOpened: card.googleLinkOpenedAt !== null, googleHasUsers: card.googleHasUsers })
+  const notices = await noticeCounts(ex, card.id)
+  const install = await installOf(ex, card)
   const prizeReady = card.points >= goal
+  const room = notices.noticesTotal < DEMO_MAX_NOTICES_PER_CARD
+  const settings = resolveNotifications(demo.program.notifications)
   return {
     cardId: card.id,
     points: card.points,
     goal,
     prizeReady,
+    /** Prizes earned and not redeemed yet. */
+    prizes: Math.floor(card.points / goal),
     rewardDescription: demo.program.rewardDescription,
-    canVisit: !prizeReady && counts.stamps < DEMO_MAX_STAMPS,
+    canVisit: !prizeReady && room && counts.earned + ppv <= demoMaxEarned(goal),
+    /** "Ganar mi premio" fills up to the next multiple of the goal; this is how many stamps it would add. */
+    winAdd: winAmount(card.points, goal),
+    canWin: room && counts.earned + winAmount(card.points, goal) <= demoMaxEarned(goal),
     canRedeem: prizeReady && canRedeem(counts.redeems),
-    stampsLeft: Math.max(0, DEMO_MAX_STAMPS - counts.stamps),
+    stampsLeft: Math.max(0, demoMaxEarned(goal) - counts.earned),
+    prizesLeft: Math.max(0, DEMO_MAX_PRIZES - Math.floor(counts.earned / goal)),
     redeemsLeft: Math.max(0, DEMO_MAX_REDEEMS - counts.redeems),
     installed: install.installed,
     iphone: install.iphone,
     android: install.android,
-    // Hint for the page only (Android may not make a sound from the 4th notice of the day); never refuses anything.
-    androidMaySkipSound: androidMaySkipSound(counts.recent),
+    /** Simulated notices: once flags, offers left, and the days of the program's "Te extrañamos" (shown in the page). */
+    notices: {
+      birthday: { used: notices.birthday > 0, canSend: room && notices.birthday === 0 },
+      inactive: { used: notices.inactive > 0, canSend: room && notices.inactive === 0, days: settings.inactive.days },
+      offer: { sent: notices.offer, left: Math.max(0, DEMO_MAX_OFFERS - notices.offer), canSend: room && notices.offer < DEMO_MAX_OFFERS },
+    },
+    /** Notices already sent to this card in the last 24 h and the ones with sound Google still allows today (Android only shows it). */
+    noticesLast24h: notices.last24h,
+    soundsLeft: soundsLeft(notices.last24h),
+    androidMaySkipSound: androidMaySkipSound(notices.last24h),
     expiresAt: card.demoExpiresAt,
     minutesLeft: card.demoExpiresAt ? minutesLeft(card.demoExpiresAt) : 0,
     // Wallet links, so a second device (the phone opening the page from the QR) can add this same card.
@@ -218,6 +277,14 @@ export async function loyaltyDemoRoutes(app: FastifyInstance) {
     return cardView(card, demo)
   })
 
+  const MSG = {
+    tooFast: 'Espera unos segundos antes del siguiente aviso.',
+    noVisits: 'Ya probaste todas las visitas de esta tarjeta de prueba. Crea otra tarjeta para seguir.',
+    noPrizes: 'Ya ganaste los 3 premios que permite esta tarjeta de prueba. Canjea los que tengas o crea otra tarjeta.',
+    noNotices: 'Esta tarjeta de prueba ya recibió todos los avisos que permite la demo. Crea otra tarjeta para seguir.',
+    notInstalled: 'Agrega la tarjeta a tu celular primero.',
+  }
+
   app.post('/api/public/demo/cards/:id/visit', { config: { rateLimit: DEMO_ACTION_RATE } }, async (request, reply) => {
     const pre = precheck(request, reply)
     if (!pre) return
@@ -233,16 +300,109 @@ export async function loyaltyDemoRoutes(app: FastifyInstance) {
         return { status: 409, body: { error: 'Ya completaste tus sellos. Toca "Canjear premio".', ...(await cardView(card, demo, tx)) } }
       }
       const counts = await movementCounts(tx, card.id)
-      const decision = canStamp({ stamps: counts.stamps, lastVisitAt: counts.lastVisitAt })
+      const notices = await noticeCounts(tx, card.id)
+      const decision = canStamp({ earned: counts.earned, goal, pointsPerVisit: demo.program.pointsPerVisit || 1, noticesTotal: notices.noticesTotal, lastNoticeAt: notices.lastNoticeAt })
       if (!decision.ok) {
-        return decision.reason === 'max_stamps'
-          ? { status: 409, body: { error: 'Ya probaste todas las visitas de esta tarjeta de prueba. Crea otra tarjeta para seguir.', ...(await cardView(card, demo, tx)) } }
-          : { status: 429, body: { error: 'Espera unos segundos antes de la siguiente visita.', retryAfterMs: decision.retryAfterMs ?? 3000 } }
+        if (decision.reason === 'too_fast') return { status: 429, body: { error: 'Espera unos segundos antes de la siguiente visita.', retryAfterMs: decision.retryAfterMs ?? 3000 } }
+        return { status: 409, body: { error: decision.reason === 'max_points' ? MSG.noVisits : MSG.noNotices, ...(await cardView(card, demo, tx)) } }
       }
       const done = await addStamp(tx, card, demo.program, { at: new Date(), userId: demo.systemUserId, note: 'Demo' })
+      await recordNotice(tx, demo, card.id, done.prizeEarned ? 'prize' : 'visit')
       return { status: 200, body: { ...(await cardView(done.updated, demo, tx)), earned: done.earned, prizeEarnedNow: done.prizeEarned }, push: { cardId: card.id, prizeEarned: done.prizeEarned } }
     })
     if (out.push) pushDispatcher.updateCard(out.push.cardId, undefined, { prizeEarned: out.push.prizeEarned, earned: true })
+    reply.header('Cache-Control', 'no-store')
+    return reply.code(out.status).send(out.body)
+  })
+
+  // "Ganar mi premio": fills the card up to the NEXT multiple of the goal with the same addStamp the scanner uses (one movement per
+  // stamp, in order, so the last one is the one that crosses the goal) and sends ONE notice: the prize one, like a real store does on the
+  // visit that completes the goal. No visit notice per stamp.
+  app.post('/api/public/demo/cards/:id/win', { config: { rateLimit: DEMO_ACTION_RATE } }, async (request, reply) => {
+    const pre = precheck(request, reply)
+    if (!pre) return
+    const parsed = winSchema.safeParse(request.body)
+    if (!parsed.success) return reply.code(400).send({ error: 'Solicitud inválida' })
+    const { requestId } = parsed.data
+    const demo = await loadDemo()
+    if (!demo) return unavailable(reply)
+    if (!(await peekCard(reply, demo, pre))) return
+    if (demoOverloaded(await actionsLastMinute(demo.tenant.id))) return busy(reply)
+    const out = await db.transaction(async (tx) => {
+      const card = await lockCard(tx, demo, pre.id)
+      if (!card) return { status: 410, body: GONE_BODY }
+      if (await alreadyDone(tx, card.id, requestId)) return { status: 200, body: { ...(await cardView(card, demo, tx)), won: true, replay: true } }
+      const goal = demo.program.rewardThreshold as number
+      const counts = await movementCounts(tx, card.id)
+      const notices = await noticeCounts(tx, card.id)
+      const decision = canWin({ points: card.points, goal, earned: counts.earned, noticesTotal: notices.noticesTotal, lastNoticeAt: notices.lastNoticeAt })
+      if (!decision.ok) {
+        if (decision.reason === 'too_fast') return { status: 429, body: { error: MSG.tooFast, retryAfterMs: decision.retryAfterMs ?? 3000 } }
+        return { status: 409, body: { error: decision.reason === 'max_points' ? MSG.noPrizes : MSG.noNotices, ...(await cardView(card, demo, tx)) } }
+      }
+      // Each stamp is one addStamp. Distinct timestamps keep their order: the pass reads the LAST movement to choose its notice.
+      const ppv = Math.max(1, demo.program.pointsPerVisit || 1)
+      const stamps = Math.ceil(decision.add / ppv)
+      const base = Date.now()
+      let current = card
+      let prizeEarned = false
+      for (let i = 0; i < stamps; i++) {
+        const done = await addStamp(tx, current, demo.program, { at: new Date(base + i), userId: demo.systemUserId, note: 'Demo: ganar premio' })
+        current = done.updated
+        prizeEarned = prizeEarned || done.prizeEarned
+      }
+      await recordNotice(tx, demo, card.id, 'prize', { requestId })
+      return { status: 200, body: { ...(await cardView(current, demo, tx)), won: true, added: decision.add, replay: false }, push: { cardId: card.id, prizeEarned } }
+    })
+    if (out.push) pushDispatcher.updateCard(out.push.cardId, undefined, { prizeEarned: out.push.prizeEarned, earned: true })
+    reply.header('Cache-Control', 'no-store')
+    return reply.code(out.status).send(out.body)
+  })
+
+  // Simulated notices. They need no real data (no birthday is asked or saved, the last visit does not change) and write nothing the
+  // worker reads (no loyalty_notice_log): they only send the text to this card, through the same last step the real ones use.
+  app.post('/api/public/demo/cards/:id/notice', { config: { rateLimit: DEMO_ACTION_RATE } }, async (request, reply) => {
+    const pre = precheck(request, reply)
+    if (!pre) return
+    const parsed = noticeSchema.safeParse(request.body)
+    if (!parsed.success) return reply.code(400).send({ error: 'Solicitud inválida' })
+    const { kind, requestId } = parsed.data
+    const demo = await loadDemo()
+    if (!demo) return unavailable(reply)
+    const peeked = await peekCard(reply, demo, pre)
+    if (!peeked) return
+    // A card that is not on a phone yet: nothing would arrive (the server sends to installed cards only).
+    if ((await installOf(db, peeked)).installed === 'no') return reply.code(409).send({ error: MSG.notInstalled, notInstalled: true })
+    if (demoOverloaded(await actionsLastMinute(demo.tenant.id))) return busy(reply)
+    const out = await db.transaction(async (tx) => {
+      const card = await lockCard(tx, demo, pre.id)
+      if (!card) return { status: 410, body: GONE_BODY }
+      if (await alreadyDone(tx, card.id, requestId)) return { status: 200, body: { ...(await cardView(card, demo, tx)), sent: kind, replay: true } }
+      const notices = await noticeCounts(tx, card.id)
+      const decision = canSendNotice(kind as SimulatedKind, { earned: 0, ...notices }, new Date())
+      if (!decision.ok) {
+        if (decision.reason === 'too_fast') return { status: 429, body: { error: MSG.tooFast, retryAfterMs: decision.retryAfterMs ?? 3000 } }
+        const error = decision.reason === 'already'
+          ? (kind === 'birthday' ? 'Ya probaste el aviso de cumpleaños con esta tarjeta.' : 'Ya probaste el aviso de "Te extrañamos" con esta tarjeta.')
+          : decision.reason === 'max_offers' ? 'Ya probaste todas las ofertas de ejemplo de esta tarjeta.' : MSG.noNotices
+        return { status: 409, body: { error, ...(await cardView(card, demo, tx)) } }
+      }
+      const goal = demo.program.rewardThreshold as number
+      const settings = resolveNotifications(demo.program.notifications)
+      const ctx = { customerName: card.customerName, businessName: demo.tenant.name, points: card.points, rewardThreshold: goal, rewardDescription: demo.program.rewardDescription }
+      // The program's own texts (even if the program has that notice switched off: the demo exists to show it).
+      const text = kind === 'offer'
+        ? renderCampaignMessage(DEMO_OFFERS[decision.variant ?? 0], ctx)
+        : renderNotification(settings[kind === 'birthday' ? 'birthday' : 'inactive'].message, ctx)
+      await recordNotice(tx, demo, card.id, kind, { variant: decision.variant, requestId })
+      return { status: 200, body: { ...(await cardView(card, demo, tx)), sent: kind, replay: false }, send: { cardId: card.id, text, offer: kind === 'offer' } }
+    })
+    if (out.send) {
+      // After the commit and without waiting, like the visit notice. Birthday and last visit: the last step of deliverNotice ("Último aviso"
+      // in Apple, addMessage in Google). Offer: the per-card step of a campaign (the offer is saved on the card and sent).
+      const { cardId, text, offer } = out.send
+      setImmediate(() => { void (offer ? sendCardUpdate(cardId, text) : sendCardUpdate(cardId, undefined, { noticeText: text })) })
+    }
     reply.header('Cache-Control', 'no-store')
     return reply.code(out.status).send(out.body)
   })
@@ -271,6 +431,7 @@ export async function loyaltyDemoRoutes(app: FastifyInstance) {
       }
       const done = await redeemPrize(tx, card, demo.program, { userId: demo.systemUserId, requestId })
       if (!done) return { status: 409, body: { error: 'Aún no completas tus sellos.', ...(await cardView(card, demo, tx)) } }
+      await recordNotice(tx, demo, card.id, 'redeem')
       return { status: 200, body: { ...(await cardView(done.updated, demo, tx)), redeemed: true, replay: false }, push: card.id }
     })
     let out: Awaited<ReturnType<typeof run>>
