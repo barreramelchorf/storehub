@@ -759,6 +759,19 @@ function CampaignsTab({ token }: { token: string }) {
   const activePrograms = (programs ?? []).filter((p: any) => p.active)
   // Auto-select when there's exactly one program.
   const effectiveProgramId = programId || (activePrograms.length === 1 ? activePrograms[0].id : '')
+  const { data: info } = useQuery({
+    queryKey: ['tenant-config'],
+    queryFn: () => api('/api/public/info', { token }),
+  })
+  const selectedProgram = activePrograms.find((p: any) => p.id === effectiveProgramId)
+  // Same example card as the notices section, so the preview reads the same way.
+  const example = {
+    customerName: 'Ana López',
+    businessName: info?.config?.meta?.title || info?.name || 'Tu negocio',
+    points: Math.max(0, Math.min(selectedProgram?.rewardThreshold || 3, 3)),
+    rewardThreshold: selectedProgram?.rewardThreshold || null,
+    rewardDescription: selectedProgram?.rewardDescription || null,
+  }
   const { data: audience } = useQuery<{ reachable: number; total: number }>({
     queryKey: ['loyalty-campaign-audience', effectiveProgramId],
     queryFn: () => api(`/api/admin/loyalty/campaigns/audience?program=${effectiveProgramId}`, { token }),
@@ -794,6 +807,16 @@ function CampaignsTab({ token }: { token: string }) {
           placeholder="Ej. 2x1 en cafés hoy 🎉"
           className="w-full border border-gray-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-gray-400"
         />
+        <p className="text-xs text-gray-400 mt-1">
+          Puedes usar{' '}
+          {NOTIFICATION_VARIABLES.map((v, i) => (
+            <span key={v.key} title={v.help}><code className="text-gray-600">{v.key}</code>{i < NOTIFICATION_VARIABLES.length - 1 ? ', ' : '.'}</span>
+          ))}{' '}
+          Cada cliente recibe su texto: {'{nombre}'} es el primer nombre registrado.
+        </p>
+        {/\{\w+\}/.test(message) && (
+          <p className="text-xs text-gray-400 mt-1">Ejemplo: <span className="text-gray-600">{renderNotification(message, example)}</span></p>
+        )}
         <div className="flex items-center justify-between mt-2">
           <span className="text-xs text-gray-400">{message.length}/200</span>
           <button

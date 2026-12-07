@@ -65,7 +65,10 @@ describe('campañas: solo a tarjetas instaladas, enviadas por el worker', () => 
 
   it('el worker la envía: solo las instaladas reciben la actualización; todas guardan la oferta', async () => {
     const before = await updatedAt([...installed, ...notInstalled])
-    const message = `Oferta e2e ${crypto.randomUUID().slice(0, 8)}`
+    const tag = crypto.randomUUID().slice(0, 8)
+    const names = ['Ana López', 'Beto Ruiz', 'Carla Díaz Mora', 'Dani', 'Eva Paz']
+    for (const [k, id] of [...installed, ...notInstalled].entries()) await sql`update loyalty_cards set customer_name = ${names[k]} where id = ${id}`
+    const message = `{nombre}, oferta e2e ${tag} {desconocida}`
     const r = await as(world().a).post('/api/admin/loyalty/campaigns', { message, programId })
     expect(r.status).toBe(201)
     let c: any
@@ -81,8 +84,10 @@ describe('campañas: solo a tarjetas instaladas, enviadas por el worker', () => 
     const after = await updatedAt([...installed, ...notInstalled])
     for (const id of installed) expect(after[id]).toBeGreaterThan(before[id])
     for (const id of notInstalled) expect(after[id]).toBe(before[id])
-    const offers = await sql`select current_offer from loyalty_cards where id in ${sql([...installed, ...notInstalled])}`
-    expect(offers.every((o) => o.current_offer === message)).toBe(true)
+    // Personalized per card ({nombre} = first word of the name), unknown {words} stay as typed; saved on every card.
+    const offers = await sql`select customer_name, current_offer from loyalty_cards where id in ${sql([...installed, ...notInstalled])}`
+    for (const o of offers) expect(o.current_offer).toBe(`${o.customer_name.split(' ')[0]}, oferta e2e ${tag} {desconocida}`)
+    expect(c.message).toBe(message) // the campaign keeps the template
   })
 
   it('un envío interrumpido continúa después de la última tarjeta enviada (no repite)', async () => {

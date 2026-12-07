@@ -2,8 +2,10 @@
  * Mass pass updates, run by the worker (jobs loyalty-campaign-send and loyalty-program-refresh).
  *
  * Campaign send:
- *  - The offer text is saved on EVERY active card of the program in one UPDATE, so a customer who installs or
- *    recovers the card later sees the current offer (the pass is built from the card at download time).
+ *  - The message may use the notice variables ({nombre}, {negocio}, {progreso}, {faltan}, {premio}). It is rendered
+ *    ONCE per card when the send starts and saved on EVERY active card of the program, so a customer who installs or
+ *    recovers the card later sees their offer. It is never re-rendered: iOS notifies whenever the offer text changes,
+ *    so an offer with {faltan} recomputed on each visit would notify the campaign again with every stamp.
  *  - Pushes/messages only go to reachable cards (install-state.ts): an iPhone registered, or Android not ruled out.
  *  - Cards go in id order; after each batch the progress and the last card id are saved. A retry (worker restart,
  *    deploy) continues after that card, so customers are not notified twice (at most the batch that was in flight).
@@ -11,7 +13,8 @@
  *    offer of a newer one halfway through.
  */
 import { db, loyaltyCards, loyaltyCampaigns } from '@storehub/db'
-import { and, asc, eq, gt, sql } from 'drizzle-orm'
+import { renderNotification } from '@storehub/schemas'
+import { and, asc, eq, gt, inArray, sql } from 'drizzle-orm'
 import { getRateConfig } from './config.js'
 import { reachableSql } from './install-state-sql.js'
 import { sendCardUpdate } from './push-dispatcher.js'
@@ -25,6 +28,36 @@ export async function countReachable(programId: string): Promise<{ reachable: nu
     reachable: sql<number>`(count(*) filter (where ${reachableSql()}))::int`,
   }).from(loyaltyCards).where(and(eq(loyaltyCards.programId, programId), eq(loyaltyCards.status, 'active')))
   return { reachable: row?.reachable ?? 0, total: row?.total ?? 0 }
+}
+
+/** Campaign text for one card: the notice variables filled in, capped at the campaign limit (200). */
+export const CAMPAIGN_MESSAGE_MAX = 200
+export function renderCampaignMessage(template: string, ctx: Parameters<typeof renderNotification>[1]): string {
+  return renderNotification(template, ctx).slice(0, CAMPAIGN_MESSAGE_MAX)
+}
+
+type CampaignRow = typeof loyaltyCampaigns.$inferSelect
+async function campaignContext(campaign: CampaignRow) {
+  const program = await db.query.loyaltyPrograms.findFirst({ where: (p, { eq }) => eq(p.id, campaign.programId) })
+  const tenant = await db.query.tenants.findFirst({ where: (t, { eq }) => eq(t.id, campaign.tenantId), columns: { name: true } })
+  return { businessName: tenant?.name ?? program?.name ?? '', rewardThreshold: program?.rewardThreshold ?? null, rewardDescription: program?.rewardDescription ?? null }
+}
+
+/** Render and save the campaign text on every active card of the program (in pages, one UPDATE per page). */
+async function saveRenderedOffers(campaign: CampaignRow) {
+  const base = await campaignContext(campaign)
+  let after: string | null = null
+  for (;;) {
+    const page: Array<{ id: string; customerName: string; points: number }> = await db.select({ id: loyaltyCards.id, customerName: loyaltyCards.customerName, points: loyaltyCards.points })
+      .from(loyaltyCards)
+      .where(and(eq(loyaltyCards.programId, campaign.programId), eq(loyaltyCards.status, 'active'), ...(after ? [gt(loyaltyCards.id, after)] : [])))
+      .orderBy(asc(loyaltyCards.id)).limit(500)
+    if (page.length === 0) return
+    const values = sql.join(page.map((c) => sql`(${c.id}::uuid, ${renderCampaignMessage(campaign.message, { ...base, customerName: c.customerName, points: c.points })})`), sql`, `)
+    await db.execute(sql`update loyalty_cards as c set current_offer = v.offer from (values ${values}) as v(id, offer) where c.id = v.id`)
+    after = page[page.length - 1].id
+    if (page.length < 500) return
+  }
 }
 
 async function reachableBatch(programId: string, after: string | null, limit: number): Promise<string[]> {
@@ -49,8 +82,7 @@ export async function processCampaign(campaignId: string, opts: { shouldStop?: (
   if (!campaign || campaign.status === 'sent' || campaign.status === 'failed') return 'done'
 
   if (campaign.status === 'pending') {
-    await db.update(loyaltyCards).set({ currentOffer: campaign.message })
-      .where(and(eq(loyaltyCards.programId, campaign.programId), eq(loyaltyCards.status, 'active')))
+    await saveRenderedOffers(campaign)
     const { reachable } = await countReachable(campaign.programId)
     await db.update(loyaltyCampaigns).set({ status: 'sending', targetCount: reachable, sentCount: 0, cursorCardId: null })
       .where(eq(loyaltyCampaigns.id, campaignId))
@@ -62,7 +94,11 @@ export async function processCampaign(campaignId: string, opts: { shouldStop?: (
     if (opts.shouldStop?.()) return 'stopped'
     const batch = await reachableBatch(campaign.programId, cursor, pushRateMax)
     if (batch.length === 0) break
-    await Promise.all(batch.map((id) => sendCardUpdate(id, campaign.message)))
+    // Each card gets the text saved for it; a card created after the send started has none yet: render it now.
+    const offers = await db.select({ id: loyaltyCards.id, offer: loyaltyCards.currentOffer, customerName: loyaltyCards.customerName, points: loyaltyCards.points })
+      .from(loyaltyCards).where(inArray(loyaltyCards.id, batch))
+    const base = offers.some((o) => !o.offer) ? await campaignContext(campaign) : null
+    await Promise.all(offers.map((o) => sendCardUpdate(o.id, o.offer || renderCampaignMessage(campaign.message, { ...base!, customerName: o.customerName, points: o.points }))))
     sent += batch.length
     cursor = batch[batch.length - 1]
     await db.update(loyaltyCampaigns).set({ sentCount: sent, cursorCardId: cursor }).where(eq(loyaltyCampaigns.id, campaignId))
