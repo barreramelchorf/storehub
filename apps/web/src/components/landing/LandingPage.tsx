@@ -21,7 +21,7 @@ const SHOTS = {
 const FEATURES: Array<{ title: string; text: string; shots: Shot[]; wide?: boolean }> = [
   {
     title: 'La tarjeta vive en el celular de tu cliente',
-    text: 'Se agrega a Apple Wallet o Google Wallet con un toque. No instalan ninguna app y no se les pierde la tarjeta de cartón. Tú pones tus colores y tu premio.',
+    text: 'Se agrega a Apple Wallet o Google Wallet con un toque. No instalan ninguna app y no se les pierde la tarjeta de cartón. Tú pones tus colores, tu logo y tu premio.',
     shots: [SHOTS.apple, SHOTS.google],
   },
   {
@@ -51,7 +51,6 @@ const FEATURES: Array<{ title: string; text: string; shots: Shot[]; wide?: boole
 
 const SOON = [
   { title: 'Más tipos de tarjeta', text: 'Además de sellos: cupones, tarjetas de regalo, cashback y descuentos.' },
-  { title: 'Tu logo, bien recortado', text: 'Sube el logo de tu negocio y ajústalo para que se vea bien en la tarjeta.' },
 ]
 
 const STEPS = [
