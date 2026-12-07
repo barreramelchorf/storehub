@@ -90,6 +90,23 @@ export function nextNoticeValue(previous: string | null | undefined, text: strin
   return previous === text ? `${text}\u200B` : text
 }
 
+/**
+ * {nombre}: the first word of the registered name, shown with a capital initial when it was typed all in capitals or
+ * all in lower case ("ANA" / "ana" → "Ana", imports from other systems). A mixed-case name is left as typed
+ * ("McDonald", "JoAnn"). Each part of a hyphenated name too ("ana-maría" → "Ana-María"). Display only: the stored
+ * name does not change.
+ */
+export function displayFirstName(fullName: string): string {
+  const first = fullName.trim().split(/\s+/)[0] || fullName.trim()
+  const fix = (w: string) => {
+    const lower = w.toLocaleLowerCase('es-MX')
+    const upper = w.toLocaleUpperCase('es-MX')
+    if (w !== lower && w !== upper) return w
+    return lower.charAt(0).toLocaleUpperCase('es-MX') + lower.slice(1)
+  }
+  return first.split('-').map(fix).join('-')
+}
+
 /** Replace the {variables} of a message with the card's data. Unknown {words} stay as typed. */
 export function renderNotification(template: string, ctx: NotificationContext): string {
   const state = stampState(ctx.points, ctx.rewardThreshold)
@@ -98,7 +115,7 @@ export function renderNotification(template: string, ctx: NotificationContext): 
   const unit = (n: number) => (stamps ? (n === 1 ? 'sello' : 'sellos') : (n === 1 ? 'punto' : 'puntos'))
   const left = progress ? progress.threshold - progress.current : 0
   const values: Record<string, string> = {
-    nombre: ctx.customerName.trim().split(/\s+/)[0] || ctx.customerName.trim(),
+    nombre: displayFirstName(ctx.customerName),
     negocio: ctx.businessName,
     progreso: progress ? `${progress.current} de ${progress.threshold} ${unit(progress.threshold)}` : `${ctx.points} ${unit(ctx.points)}`,
     faltan: progress ? `${left} ${unit(left)}` : '',

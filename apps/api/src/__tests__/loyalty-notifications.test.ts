@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { resolveNotifications, renderNotification, nextNoticeValue, DEFAULT_NOTIFICATIONS, loyaltyProgramSchema } from '@storehub/schemas'
+import { resolveNotifications, renderNotification, nextNoticeValue, DEFAULT_NOTIFICATIONS, loyaltyProgramSchema, displayFirstName } from '@storehub/schemas'
 
 const ctx = { customerName: 'Ana López', businessName: 'Café Demo', points: 3, rewardThreshold: 10, rewardDescription: 'Café gratis' }
 
@@ -39,5 +39,16 @@ describe('avisos de lealtad', () => {
     expect(second.trim()).toBe('Gracias\u200B'.trim())
     expect(nextNoticeValue(second, 'Gracias')).toBe('Gracias')
     expect(nextNoticeValue('Llevas 3', 'Llevas 4')).toBe('Llevas 4')
+  })
+  it('{nombre}: ANA y ana salen como Ana; un nombre con mayúsculas mezcladas se respeta', () => {
+    expect(displayFirstName('ANA LÓPEZ')).toBe('Ana')
+    expect(displayFirstName('ana lópez')).toBe('Ana')
+    expect(displayFirstName('ÁNGEL')).toBe('Ángel')
+    expect(displayFirstName('éRIKA')).toBe('éRIKA') // mixed case: left as typed
+    expect(displayFirstName('McDonald Ruiz')).toBe('McDonald')
+    expect(displayFirstName('ana-maría paz')).toBe('Ana-María')
+    expect(displayFirstName('Fernando Barrera Melchor')).toBe('Fernando')
+    expect(displayFirstName('  ñoño ')).toBe('Ñoño')
+    expect(renderNotification('¡Hola, {nombre}!', { ...ctx, customerName: 'JOSÉ PÉREZ' })).toBe('¡Hola, José!')
   })
 })
