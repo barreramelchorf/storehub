@@ -1,6 +1,6 @@
 # Tipos de tarjeta de lealtad (cupón, cashback, regalo, descuento)
 
-Estado: **decisiones cerradas (sección 10). Partes 1 a 4 (base + regalo, cashback, cupón, descuento) construidas, en revisión** (2026-12-07). Partes 5 (vencimiento de saldo) y 6 (importación con saldo) pendientes.
+Estado: **decisiones cerradas (sección 10). Partes 1 a 5 construidas, listas para revisión de la sesión integradora** (2026-12-07). La parte 6 (importación con saldo desde WonCards) queda fuera: Fernando confirmó que no hace falta migrar saldos. Entrega: sección 16.
 Rama: `feat/loyalty-card-types`. Origen: gap G1 de `analisis-loyalty-vs-woncards.md` (sección 1.1).
 
 ## 1. Alcance
@@ -219,7 +219,7 @@ Regla del dueño: listados antes de proponer. Marcados con su resolución.
 3. **Cupón.** Canje de un uso, vigencia, tope, pase.
 4. **Descuento.** Pase y pantalla del escáner, registro de uso.
 5. **Vencimiento y aviso previo** (solo si D2 lo activa) y job `expire`.
-6. **Importación con `saldo`** y reporte/CSV de movimientos de dinero si hace falta.
+6. ~~Importación con `saldo`~~: fuera de alcance (no hace falta migrar saldos de WonCards, 2026-12-07).
 
 ## 9. Decisiones que necesito de Fernando
 
@@ -304,3 +304,73 @@ Ajuste respecto al diseño: la operación de gasto no usa `purchase_cents` ni `p
   % de cashback; se agregó también para la oferta del cupón, que antes no re-emitía).
 - Avisos: «Al registrar un uso» (apagado por defecto), cumpleaños y última visita (no a descuentos vencidos). Variables `{descuento}`, `{vence}`.
 - `OPERATE_IP_LIMIT_MAX` (default 120, igual que antes) solo se sube en el `docker-compose.yml` local, como `ENROLL_IP_LIMIT_MAX`.
+
+## 15. Parte 5 construida: vencimiento del saldo (2026-12-07)
+
+- Regla por programa (regalo y cashback): `typeConfig.expiresMonths` (null = no vence, el default; 1..120 meses después de la última
+  carga). Toda entrada de dinero (venta, recarga, cashback) renueva la fecha de toda la tarjeta (P1). Sin regla: la carga conserva la
+  fecha de la tarjeta, salvo una ya pasada, que se quita (el dinero nuevo no vence).
+- Activar o acortar la regla con tarjetas con saldo: el servidor responde 409 `code: 'EXPIRY_CONFIRMATION'` y el panel muestra el
+  `ConfirmDialog` rojo con la advertencia legal; solo se guarda con `confirmExpiryChange: true`. Alargarla o quitarla no pregunta.
+- Vencer: `expireIfDue` en `movements.ts` (movimiento `expire`, sin usuario; auditoría cuando lo dispara la operación de alguien). Toda
+  operación de dinero la llama primero con la tarjeta bloqueada, así un saldo viejo nunca se gasta ni se revive con una carga, y la
+  pasada periódica (`balance-expiry.ts`, en el mismo tick del worker que los avisos) vence las tarjetas que nadie usa. Gastar o revertir
+  con la fecha pasada: 409. Comprar con cashback sin usar saldo sí se puede (el saldo viejo vence primero; el cashback nuevo renueva).
+- Aplicar a tarjetas ya entregadas (P2): `GET|POST /api/admin/loyalty/programs/:id/expiry` (vista previa, lista, aplicar) y `.../cancel`.
+  Solo tarjetas con saldo, activas o bloqueadas, sin fecha anterior. Mínimo hoy + 30 días; bajo responsabilidad (`ENTIENDO`) desde
+  mañana, nunca hoy. Programa bloqueado al aplicar; un doble clic responde con la primera aplicación (auditoría). Cada cliente afectado
+  recibe un aviso por la cola de avisos programados (no por campaña, que llegaría también a tarjetas en $0); cancelar manda otro.
+- Aviso previo: `notifications.expiring` (encendido por defecto en tarjetas de saldo, 7 días antes, `{saldo}`, `{vence}`), una vez por
+  tarjeta y fecha de vencimiento.
+- Pase: «VENCE» como texto mientras haya saldo y la fecha no haya pasado. **Sin** `expirationDate` / `validTimeInterval`: el saldo se
+  puede renovar y el pase no debe irse a "vencidos" y volver.
+- Migración 0042: el `CHECK` de `loyalty_notice_log.kind` acepta `expiring`, `expiry_applied`, `expiry_cancelled`.
+
+## 16. Entrega para la sesión integradora (2026-12-07)
+
+Rama `feat/loyalty-card-types` (worktree `/Users/fernando/Code/storehub-tipos`), al día con `origin/main` (incluye logo y `a7ea123`).
+Sin push. Un commit por parte, archivos agregados por nombre.
+
+**Migraciones** (a mano, idempotentes, corridas dos veces en Compose): 0040 (valores del enum `loyalty_tx_type`, archivo propio), 0041
+(columnas nuevas con default o null), 0042 (`CHECK` de tipos de aviso). Consultas para producción antes de desplegar, todas deben dar 0:
+`select count(*) from loyalty_programs where card_type <> 'stamps'` (después de 0041) y
+`select count(*) from loyalty_notice_log where kind not in ('birthday', 'inactive')` (antes de 0042).
+
+**Lo que toca fuera de lealtad:** `lib/rate-limits.ts` (`GENERAL_IP_LIMIT_MAX`, `ENROLL_IP_LIMIT_MAX`, `OPERATE_IP_LIMIT_MAX`, mismos
+valores por defecto que antes (600/min, 60/h, 120/min); solo `docker-compose.yml` local los sube para la suite e2e; el cluster no los define), `docker-compose.yml`, `server.ts` (registra
+`routes/loyalty-balance.ts`), `worker.ts` y `scripts/notices-tick.ts` (llaman la pasada de vencimiento). **No se tocó** `sales.ts`,
+`point.ts`, `pos*.ts` ni la página del POS (lo pendiente para lealtad + POS está en `TECH_DEBT.md`).
+
+**Quién usa lo que cambió (revisado):** escáner de Lealtad (`/scan`, `/operate`), panel (programas, tarjetas, detalle, campañas, avisos),
+páginas públicas (registro, cartel QR, recuperación, «Entregar tarjeta»), web service de Apple y PATCH de Google (`pass-builder`,
+`apple-pass`, `google-pass`), worker (campañas, avisos programados, re-emisión de programa, vencimiento), POS (`pos.ts` sigue llamando
+`addStamp`, que no cambió; una tarjeta de otro tipo ligada a una venta recibe un sello sin efecto y sin aviso: ver TECH_DEBT).
+
+**Verificado (Docker Compose con imagen de producción de API, worker y web):**
+- `npx tsc --noEmit` (API, e2e, web), `pnpm --filter @storehub/api test`, `pnpm --filter @storehub/web test`, build de la web.
+- `pnpm e2e` completo en verde, con 6 archivos nuevos (`loyalty-gift|cashback|coupon|discount|expiry.e2e.test.ts`): dinero en centavos,
+  saldo nunca negativo, misma clave enviada varias veces a la vez, dos cajeros a la vez, otra tienda, tipos cruzados, reversas,
+  anular/borrar, tope de cupones con registros simultáneos, avisos programados con el worker. Para las piezas críticas se quitó el
+  código a propósito y las pruebas fallaron.
+- Pase de sellos idéntico a `main` (Google 256 combinaciones, Apple 128, con certificado de prueba).
+- Navegador: `node scripts/browser-loyalty-card-types.mjs` (puppeteer-core + Chrome, imagen de producción de la web detrás de un
+  proxy local que imita el ingress): sesión admin, cada sección recargada sin quedarse en «Cargando...», salir y entrar como cajero con
+  la API lenta, permisos del cajero, celular con cámara simulada leyendo el QR para los cinco tipos, botones ≥ 40 px, ningún
+  `alert`/`confirm` nativo. Crea su propia tienda y la borra.
+
+**No verificado:** Apple Wallet y Google Wallet reales (avisos, pase inválido, vencimiento nativo del cupón y del descuento, cómo se ve
+un saldo largo en Google); Mercado Pago no aplica. Fiscal (CFDI/IVA de la carga de regalo) y legal (vencimiento) siguen como consulta
+del negocio.
+
+**Supuestos sobre producción:** ningún programa es de otro tipo hoy (Xalli solo sellos); los enlaces viejos de registro sin `program`
+siguen llevando al programa de sellos aunque se agregue uno de regalo (probado); una tienda necesita el add-on multi-programa para
+tener un programa de otro tipo junto al de sellos.
+
+**Por qué los límites configurables:** con las 6 suites nuevas, una corrida completa de `pnpm e2e` (todo desde localhost) pasaba de
+600 peticiones por minuto y Point/ventas respondían 429 según el orden de los archivos (Point no falla: sola pasa siempre). Se
+comprobó en el log de la API (429 en `/api/admin/point/charge` y `/api/admin/sales`). Con los tres valores subidos en Compose, la
+suite completa pasó 3 veces seguidas (244/244).
+
+**Notas para integrar:** `apps/web/tsconfig.tsbuildinfo` está versionado y `tsc` lo modifica (se restauró en cada commit). Dos
+corridas e2e seguidas chocan con el límite de inicio de sesión por IP (ya existía): reiniciar la API entre corridas. Las migraciones
+0040–0042 se pueden renumerar si `main` agrega otras antes.

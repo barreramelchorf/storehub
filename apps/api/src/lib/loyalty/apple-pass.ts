@@ -157,6 +157,9 @@ export async function buildApplePass(data: PassData): Promise<Buffer> {
     pass.primaryFields.push({ key: 'balance', label: 'SALDO', value: formatMoney(data.balanceCents) })
     // Cashback: the rule printed on the card (static text: only a program edit changes it, and that is silent).
     if (data.cashbackPercentBp) pass.secondaryFields.push({ key: 'cashback', label: 'CASHBACK', value: `${formatPercentBp(data.cashbackPercentBp)} de tus compras` })
+    // Balance expiry as text only: the balance can be renewed by a load, so the pass itself never expires (no
+    // expirationDate, which would move the pass to expired passes and back).
+    if (data.balanceExpiresAt) pass.secondaryFields.push({ key: 'expires', label: 'VENCE', value: formatShortDate(data.balanceExpiresAt, process.env.BUSINESS_TIMEZONE ?? 'America/Mexico_City') })
   } else if (state.mode === 'stamps') {
     // The strip shows the stamps; primary fields would be drawn on top of it, so the
     // counter is a secondary field (Apple Watch does not show the strip: the text keeps it).

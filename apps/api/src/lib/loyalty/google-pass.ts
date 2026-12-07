@@ -161,6 +161,10 @@ export function buildObjectPayload(
     textModulesData.push({ id: 'coupon', header: 'Cupón', body: coupon.description })
     if (coupon.expiresAt) textModulesData.push({ id: 'expires', header: 'Vence', body: formatShortDate(coupon.expiresAt, process.env.BUSINESS_TIMEZONE ?? 'America/Mexico_City') })
   }
+  if (money && data.balanceExpiresAt) {
+    // Text only (no validTimeInterval): a load renews the balance, the pass itself does not expire.
+    textModulesData.push({ id: 'expires', header: 'Vence', body: `Tu saldo vence el ${formatShortDate(data.balanceExpiresAt, process.env.BUSINESS_TIMEZONE ?? 'America/Mexico_City')}` })
+  }
   if (money && data.cashbackPercentBp) {
     textModulesData.push({ id: 'cashback', header: 'Cashback', body: `Ganas ${formatPercentBp(data.cashbackPercentBp)} de tus compras en saldo para usar aquí.` })
   }

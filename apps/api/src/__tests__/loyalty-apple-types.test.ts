@@ -103,6 +103,12 @@ describe('pase de Apple (.pkpass firmado con un certificado de prueba)', () => {
     expect(pass.expirationDate).toBeUndefined()
     expect(zipEntry(await buildApplePass({ ...base, cardType: 'discount', balanceCents: 0, points: 3, rewardThreshold: 5, discount: { percentText: '10 %', conditions: '', expiresAt: null } } as any), 'strip.png')).toBeNull()
   })
+  it('saldo con vencimiento: VENCE como texto, sin expirationDate', async () => {
+    const { buildApplePass } = await import('../lib/loyalty/apple-pass.js')
+    const pass = JSON.parse(zipEntry(await buildApplePass({ ...base, cardType: 'gift', balanceCents: 5000, points: 0, balanceExpiresAt: new Date('2027-01-01T05:59:59.999Z') } as any), 'pass.json')!.toString())
+    expect(pass.storeCard.secondaryFields).toEqual([{ key: 'expires', label: 'VENCE', value: '31 dic 2026' }])
+    expect(pass.expirationDate).toBeUndefined()
+  })
   it('sellos: mismos campos que antes (contador, premios, premio en el reverso)', async () => {
     const { buildApplePass } = await import('../lib/loyalty/apple-pass.js')
     const buf = await buildApplePass({ ...base, cardType: 'stamps', balanceCents: 0, points: 3, rewardThreshold: 10, rewardDescription: 'Café' } as any)

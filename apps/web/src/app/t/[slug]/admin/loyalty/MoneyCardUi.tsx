@@ -9,10 +9,19 @@
 import { useState, type ReactNode } from 'react'
 import { api } from '@/lib/api'
 import { useConfirmDialog } from '@/components/ConfirmDialog'
-import { formatMoney, parseMoneyToCents, parseSignedMoneyToCents, amountProblem, cashbackOutcome, formatPercentBp, DEFAULT_GIFT_MAX_OPERATION_CENTS, DEFAULT_CASHBACK_MAX_OPERATION_CENTS } from '@storehub/schemas'
+import { formatMoney, parseMoneyToCents, parseSignedMoneyToCents, amountProblem, cashbackOutcome, formatPercentBp, formatShortDate, DEFAULT_GIFT_MAX_OPERATION_CENTS, DEFAULT_CASHBACK_MAX_OPERATION_CENTS } from '@storehub/schemas'
 
 /** Shown wherever money enters or leaves a gift card (decision D5: the cash drawer is not connected yet). */
 export const CASH_NOTICE = 'El dinero de las tarjetas de regalo no aparece en el corte de caja ni en los reportes de ventas. Si cobras una recarga en efectivo, llévala aparte.'
+
+const TZ = process.env.NEXT_PUBLIC_TIMEZONE ?? 'America/Mexico_City'
+
+/** "Vence el 31 dic 2026" / "El saldo venció el …" under the balance (money cards with an expiry). */
+function BalanceExpiry({ expiresAt }: { expiresAt?: string | null }) {
+  if (!expiresAt) return null
+  const past = new Date(expiresAt).getTime() < Date.now()
+  return <p className={`text-sm mt-1 ${past ? 'text-red-700 font-medium' : 'text-gray-500'}`} data-testid="balance-expiry">{past ? 'El saldo venció el' : 'Vence el'} {formatShortDate(expiresAt, TZ)}</p>
+}
 
 /** Cashback: the balance is a discount the cashier applies by hand, so only the difference is charged. */
 export const CASHBACK_NOTICE = 'El saldo que usa el cliente no se registra en el corte de caja ni en las ventas: cobra solo la diferencia y regístrala como siempre.'
@@ -51,7 +60,7 @@ function MoneyField({ label, value, onChange, hint, signed, autoFocus }: { label
 /** Balance and "Usar saldo" for a scanned gift card. Spending needs the code read from the QR (never a phone lookup). */
 export function GiftScanPanel({ token, result, scannedCode, onUpdated }: {
   token: string
-  result: { card: { customerName: string; balanceCents: number; status: string }; canSpend: boolean; programName?: string; config?: { maxOperationCents?: number } }
+  result: { card: { customerName: string; balanceCents: number; status: string; expiresAt?: string | null }; canSpend: boolean; programName?: string; config?: { maxOperationCents?: number } }
   scannedCode: string | null
   onUpdated: (card: any) => void
 }) {
@@ -97,6 +106,7 @@ export function GiftScanPanel({ token, result, scannedCode, onUpdated }: {
       <p className="text-xs text-gray-400">{result.programName ?? 'Tarjeta de regalo'}</p>
       <p className="text-xs uppercase tracking-wide text-gray-500 mt-3">Saldo</p>
       <p className="text-4xl font-bold text-gray-900" data-testid="gift-balance">{formatMoney(balance)}</p>
+      <BalanceExpiry expiresAt={result.card.expiresAt} />
       {result.card.status !== 'active' && <p className="mt-3 bg-amber-50 text-amber-800 rounded-lg px-3 py-2 text-sm">Esta tarjeta no está activa; no se puede usar el saldo.</p>}
       {done && (
         <p className="mt-3 bg-green-50 text-green-800 rounded-lg px-3 py-2 text-sm font-medium" role="status">
@@ -356,7 +366,7 @@ type CashbackCfg = { percentBp: number; minPurchaseCents: number; maxOperationCe
 /** Register a purchase on a scanned cashback card: the cashier types the total and, optionally, the balance used. */
 export function CashbackScanPanel({ token, result, scannedCode, onUpdated }: {
   token: string
-  result: { card: { customerName: string; balanceCents: number; status: string }; canSpend: boolean; programName?: string; config?: CashbackCfg; recent?: { createdAt: string; type: string; amountCents: number | null; purchaseCents: number | null } | null }
+  result: { card: { customerName: string; balanceCents: number; status: string; expiresAt?: string | null }; canSpend: boolean; programName?: string; config?: CashbackCfg; recent?: { createdAt: string; type: string; amountCents: number | null; purchaseCents: number | null } | null }
   scannedCode: string | null
   onUpdated: (card: any) => void
 }) {
@@ -421,6 +431,7 @@ export function CashbackScanPanel({ token, result, scannedCode, onUpdated }: {
       <p className="text-xs text-gray-400">{result.programName ?? 'Cashback'} · {formatPercentBp(cfg.percentBp)} de cada compra</p>
       <p className="text-xs uppercase tracking-wide text-gray-500 mt-3">Saldo</p>
       <p className="text-4xl font-bold text-gray-900" data-testid="cashback-balance">{formatMoney(balance)}</p>
+      <BalanceExpiry expiresAt={result.card.expiresAt} />
       {result.card.status !== 'active' && <p className="mt-3 bg-amber-50 text-amber-800 rounded-lg px-3 py-2 text-sm">Esta tarjeta no está activa; no se puede registrar la compra.</p>}
       {recentMin !== null && (
         <p className="mt-3 bg-amber-50 text-amber-800 rounded-lg px-3 py-2 text-sm" role="status">

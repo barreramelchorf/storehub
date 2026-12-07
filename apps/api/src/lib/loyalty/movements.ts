@@ -9,7 +9,7 @@
  */
 import { db, loyaltyCards, loyaltyTransactions, auditLog } from '@storehub/db'
 import { and, eq, gte, isNotNull, lte, sql } from 'drizzle-orm'
-import { earnedPrizeNow, formatMoney, MAX_MONEY_BALANCE_CENTS } from '@storehub/schemas'
+import { earnedPrizeNow, formatMoney, formatShortDate, MAX_MONEY_BALANCE_CENTS } from '@storehub/schemas'
 import { canEarnToday, countScansOnBusinessDay } from './scan-logic.js'
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0]
@@ -78,8 +78,10 @@ export async function redeemPrize(tx: Tx, card: Card, program: Program, o: { use
 /** Largest balance a card can hold ($1,000,000.00): keeps the integer column far from overflowing. */
 export const MAX_BALANCE_CENTS = MAX_MONEY_BALANCE_CENTS
 
-export type MoneyFailure = 'insufficient' | 'over_max' | 'invalid' | 'already_reversed' | 'not_reversible' | 'wrong_card'
-type MoneyOpts = { amountCents: number; userId: string; requestId?: string | null; note?: string | null; saleId?: string | null; at?: Date; purchaseCents?: number | null; parentTxId?: string | null }
+export type MoneyFailure = 'insufficient' | 'over_max' | 'invalid' | 'already_reversed' | 'not_reversible' | 'wrong_card' | 'expired'
+// renewExpiresAt (loads only): the card's balance expiry after this load (P1: a load renews the whole card).
+// undefined = keep the card's date; null = remove it (the balance no longer expires); a Date = the new expiry.
+type MoneyOpts = { amountCents: number; userId: string; requestId?: string | null; note?: string | null; saleId?: string | null; at?: Date; purchaseCents?: number | null; parentTxId?: string | null; renewExpiresAt?: Date | null }
 
 const validCents = (n: number) => Number.isInteger(n) && n > 0 && n <= MAX_BALANCE_CENTS
 
@@ -108,6 +110,7 @@ export async function loadBalance(tx: Tx, card: Card, o: MoneyOpts & { type?: 't
   const [updated] = await tx.update(loyaltyCards).set({
     balanceCents: sql`${loyaltyCards.balanceCents} + ${o.amountCents}`,
     lastScanAt: sql`greatest(${loyaltyCards.lastScanAt}, ${at.toISOString()}::timestamp)`,
+    ...(o.renewExpiresAt !== undefined ? { expiresAt: o.renewExpiresAt } : {}),
   }).where(and(eq(loyaltyCards.id, card.id), sql`${loyaltyCards.balanceCents} + ${o.amountCents} <= ${MAX_BALANCE_CENTS}`)).returning()
   if (!updated) return { ok: false, reason: 'over_max' }
   return { ok: true, updated, txId: await moneyLedger(tx, card, updated, o.type ?? 'topup', o.amountCents, o) }
@@ -117,6 +120,8 @@ export async function loadBalance(tx: Tx, card: Card, o: MoneyOpts & { type?: 't
 export async function spendBalance(tx: Tx, card: Card, o: MoneyOpts): Promise<{ ok: true; updated: Card; txId: string } | { ok: false; reason: MoneyFailure }> {
   if (!validCents(o.amountCents)) return { ok: false, reason: 'invalid' }
   const at = o.at ?? new Date()
+  // An expired balance cannot be spent (callers run expireIfDue first; this is the second line of defence).
+  if (card.expiresAt && card.expiresAt.getTime() < at.getTime()) return { ok: false, reason: 'expired' }
   const [updated] = await tx.update(loyaltyCards).set({
     balanceCents: sql`${loyaltyCards.balanceCents} - ${o.amountCents}`,
     lastScanAt: sql`greatest(${loyaltyCards.lastScanAt}, ${at.toISOString()}::timestamp)`,
@@ -135,6 +140,33 @@ export async function adjustBalance(tx: Tx, card: Card, o: { deltaCents: number;
 }
 
 type LedgerRow = typeof loyaltyTransactions.$inferSelect
+
+/**
+ * Part 5: when the card's balance expired (expires_at in the past) and it still has money, zero it with an `expire`
+ * movement (no user: the system did it). The caller holds the row lock. Every money operation calls this first, so an
+ * old balance can never be spent nor kept alive by a new load that renews the date; the periodic sweep
+ * (balance-expiry.ts) does the same for cards nobody touches. Idempotent: the caller holds the row lock and a card is
+ * only expired while it still has money, so a retry or a second sweep finds balance 0 and does nothing (a later amount
+ * on a card whose date passed, which no money path allows, would expire on its own). Returns the card and the cents.
+ * `triggeredBy`: the user whose operation found the expired balance (audit entry); omitted by the sweep.
+ */
+export async function expireIfDue(tx: Tx, card: Card, now: Date = new Date(), o: { triggeredBy?: string | null; timeZone?: string } = {}): Promise<{ card: Card; expiredCents: number }> {
+  const timeZone = o.timeZone ?? process.env.BUSINESS_TIMEZONE ?? 'America/Mexico_City'
+  if (!card.expiresAt || card.expiresAt.getTime() >= now.getTime() || card.balanceCents <= 0) return { card, expiredCents: 0 }
+  const [updated] = await tx.update(loyaltyCards).set({ balanceCents: 0 }).where(eq(loyaltyCards.id, card.id)).returning()
+  const note = `Saldo vencido el ${formatShortDate(card.expiresAt, timeZone)}`
+  const [row] = await tx.insert(loyaltyTransactions).values({
+    tenantId: card.tenantId, cardId: card.id, type: 'expire', points: 0, balanceAfter: updated.points,
+    amountCents: -card.balanceCents, balanceAfterCents: 0, performedBy: null, note, createdAt: sql`clock_timestamp()`,
+  }).returning({ id: loyaltyTransactions.id })
+  // The ledger row is the record (performedBy null = the system). Audit only when a person's operation triggered it
+  // (audit_log needs a user): the periodic sweep leaves the ledger row alone.
+  if (o.triggeredBy) await tx.insert(auditLog).values({
+    tenantId: card.tenantId, userId: o.triggeredBy, eventType: 'loyalty_balance_expire', entityType: 'loyalty_card', entityId: card.id,
+    payload: { txId: row.id, trigger: 'operation', expiresAt: card.expiresAt.toISOString(), amountCents: -card.balanceCents, balanceBeforeCents: card.balanceCents, balanceAfterCents: 0 },
+  })
+  return { card: updated, expiredCents: card.balanceCents }
+}
 
 /**
  * Undo one load, one cashback or one spend (once per movement: the unique index on reverses_tx_id also guards it). A reversed spend

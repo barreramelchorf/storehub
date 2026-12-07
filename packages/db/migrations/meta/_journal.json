@@ -302,6 +302,13 @@
       "when": 1796490000000,
       "tag": "0042_loyalty_card_types",
       "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1796500000000,
+      "tag": "0043_loyalty_notice_kinds",
+      "breakpoints": true
     }
   ]
 }

@@ -106,6 +106,8 @@ export const DEFAULT_GIFT_MAX_OPERATION_CENTS = 500_000 // $5,000.00 (decision D
 export const giftConfigSchema = z.object({
   // Largest amount for one load or one spend (typo guard).
   maxOperationCents: z.number().int().min(100).max(100_000_00).default(DEFAULT_GIFT_MAX_OPERATION_CENTS),
+  // Balance expiry (decision D2): null = never (default); N = months after the last load (a load renews the whole card).
+  expiresMonths: z.number().int().min(1, 'El saldo debe durar al menos 1 mes').max(120).nullable().default(null),
   // Whether a card can be reloaded after it was sold.
   allowTopUp: z.boolean().default(true),
 })
@@ -120,6 +122,8 @@ export const cashbackConfigSchema = z.object({
   minPurchaseCents: z.number().int().min(0).max(100_000_00).default(0),
   // Largest purchase total or balance use in one operation (typo guard).
   maxOperationCents: z.number().int().min(100).max(100_000_00).default(DEFAULT_CASHBACK_MAX_OPERATION_CENTS),
+  // Balance expiry, as for gift cards: null = never; N = months after the last cashback or load.
+  expiresMonths: z.number().int().min(1, 'El saldo debe durar al menos 1 mes').max(120).nullable().default(null),
 })
 export type CashbackConfig = z.infer<typeof cashbackConfigSchema>
 
@@ -305,6 +309,56 @@ export function cashbackConfigOf(raw: unknown): CashbackConfig {
   const parsed = cashbackConfigSchema.safeParse(raw ?? {})
   return parsed.success ? parsed.data : cashbackConfigSchema.parse({ percentBp: 500 })
 }
+
+// ─── Balance expiry (gift, cashback; part 5) ─────────────────────────────────
+
+/** Balance expiry rule of a money program (months after the last load), or null when the balance never expires. */
+export function balanceExpiryMonthsOf(cardType: string | null | undefined, raw: unknown): number | null {
+  const t = cardTypeOf(cardType)
+  if (t === 'gift') return giftConfigOf(raw).expiresMonths
+  if (t === 'cashback') return cashbackConfigOf(raw).expiresMonths
+  return null
+}
+
+/** YYYY-MM-DD plus N calendar months (the day is clamped: Jan 31 + 1 month = Feb 28/29). */
+export function addMonthsYmd(ymd: string, months: number): string {
+  const [y, m, d] = ymd.split('-').map(Number)
+  const first = new Date(Date.UTC(y, m - 1 + months, 1))
+  const lastDay = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate()
+  return new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth(), Math.min(d, lastDay))).toISOString().slice(0, 10)
+}
+
+/** YYYY-MM-DD plus N days. */
+export function addDaysYmd(ymd: string, days: number): string {
+  const [y, m, d] = ymd.split('-').map(Number)
+  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10)
+}
+
+/** End of the business day N months after `at` (when a balance loaded at `at` expires). */
+export function balanceExpiryAt(months: number, at: Date, timeZone: string): Date {
+  return businessDayEnd(addMonthsYmd(businessYmd(at, timeZone), months), timeZone)
+}
+
+/** Minimum days of notice before an expiry applied to cards already issued (owner's rule, P2). */
+export const EXPIRY_NOTICE_MIN_DAYS = 30
+
+/**
+ * Check the last day chosen for "Aplicar a tarjetas ya emitidas". Normal: at least today + 30 days. With the owner's
+ * "bajo mi responsabilidad" override: any day from tomorrow on, never today or the past (no retroactive expiry).
+ * Returns the Spanish problem, or null when the date can be used.
+ */
+export function expiryApplyProblem(ymd: string, now: Date, timeZone: string, underResponsibility: boolean): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd) || Number.isNaN(Date.parse(`${ymd}T00:00:00Z`))) return 'Elige una fecha válida.'
+  const today = businessYmd(now, timeZone)
+  if (ymd <= today) return 'La fecha debe ser a partir de mañana: el saldo nunca vence de inmediato.'
+  if (!underResponsibility && ymd < addDaysYmd(today, EXPIRY_NOTICE_MIN_DAYS)) {
+    return `Para avisar a tus clientes con al menos ${EXPIRY_NOTICE_MIN_DAYS} días, elige a partir del ${addDaysYmd(today, EXPIRY_NOTICE_MIN_DAYS)}.`
+  }
+  return null
+}
+
+/** Text the owner must type to apply an expiry with less than 30 days of notice. */
+export const EXPIRY_OVERRIDE_WORD = 'ENTIENDO'
 
 /** The operation limit of a money program (gift or cashback). */
 export function maxOperationOf(cardType: string | null | undefined, raw: unknown): number {
