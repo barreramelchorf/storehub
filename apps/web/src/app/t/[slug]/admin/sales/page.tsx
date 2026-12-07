@@ -5,6 +5,7 @@ import { api } from '@/lib/api'
 import { getAuthStore } from '@/lib/store'
 import { useParams } from 'next/navigation'
 import { DatePicker } from '@/components/DatePicker'
+import { PosLoyaltyModal, type PosCard } from '../pos/PosLoyaltyModal'
 
 export default function SalesPage() {
   const params = useParams(); const token = getAuthStore(params.slug as string)(s => s.token)!
@@ -30,6 +31,20 @@ export default function SalesPage() {
     } catch { return [] }
   })()
   const isAdminOrManager = permissions.includes('users.manage')
+  // Loyalty card added after the sale (same scanner as the POS; .kiro/specs/loyalty-pos.md part 4).
+  const [addCardOpen, setAddCardOpen] = useState(false)
+  const [addCardMsg, setAddCardMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const attachMutation = useMutation({
+    mutationFn: (card: PosCard) => api(`/api/admin/sales/${selectedSale.id}/loyalty`, { method: 'POST', body: JSON.stringify({ token: card.token }), token }),
+    onSuccess: (res: any) => {
+      const name = (res.customerName ?? 'La tarjeta').split(' ')[0]
+      const label: Record<string, string> = { stamped: 'sello sumado', daily_limit: 'ya tenía su sello de ese día', inactive: 'tarjeta inactiva, sin sello', pending: 'el sello se dará al aprobarse la venta', requested: 'se envió a Aprobaciones' }
+      setAddCardMsg({ ok: true, text: `🎟 ${name}: ${label[res.status] ?? 'agregada'}` })
+      queryClient.invalidateQueries({ queryKey: ['sale-detail'] })
+      setAddCardOpen(false)
+    },
+    onError: (e: Error) => { setAddCardMsg({ ok: false, text: e.message }); setAddCardOpen(false) },
+  })
 
   const { data } = useQuery({
     queryKey: ['sales', page, statusFilter, notesFilter],
@@ -44,6 +59,7 @@ export default function SalesPage() {
 
   // Terminal availability for reprint (real terminal or staging simulator)
   const { data: tenantConfig } = useQuery({ queryKey: ['tenant-config'], queryFn: () => api('/api/public/info', { token }), enabled: !!token })
+  const loyaltyOn = tenantConfig?.config?.modules?.loyalty === true && permissions.includes('loyalty.scan') && permissions.includes('sales.create')
   const { data: pointMock } = useQuery({ queryKey: ['point-mock-status'], queryFn: () => api('/api/admin/point/mock-status', { token }), enabled: !!token })
   const terminalAvailable = !!tenantConfig?.config?.payments?.pointEnabled || (pointMock?.mockEnabled ?? false)
 
@@ -60,7 +76,7 @@ export default function SalesPage() {
   })
 
   // Reset reprint + edit state when opening a different sale
-  useEffect(() => { setReprinting(false); setReprintDone(false); setReprintError('') ; setEditMode(false) }, [selectedSale?.id])
+  useEffect(() => { setReprinting(false); setReprintDone(false); setReprintError('') ; setEditMode(false); setAddCardMsg(null) }, [selectedSale?.id])
 
   const openEdit = () => {
     const d = new Date(selectedSale.saleDate)
@@ -282,6 +298,50 @@ export default function SalesPage() {
                 <p className="text-xs text-[var(--color-text)]">{paymentLabels[selectedSale.paymentMethod] ?? selectedSale.paymentMethod}</p>
               </div>
             )}
+
+            {/* Loyalty cards of the sale; add one after the sale (direct within 3 h by its cashier or by an admin,
+                otherwise it waits in Aprobaciones). Never a prize: that needs the QR at checkout. */}
+            {!editMode && loyaltyOn && (selectedSale.status === 'approved' || selectedSale.status === 'pending_approval' || saleDetail?.loyalty?.length > 0) && (() => {
+              const cardLabel: Record<string, string> = {
+                stamped: 'sello', daily_limit: 'ya tenía su sello de ese día', late: 'sin sello (escaneada hace más de 2 h)', inactive: 'tarjeta inactiva',
+                pending: 'sello al aprobarse la venta', rejected: 'sin sello', reversed: 'devuelto (venta cancelada)', redeemed: 'canjeó su premio',
+                reward_unavailable: 'premio sin saldo (ver Auditoría)', requested: 'en Aprobaciones', request_rejected: 'solicitud rechazada',
+              }
+              const canAdd = selectedSale.status === 'approved' || selectedSale.status === 'pending_approval'
+              const direct = isAdminOrManager || Date.now() - new Date(selectedSale.createdAt).getTime() <= 3 * 3600_000
+              const units = (saleDetail?.items ?? []).reduce((n: number, i: any) => n + i.quantity, 0)
+              const rows = saleDetail?.loyalty ?? []
+              const paid = units - rows.filter((r: any) => ['redeemed', 'reward_unavailable'].includes(r.status)).length
+              const stamping = rows.filter((r: any) => ['stamped', 'pending', 'requested'].includes(r.status)).length
+              return (
+                <div className="mt-4 pt-3 border-t border-[var(--color-border)] space-y-2">
+                  <p className="text-xs font-medium text-[var(--color-text)]">Tarjetas de lealtad</p>
+                  {rows.length === 0 && <p className="text-xs text-[var(--color-text)]">Sin tarjetas.</p>}
+                  {rows.map((r: any) => (
+                    <div key={r.cardId} className="flex justify-between text-sm">
+                      <span>🎟 {r.customerName}{r.scannedVia === 'phone' ? <span className="text-xs text-[var(--color-text)]"> · por celular</span> : null}</span>
+                      <span className="text-xs text-[var(--color-text)]">{cardLabel[r.status] ?? r.status}</span>
+                    </div>
+                  ))}
+                  {addCardMsg && <p className={`text-xs rounded-lg px-2 py-1 ${addCardMsg.ok ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-600'}`} role="status">{addCardMsg.text}</p>}
+                  {canAdd && (
+                    <>
+                      <button onClick={() => { setAddCardMsg(null); setAddCardOpen(true) }} disabled={attachMutation.isPending}
+                        className="w-full min-h-[40px] rounded-lg border border-[var(--color-border)] text-sm text-[var(--color-text-dark)] hover:bg-[var(--color-surface)] disabled:opacity-50">
+                        {attachMutation.isPending ? 'Agregando…' : '🎟 Agregar tarjeta a esta venta'}
+                      </button>
+                      <p className="text-[10px] text-[var(--color-text)]">
+                        {direct ? 'Se suma el sello del día de la venta.' : 'Pasaron más de 3 horas: un administrador lo aprobará en Aprobaciones.'} No se puede canjear premio aquí.
+                      </p>
+                    </>
+                  )}
+                  {addCardOpen && (
+                    <PosLoyaltyModal token={token} existing={rows.map((r: any) => ({ cardId: r.cardId } as PosCard))} stampingCards={stamping} units={paid}
+                      onAdd={(card) => attachMutation.mutate(card)} onClose={() => setAddCardOpen(false)} />
+                  )}
+                </div>
+              )
+            })()}
 
             {/* Edit mode (admin/manager only) */}
             {editMode && (

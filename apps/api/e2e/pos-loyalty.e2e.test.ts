@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import postgres from 'postgres'
 import { randomUUID } from 'node:crypto'
-import { as, fakeCustomer, publicOf, world } from './helpers'
+import { as, world } from './helpers'
 
 // Loyalty in the POS, part 1 (.kiro/specs/loyalty-pos.md): cards scanned into the cart get their stamp when the sale
 // is saved (normal checkout and Point), one per day, never two sales for one checkout, taken back when the sale is
@@ -21,15 +21,15 @@ let original: any = null
 const cashier = () => as(world().a, 'cashier')
 const admin = () => as(world().a)
 const item = (quantity = 1) => ({ productId: world().a.plainProductId, quantity, unitPrice: 40 })
+// Cards are inserted directly (not through the public enroll, which is rate-limited per IP: this file needs dozens).
+const CODE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
 async function newCard(tag: string) {
-  const r = await publicOf(world().a).post('/api/public/loyalty/enroll', { ...fakeCustomer(tag), programId })
-  expect([200, 201]).toContain(r.status)
-  cards.push(r.body.cardId)
-  // Start clean: no welcome points, no stamps today.
-  await sql`update loyalty_cards set points = 0, total_visits = 0 where id = ${r.body.cardId}`
-  await sql`delete from loyalty_transactions where card_id = ${r.body.cardId}`
-  const [{ member_code }] = await sql`select member_code from loyalty_cards where id = ${r.body.cardId}`
-  return { id: r.body.cardId as string, code: member_code as string }
+  const code = Array.from({ length: 8 }, () => CODE_ALPHABET[Math.floor(Math.random() * CODE_ALPHABET.length)]).join('')
+  const [row] = await sql`insert into loyalty_cards (tenant_id, program_id, customer_name, customer_email, serial_number, member_code, auth_token)
+    values (${world().a.id}, ${programId}, ${'Cliente ' + tag}, ${`${tag}-${randomUUID().slice(0, 8)}@loyalty-test.invalid`}, ${randomUUID()}, ${code}, ${randomUUID().replace(/-/g, '')})
+    returning id, member_code`
+  cards.push(row.id)
+  return { id: row.id as string, code: row.member_code as string }
 }
 async function scan(code: string) {
   const r = await cashier().post('/api/admin/pos/loyalty/scan', { code })
@@ -330,5 +330,86 @@ describe('premio dentro de la venta (parte 2)', () => {
     const [audit] = await sql`select payload from audit_log where event_type = 'loyalty_reward_without_prize' and entity_id = ${late.body.saleId}`
     expect(audit.payload).toMatchObject({ cardId: d.id, amount: 40 })
     expect((await points(d.id)).points).toBe(0)
+  })
+})
+
+describe('agregar la tarjeta a una venta ya cerrada (parte 4)', () => {
+  const attach = (saleId: string, token: string, who = cashier()) => who.post(`/api/admin/sales/${saleId}/loyalty`, { token })
+  const age = (saleId: string, hours: number) => sql`update sales set created_at = (now() at time zone 'UTC') - make_interval(hours => ${hours}) where id = ${saleId}`
+  const rowOf = async (saleId: string, cardId: string) => (await sql`select id, status from sale_loyalty_cards where sale_id = ${saleId} and card_id = ${cardId}`)[0]
+
+  it('su cajero, dentro de 3 h: directo, con sello; la misma tarjeta otra vez no', async () => {
+    const c = await newCard('late-own')
+    const s = await sell({})
+    const r = await attach(s.body.id, await scan(c.code))
+    expect(r.status).toBe(201)
+    expect(r.body).toMatchObject({ status: 'stamped', direct: true })
+    expect((await points(c.id)).points).toBe(1)
+    expect((await attach(s.body.id, await scan(c.code))).status).toBe(409)
+    const [audit] = await sql`select payload from audit_log where event_type = 'loyalty_card_added_late' and entity_id = ${s.body.id}`
+    expect(audit.payload).toMatchObject({ cardId: c.id, status: 'stamped' })
+  })
+
+  it('1 producto que ya tiene tarjeta con sello: no cabe otra', async () => {
+    const a = await newCard('late-cap-a'); const b = await newCard('late-cap-b')
+    const s = await sell({ loyaltyCards: [{ token: await scan(a.code) }] })
+    const r = await attach(s.body.id, await scan(b.code))
+    expect(r.status).toBe(400)
+    expect(r.body.error).toMatch(/no tiene productos para otra tarjeta/)
+  })
+
+  it('más de 3 h después: queda en aprobación sin sello; el admin aprueba y se da el sello', async () => {
+    const c = await newCard('late-request')
+    const s = await sell({})
+    await age(s.body.id, 4)
+    const r = await attach(s.body.id, await scan(c.code))
+    expect(r.status).toBe(202)
+    expect(r.body).toMatchObject({ status: 'requested', direct: false })
+    expect((await points(c.id)).points).toBe(0)
+    const list = await admin().get('/api/admin/sales/loyalty-requests')
+    const req = list.body.items.find((x: any) => x.sale?.id === s.body.id)
+    expect(req).toMatchObject({ customerName: expect.any(String), requestedBy: expect.any(String) })
+    expect((await cashier().get('/api/admin/sales/loyalty-requests')).status).toBe(403)
+    const ok = await admin().post(`/api/admin/sales/loyalty-requests/${req.id}`, { approve: true })
+    expect(ok.status).toBe(200)
+    expect(ok.body.status).toBe('stamped')
+    expect((await points(c.id)).points).toBe(1)
+    expect((await admin().post(`/api/admin/sales/loyalty-requests/${req.id}`, { approve: true })).status).toBe(404) // already decided
+  })
+
+  it('rechazada: sin sello', async () => {
+    const c = await newCard('late-reject')
+    const s = await sell({})
+    await age(s.body.id, 5)
+    await attach(s.body.id, await scan(c.code))
+    const row = await rowOf(s.body.id, c.id)
+    expect((await admin().post(`/api/admin/sales/loyalty-requests/${row.id}`, { approve: false })).status).toBe(200)
+    expect((await rowOf(s.body.id, c.id)).status).toBe('request_rejected')
+    expect((await points(c.id)).points).toBe(0)
+  })
+
+  it('venta de otro cajero: el cajero solo puede pedirlo; el admin lo agrega directo aunque sea vieja', async () => {
+    const a = await newCard('late-other-a'); const b = await newCard('late-other-b')
+    const s = await sell({ items: [item(2)] }, admin())
+    expect((await attach(s.body.id, await scan(a.code))).status).toBe(202)
+    await age(s.body.id, 30)
+    const r = await attach(s.body.id, await scan(b.code), admin())
+    expect(r.status).toBe(201)
+    expect(r.body.status).toBe('stamped')
+  })
+
+  it('por celular también; venta cancelada no; si se cancela con una solicitud pendiente, se rechaza', async () => {
+    const c = await newCard('late-phone')
+    const s = await sell({})
+    const phone = await cashier().post('/api/admin/pos/loyalty/scan', { cardId: c.id, via: 'phone' })
+    expect((await attach(s.body.id, phone.body.token)).body.status).toBe('stamped')
+
+    const d = await newCard('late-cancelled')
+    const s2 = await sell({})
+    await age(s2.body.id, 4)
+    await attach(s2.body.id, await scan(d.code))
+    expect((await admin().del(`/api/admin/sales/${s2.body.id}`)).status).toBe(200)
+    expect((await rowOf(s2.body.id, d.id)).status).toBe('rejected')
+    expect((await attach(s2.body.id, await scan(d.code))).status).toBe(409)
   })
 })

@@ -21,6 +21,17 @@ export default function ApprovalsPage() {
     },
   })
 
+  // Loyalty cards added to a sale more than 3 h later (or to another cashier's sale): stamp only if approved.
+  const { data: cardRequests } = useQuery({ queryKey: ['loyalty-card-requests'], queryFn: () => api('/api/admin/sales/loyalty-requests', { token }) })
+  const decideCard = useMutation({
+    mutationFn: ({ id, approve }: { id: string; approve: boolean }) => api(`/api/admin/sales/loyalty-requests/${id}`, { method: 'POST', body: JSON.stringify({ approve }), token }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['loyalty-card-requests'] })
+      queryClient.invalidateQueries({ queryKey: ['nav-loyalty-card-requests'] })
+    },
+  })
+  const cardItems: any[] = cardRequests?.items ?? []
+
   const allPending = [
     ...(pendingApproval?.items?.map((s: any) => ({ ...s, _type: 'backdate' })) ?? []),
     ...(pendingDelete?.items?.map((s: any) => ({ ...s, _type: 'delete' })) ?? []),
@@ -30,7 +41,33 @@ export default function ApprovalsPage() {
     <div>
       <h1 className="text-2xl font-bold text-[var(--color-text-dark)] mb-6">Aprobaciones</h1>
 
-      {allPending.length === 0 && (
+      {cardItems.length > 0 && (
+        <div className="card p-4 mb-6">
+          <h2 className="font-semibold text-[var(--color-text-dark)] mb-1">🎟 Tarjetas de lealtad agregadas después</h2>
+          <p className="text-xs text-[var(--color-text)] mb-3">Se agregaron a una venta más de 3 horas después, o a la venta de otro cajero. Si apruebas, se suma el sello del día de la venta.</p>
+          <div className="space-y-2">
+            {cardItems.map((r) => (
+              <div key={r.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border border-[var(--color-border)] rounded-lg p-3">
+                <div className="text-sm">
+                  <p className="font-medium text-[var(--color-text-dark)]">{r.customerName}{r.scannedVia === 'phone' ? <span className="text-xs text-[var(--color-text)]"> · por celular</span> : null}</p>
+                  <p className="text-xs text-[var(--color-text)]">
+                    Venta de ${Number(r.sale?.total ?? 0).toFixed(2)} del {r.sale ? new Date(r.sale.createdAt).toLocaleString('es-MX', { dateStyle: 'short', timeStyle: 'short' }) : '—'}
+                    {' · '}pidió {r.requestedBy ?? '—'} el {new Date(r.requestedAt).toLocaleString('es-MX', { dateStyle: 'short', timeStyle: 'short' })}
+                  </p>
+                </div>
+                <div className="flex gap-2">
+                  <button onClick={() => decideCard.mutate({ id: r.id, approve: true })} disabled={decideCard.isPending}
+                    className="min-h-[40px] px-4 rounded-lg bg-green-600 text-white text-sm font-medium hover:bg-green-700 disabled:opacity-50">Aprobar</button>
+                  <button onClick={() => decideCard.mutate({ id: r.id, approve: false })} disabled={decideCard.isPending}
+                    className="min-h-[40px] px-4 rounded-lg border border-[var(--color-border)] text-sm hover:bg-[var(--color-surface)] disabled:opacity-50">Rechazar</button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {allPending.length === 0 && cardItems.length === 0 && (
         <div className="card p-8 text-center text-[var(--color-text)]">
           <p className="text-3xl mb-2">✅</p>
           <p>No hay solicitudes pendientes</p>
