@@ -1,6 +1,6 @@
 # Logo de la tienda (subida desde el panel)
 
-Estado: PROPUESTA, esperando decisiones del dueño (sección 8). Nada programado todavía.
+Estado: IMPLEMENTADO con las decisiones de la sección 8 (algunas cambian lo propuesto arriba; manda la sección 8).
 Rama: `feat/store-logo`. Sin migración (el logo vive en `tenants.config.branding.logoUrl` y
 `loyalty_programs.branding.logoUrl`, que ya existen).
 
@@ -175,6 +175,17 @@ Navegador (imagen de producción, puppeteer-core): subir, tienda, favicon/`apple
 cajero sin permiso, recarga de cada sección sin "Cargando...", cierre de sesión y otro usuario.
 No verificable en Compose: Apple Wallet real, Google Wallet real (aprobación de la clase), notificaciones en teléfonos, Ingress de dominio propio real.
 
-## 8. Decisiones pendientes del dueño
+## 8. Decisiones del dueño y cómo quedó
 
-Ver el mensaje de la sesión (opciones y recomendación).
+| # | Decisión | Resultado |
+|---|---|---|
+| 1 | Tienda: `settings.manage`; programa: `loyalty.manage` | Igual. `POST /api/admin/branding/logo` y `POST /api/admin/loyalty/logo`. |
+| 2 | El logo de la tienda se aplica con "Guardar cambios" de Configuración | Subir solo guarda el archivo; `PUT /api/admin/settings` lo asocia. Pregunta con `ConfirmDialog` si hay lealtad. La pantalla manda `logoUrl` solo si el admin lo tocó. |
+| 3 | Mínimo 660 px, y el servidor reduce las grandes | Mínimo 660 px en el lado LARGO (un logo ancho de 800×200 cabe). Máximo 10 MB, 40 MP; el maestro se reduce a 1024 px. Sin aviso intermedio. |
+| 4 | Logo Apple transparente; icono y Google sobre el color de la tarjeta | Igual; si el logo es opaco usa el color de su esquina. |
+| 5 | `PUT /settings` conserva el logo y solo acepta archivos subidos por esa tienda | Igual. Ausente = se conserva; `null`/vacío = se quita; otro valor = debe ser un archivo de esa tienda que exista, o el mismo URL que ya tenía (logos viejos). |
+| 6 | Conservar un tiempo y luego borrar | Los archivos sin referencia (tienda o programas) se borran a los 7 días, al subir o guardar (`pruneUnusedLogos`, solo bajo `tenants/<id>/logo/`). Las imágenes de Google (`loyalty-assets/`) siguen con su script manual. |
+| 7 | Re-emitir los programas que heredan | Igual (`onStoreLogoChanged`). |
+
+Diferencias con las secciones anteriores: no hay endpoints `DELETE` (quitar = guardar sin logo); la subida del programa no recibe el id del programa.
+Sin migración. `programLogoSchema.logoUrl` acepta ahora la ruta relativa `/api/public/storage/...` además de URLs absolutas.
