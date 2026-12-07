@@ -172,6 +172,24 @@ export function buildObjectPayload(
   }
 }
 
+/**
+ * Body for PATCHing an existing object. Google merges a PATCH into what it has, so a card created
+ * with `balance.int` (points mode) that now gets `balance.string` (stamps mode) would carry both and
+ * Google rejects it ("More than one type of loyalty point balances cannot be set"); every later update
+ * of that card fails. Sending the other balance types as null clears them (checked against Google on
+ * staging, 2026-12-07). Same for the "Premios" slot when the program no longer has a prize goal.
+ */
+const BALANCE_TYPES = ['string', 'int', 'double', 'money'] as const
+export function buildObjectPatch(payload: ReturnType<typeof buildObjectPayload>) {
+  const exclusive = (b: Record<string, unknown>) =>
+    Object.fromEntries(BALANCE_TYPES.map((t) => [t, b[t] ?? null]))
+  const secondary = (payload as { secondaryLoyaltyPoints?: { label: string; balance: Record<string, unknown> } }).secondaryLoyaltyPoints
+  return {
+    ...payload,
+    loyaltyPoints: { ...payload.loyaltyPoints, balance: exclusive(payload.loyaltyPoints.balance) },
+    secondaryLoyaltyPoints: secondary ? { ...secondary, balance: exclusive(secondary.balance) } : null,
+  }
+}
 
 async function apiRequest(method: string, path: string, token: string, body?: unknown) {
   return fetch(`${WALLET_API}${path}`, {
@@ -295,7 +313,7 @@ export async function syncGoogleClassSafely(programId: string, log: Logger, retr
       const result = await syncGoogleClass(programId)
       if (result.status !== 'skipped' && result.status !== 'unchanged') {
         log.info({ programId, attempt, ...result }, 'google wallet: clase sincronizada')
-        if (result.status === 'updated' && result.reviewStatus && !['APPROVED', 'UNDER_REVIEW'].includes(result.reviewStatus)) {
+        if (result.status === 'updated' && result.reviewStatus && !['APPROVED', 'UNDER_REVIEW'].includes(result.reviewStatus.toUpperCase())) {
           log.error({ programId, reviewStatus: result.reviewStatus }, 'google wallet: la clase no quedó aprobada ni en revisión tras cambiar el logo')
         }
       }
@@ -389,7 +407,7 @@ export async function updateGoogleObject(
   if (!token) return null
   const notify = !!opts.notify && !!data.offer && data.offer.length > 0
   const obj = buildObjectPayload(data, cfg.issuerId, programId, await resolveObjectImages(data), { omitMessages: notify })
-  const res = await apiRequest('PATCH', `/loyaltyObject/${obj.id}`, token, obj)
+  const res = await apiRequest('PATCH', `/loyaltyObject/${obj.id}`, token, buildObjectPatch(obj))
   // 404 = the customer never opened the Google link (the object is created then); not an error.
   if (res.status === 404) return { found: false, hasUsers: false }
   if (!res.ok) {

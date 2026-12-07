@@ -11,7 +11,8 @@
 import { warnIfSlow } from '../lib/slow-log.js'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { db, loyaltyCards, applePassRegistrations } from '@storehub/db'
-import { eq, and } from 'drizzle-orm'
+import { eq, and, inArray, sql } from 'drizzle-orm'
+import { parseUpdateTag } from '../lib/loyalty/update-tag.js'
 import { buildApplePass } from '../lib/loyalty/apple-pass.js'
 import { buildPassData, type CardRow } from '../lib/loyalty/pass-builder.js'
 import { isAppleConfigured } from '../lib/loyalty/config.js'
@@ -83,21 +84,20 @@ export async function loyaltyAppleWsRoutes(app: FastifyInstance) {
     if (regs.length === 0) return reply.code(204).send()
 
     const cardIds = regs.map((r) => r.cardId)
-    const since = passesUpdatedSince ? new Date(Number(passesUpdatedSince) * 1000) : null
+    const since = parseUpdateTag(passesUpdatedSince)
 
     // Select registered cards, optionally only those changed since the tag.
     // Use pass_updated_at (advances on ANY pass change), NOT last_scan_at.
-    const cards = await db.query.loyaltyCards.findMany({
-      where: (c, { inArray, and, gt }) => since
-        ? and(inArray(c.id, cardIds), gt(c.passUpdatedAt, since))
-        : inArray(c.id, cardIds),
-      columns: { serialNumber: true, passUpdatedAt: true },
-    })
+    // Compared at millisecond precision, the same precision as the tag we hand out: a coarser tag
+    // (seconds, as before 2026-12-07) made a card updated at T.5 come back for tag T forever, and
+    // iOS logs "lastUpdated tag remained the same".
+    const msUpdated = sql`date_trunc('milliseconds', ${loyaltyCards.passUpdatedAt})`
+    const cards = await db.select({ serialNumber: loyaltyCards.serialNumber, passUpdatedAt: loyaltyCards.passUpdatedAt })
+      .from(loyaltyCards)
+      .where(since ? and(inArray(loyaltyCards.id, cardIds), sql`${msUpdated} > ${since.toISOString()}::timestamptz at time zone 'UTC'`) : inArray(loyaltyCards.id, cardIds))
     if (cards.length === 0) return reply.code(204).send()
 
-    const lastUpdated = Math.floor(
-      Math.max(...cards.map((c) => c.passUpdatedAt.getTime())) / 1000,
-    )
+    const lastUpdated = Math.max(...cards.map((c) => c.passUpdatedAt.getTime()))
     return reply.send({
       serialNumbers: cards.map((c) => c.serialNumber),
       lastUpdated: String(lastUpdated),

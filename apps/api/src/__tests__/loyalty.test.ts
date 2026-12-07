@@ -108,6 +108,17 @@ describe('Loyalty — Google Wallet payloads', () => {
     const { buildObjectPayload, resolveObjectImages } = await import('../lib/loyalty/google-pass.js')
     return buildObjectPayload(d, 'ISS', 'p1', await resolveObjectImages(d), opts) as any
   }
+  it('PATCH del objeto: limpia el otro tipo de saldo y el espacio de Premios (Google mezcla los PATCH)', async () => {
+    const { buildObjectPatch } = await import('../lib/loyalty/google-pass.js')
+    const stamps = buildObjectPatch(await obj({ ...data, points: 3, rewardThreshold: 10 })) as any
+    expect(stamps.loyaltyPoints.balance).toEqual({ string: '3 de 10', int: null, double: null, money: null })
+    expect(stamps.secondaryLoyaltyPoints.balance).toEqual({ string: null, int: 0, double: null, money: null })
+    const points = buildObjectPatch(await obj({ ...data, points: 7, rewardThreshold: null })) as any
+    expect(points.loyaltyPoints.balance).toEqual({ string: null, int: 7, double: null, money: null })
+    expect(points.secondaryLoyaltyPoints).toBeNull()
+    // The insert payload (Save to Google link) keeps only the real type.
+    expect((await obj({ ...data, points: 3, rewardThreshold: 10 })).loyaltyPoints.balance).toEqual({ string: '3 de 10' })
+  })
   it('class: logo relativo se vuelve absoluto y siempre hay programLogo', async () => {
     const c = await cls(data)
     expect(c.id).toBe('ISS.program_p1')

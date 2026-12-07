@@ -68,3 +68,24 @@ describe('servicio web de Apple: registro de dispositivos', () => {
     expect(await tokensOf()).toEqual(['dev-1=tok-B'])
   })
 })
+
+describe('servicio web de Apple: "¿qué cambió?" (passesUpdatedSince)', () => {
+  const changed = (since?: string) =>
+    fetch(`${API_URL}/api/wallet/apple/v1/devices/dev-1/registrations/${PASS_TYPE}${since ? `?passesUpdatedSince=${since}` : ''}`)
+  it('una etiqueta vieja en segundos devuelve la tarjeta una vez; con la etiqueta nueva ya no vuelve (iOS: "tag remained the same")', async () => {
+    await sql`update loyalty_cards set pass_updated_at = '2026-12-07 18:37:07.500' where id = ${cardId}`
+    const first = await changed(String(Math.floor(Date.UTC(2026, 11, 7, 18, 37, 7) / 1000)))
+    expect(first.status).toBe(200)
+    const body = await first.json()
+    expect(body.serialNumbers).toEqual([serial])
+    expect(body.lastUpdated).toBe(String(Date.UTC(2026, 11, 7, 18, 37, 7, 500)))
+    expect((await changed(body.lastUpdated)).status).toBe(204)
+    // A later change shows up again, even within the same second.
+    await sql`update loyalty_cards set pass_updated_at = '2026-12-07 18:37:07.900' where id = ${cardId}`
+    const again = await changed(body.lastUpdated)
+    expect(again.status).toBe(200)
+    expect((await again.json()).lastUpdated).toBe(String(Date.UTC(2026, 11, 7, 18, 37, 7, 900)))
+    // No tag: every registered card.
+    expect((await changed()).status).toBe(200)
+  })
+})
