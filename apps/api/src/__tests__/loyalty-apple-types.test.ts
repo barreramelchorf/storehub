@@ -1,0 +1,78 @@
+import { describe, it, expect, beforeAll } from 'vitest'
+import forge from 'node-forge'
+import zlib from 'node:zlib'
+
+// A throwaway self-signed certificate (never Apple's): enough to build and sign a real .pkpass and read its pass.json.
+beforeAll(() => {
+  const keys = forge.pki.rsa.generateKeyPair(1024)
+  const cert = forge.pki.createCertificate()
+  cert.publicKey = keys.publicKey
+  cert.serialNumber = '01'
+  cert.validity.notBefore = new Date(Date.now() - 86400_000)
+  cert.validity.notAfter = new Date(Date.now() + 86400_000)
+  const attrs = [{ name: 'commonName', value: 'test.invalid' }]
+  cert.setSubject(attrs); cert.setIssuer(attrs)
+  cert.sign(keys.privateKey, forge.md.sha256.create())
+  process.env.APPLE_PASS_TYPE_ID = 'pass.test.invalid'
+  process.env.APPLE_TEAM_ID = 'TEST000000'
+  process.env.APPLE_PASS_CERT = forge.pki.certificateToPem(cert)
+  process.env.APPLE_PASS_KEY = forge.pki.privateKeyToPem(keys.privateKey)
+  process.env.APPLE_WWDR_CERT = forge.pki.certificateToPem(cert)
+  process.env.LOYALTY_WEB_SERVICE_URL = 'https://storehub.test'
+})
+
+/** Reads one file of a zip (stored or deflated) by name. */
+function zipEntry(buf: Buffer, name: string): Buffer | null {
+  const eocd = buf.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]))
+  let off = buf.readUInt32LE(eocd + 16)
+  const count = buf.readUInt16LE(eocd + 10)
+  for (let i = 0; i < count; i++) {
+    const method = buf.readUInt16LE(off + 10), csize = buf.readUInt32LE(off + 20)
+    const nlen = buf.readUInt16LE(off + 28), xlen = buf.readUInt16LE(off + 30), clen = buf.readUInt16LE(off + 32), lho = buf.readUInt32LE(off + 42)
+    const fname = buf.subarray(off + 46, off + 46 + nlen).toString()
+    if (fname === name) {
+      const start = lho + 30 + buf.readUInt16LE(lho + 26) + buf.readUInt16LE(lho + 28)
+      const data = buf.subarray(start, start + csize)
+      return method === 0 ? data : zlib.inflateRawSync(data)
+    }
+    off += 46 + nlen + xlen + clen
+  }
+  return null
+}
+
+const base = {
+  cardId: 'c1', memberCode: 'ABCD2345', serialNumber: 'serial-1', authToken: 'tok-0123456789abcdef0123', programName: 'Regalo Xalli', businessName: 'Xalli',
+  customerName: 'Ana López', branding: { bgColor: '#112233' }, offer: null, lastNotice: null, notices: { earn: null, prize: null, redeem: null },
+}
+
+describe('pase de Apple (.pkpass firmado con un certificado de prueba)', () => {
+  it('regalo: saldo en el campo principal, sin tira de sellos, sin campos de premio', async () => {
+    const { buildApplePass } = await import('../lib/loyalty/apple-pass.js')
+    const buf = await buildApplePass({ ...base, cardType: 'gift', balanceCents: 125050, points: 4, rewardThreshold: null, rewardDescription: null } as any)
+    const pass = JSON.parse(zipEntry(buf, 'pass.json')!.toString())
+    expect(pass.storeCard.primaryFields).toEqual([{ key: 'balance', label: 'SALDO', value: '$1,250.50' }])
+    expect(pass.storeCard.secondaryFields ?? []).toEqual([])
+    expect(JSON.stringify(pass)).not.toContain('PREMIOS')
+    expect(zipEntry(buf, 'strip.png')).toBeNull()
+    expect(pass.barcodes[0].message).toBe('ABCD2345')
+    // No placeholder values in the new fields (a "—" once reached real iPhones): the notice field only exists with text.
+    expect(pass.storeCard.backFields.find((f: any) => f.key === 'notice')).toBeUndefined()
+  })
+  it('regalo: aunque le llegue un sello por otro camino, el pase solo muestra el saldo', async () => {
+    const { buildApplePass } = await import('../lib/loyalty/apple-pass.js')
+    const buf = await buildApplePass({ ...base, cardType: 'gift', balanceCents: 0, points: 12, rewardThreshold: 10, rewardDescription: 'Café' } as any)
+    const pass = JSON.parse(zipEntry(buf, 'pass.json')!.toString())
+    expect(pass.storeCard.primaryFields[0].value).toBe('$0.00')
+    expect(JSON.stringify(pass)).not.toContain('PREMIOS')
+    expect(pass.storeCard.backFields.find((f: any) => f.key === 'reward')).toBeUndefined()
+  })
+  it('sellos: mismos campos que antes (contador, premios, premio en el reverso)', async () => {
+    const { buildApplePass } = await import('../lib/loyalty/apple-pass.js')
+    const buf = await buildApplePass({ ...base, cardType: 'stamps', balanceCents: 0, points: 3, rewardThreshold: 10, rewardDescription: 'Café' } as any)
+    const pass = JSON.parse(zipEntry(buf, 'pass.json')!.toString())
+    expect(pass.storeCard.secondaryFields).toEqual([{ key: 'points', label: 'SELLOS', value: '3 de 10' }, { key: 'prizes', label: 'PREMIOS', value: 0 }])
+    expect(pass.storeCard.primaryFields ?? []).toEqual([])
+    expect(zipEntry(buf, 'strip.png')).not.toBeNull()
+    expect(pass.storeCard.backFields.map((f: any) => f.key)).toEqual(['offer', 'reward', 'member', 'program'])
+  })
+})

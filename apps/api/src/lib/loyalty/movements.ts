@@ -9,7 +9,7 @@
  */
 import { db, loyaltyCards, loyaltyTransactions, auditLog } from '@storehub/db'
 import { and, eq, gte, isNotNull, lte, sql } from 'drizzle-orm'
-import { earnedPrizeNow } from '@storehub/schemas'
+import { earnedPrizeNow, formatMoney, MAX_MONEY_BALANCE_CENTS } from '@storehub/schemas'
 import { canEarnToday, countScansOnBusinessDay } from './scan-logic.js'
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0]
@@ -67,4 +67,96 @@ export async function redeemPrize(tx: Tx, card: Card, program: Program, o: { use
     payload: { requestId: o.requestId ?? null, saleId: o.saleId ?? null, reward: description, pointsBefore: card.points, pointsAfter: updated.points },
   })
   return { updated, description, redeemTxId: redeemTx.id, threshold }
+}
+
+// ─── Money movements (gift cards; cashback reuses them) ──────────────────────
+// Same contract as the stamp movements: the caller holds the card row lock (SELECT … FOR UPDATE in the same
+// transaction) and has checked the tenant, the card/program status and the card type. Amounts are integer cents.
+// The balance can never go negative: the UPDATE itself refuses (`balance_cents >= x`) and the table has a CHECK.
+// `points` is untouched (it is stamps only); the ledger row carries points 0 and the signed amount.
+
+/** Largest balance a card can hold ($1,000,000.00): keeps the integer column far from overflowing. */
+export const MAX_BALANCE_CENTS = MAX_MONEY_BALANCE_CENTS
+
+export type MoneyFailure = 'insufficient' | 'over_max' | 'invalid' | 'already_reversed' | 'not_reversible' | 'wrong_card'
+type MoneyOpts = { amountCents: number; userId: string; requestId?: string | null; note?: string | null; saleId?: string | null; at?: Date; purchaseCents?: number | null; parentTxId?: string | null }
+
+const validCents = (n: number) => Number.isInteger(n) && n > 0 && n <= MAX_BALANCE_CENTS
+
+async function moneyLedger(tx: Tx, card: Card, updated: Card, type: 'topup' | 'spend' | 'adjust' | 'reversal', deltaCents: number, o: {
+  userId: string; requestId?: string | null; note?: string | null; saleId?: string | null; at?: Date; purchaseCents?: number | null; parentTxId?: string | null; reversesTxId?: string | null
+}) {
+  const [row] = await tx.insert(loyaltyTransactions).values({
+    tenantId: card.tenantId, cardId: card.id, type, points: 0, balanceAfter: updated.points,
+    amountCents: deltaCents, balanceAfterCents: updated.balanceCents, purchaseCents: o.purchaseCents ?? null,
+    performedBy: o.userId, note: o.note ?? null, requestId: o.requestId ?? null, saleId: o.saleId ?? null,
+    parentTxId: o.parentTxId ?? null, reversesTxId: o.reversesTxId ?? null, ...(o.at ? { createdAt: o.at } : {}),
+  }).returning({ id: loyaltyTransactions.id })
+  await tx.insert(auditLog).values({
+    tenantId: card.tenantId, userId: o.userId, eventType: `loyalty_balance_${type}`, entityType: 'loyalty_card', entityId: card.id,
+    payload: { txId: row.id, requestId: o.requestId ?? null, saleId: o.saleId ?? null, amountCents: deltaCents, balanceBeforeCents: card.balanceCents, balanceAfterCents: updated.balanceCents },
+  })
+  return row.id
+}
+
+/** Add money to the card (sale of a gift card, reload). */
+export async function loadBalance(tx: Tx, card: Card, o: MoneyOpts): Promise<{ ok: true; updated: Card; txId: string } | { ok: false; reason: MoneyFailure }> {
+  if (!validCents(o.amountCents)) return { ok: false, reason: 'invalid' }
+  const at = o.at ?? new Date()
+  const [updated] = await tx.update(loyaltyCards).set({
+    balanceCents: sql`${loyaltyCards.balanceCents} + ${o.amountCents}`,
+    lastScanAt: sql`greatest(${loyaltyCards.lastScanAt}, ${at.toISOString()}::timestamp)`,
+  }).where(and(eq(loyaltyCards.id, card.id), sql`${loyaltyCards.balanceCents} + ${o.amountCents} <= ${MAX_BALANCE_CENTS}`)).returning()
+  if (!updated) return { ok: false, reason: 'over_max' }
+  return { ok: true, updated, txId: await moneyLedger(tx, card, updated, 'topup', o.amountCents, o) }
+}
+
+/** Take money off the card (payment with the balance). Refuses, changing nothing, when the balance is not enough. */
+export async function spendBalance(tx: Tx, card: Card, o: MoneyOpts): Promise<{ ok: true; updated: Card; txId: string } | { ok: false; reason: MoneyFailure }> {
+  if (!validCents(o.amountCents)) return { ok: false, reason: 'invalid' }
+  const at = o.at ?? new Date()
+  const [updated] = await tx.update(loyaltyCards).set({
+    balanceCents: sql`${loyaltyCards.balanceCents} - ${o.amountCents}`,
+    lastScanAt: sql`greatest(${loyaltyCards.lastScanAt}, ${at.toISOString()}::timestamp)`,
+  }).where(and(eq(loyaltyCards.id, card.id), sql`${loyaltyCards.balanceCents} >= ${o.amountCents}`)).returning()
+  if (!updated) return { ok: false, reason: 'insufficient' }
+  return { ok: true, updated, txId: await moneyLedger(tx, card, updated, 'spend', -o.amountCents, o) }
+}
+
+/** Manual correction by an administrator (positive or negative). Never recorded when it would leave a negative balance. */
+export async function adjustBalance(tx: Tx, card: Card, o: { deltaCents: number; userId: string; note: string }): Promise<{ ok: true; updated: Card; txId: string } | { ok: false; reason: MoneyFailure }> {
+  if (!Number.isInteger(o.deltaCents) || o.deltaCents === 0 || Math.abs(o.deltaCents) > MAX_BALANCE_CENTS) return { ok: false, reason: 'invalid' }
+  const [updated] = await tx.update(loyaltyCards).set({ balanceCents: sql`${loyaltyCards.balanceCents} + ${o.deltaCents}` })
+    .where(and(eq(loyaltyCards.id, card.id), sql`${loyaltyCards.balanceCents} + ${o.deltaCents} >= 0`, sql`${loyaltyCards.balanceCents} + ${o.deltaCents} <= ${MAX_BALANCE_CENTS}`)).returning()
+  if (!updated) return { ok: false, reason: o.deltaCents < 0 ? 'insufficient' : 'over_max' }
+  return { ok: true, updated, txId: await moneyLedger(tx, card, updated, 'adjust', o.deltaCents, o) }
+}
+
+type LedgerRow = typeof loyaltyTransactions.$inferSelect
+
+/**
+ * Undo one load or one spend (once per movement: the unique index on reverses_tx_id also guards it). A reversed spend
+ * gives the money back. A reversed load takes back what is still there: if part was spent already only the remaining
+ * balance is removed (never negative) and the note says how much could not be taken back.
+ */
+export async function reverseMovement(tx: Tx, card: Card, original: LedgerRow, o: { userId: string; note: string }): Promise<{ ok: true; updated: Card; txId: string; shortfallCents: number } | { ok: false; reason: MoneyFailure }> {
+  if (original.cardId !== card.id || original.tenantId !== card.tenantId) return { ok: false, reason: 'wrong_card' }
+  if ((original.type !== 'topup' && original.type !== 'spend') || !original.amountCents) return { ok: false, reason: 'not_reversible' }
+  const [done] = await tx.select({ id: loyaltyTransactions.id }).from(loyaltyTransactions).where(eq(loyaltyTransactions.reversesTxId, original.id)).limit(1)
+  if (done) return { ok: false, reason: 'already_reversed' }
+  let delta: number
+  let shortfall = 0
+  if (original.type === 'topup') {
+    delta = -Math.min(card.balanceCents, original.amountCents)
+    shortfall = original.amountCents - Math.abs(delta)
+  } else {
+    delta = -original.amountCents // a spend is stored negative: reversing it adds the money back
+    if (card.balanceCents + delta > MAX_BALANCE_CENTS) return { ok: false, reason: 'over_max' }
+  }
+  const [updated] = await tx.update(loyaltyCards).set({ balanceCents: sql`${loyaltyCards.balanceCents} + ${delta}` })
+    .where(and(eq(loyaltyCards.id, card.id), sql`${loyaltyCards.balanceCents} + ${delta} >= 0`)).returning()
+  if (!updated) return { ok: false, reason: 'insufficient' }
+  const note = shortfall > 0 ? `${o.note} (no se pudo recuperar ${formatMoney(shortfall)}: ya se habían usado)` : o.note
+  const txId = await moneyLedger(tx, card, updated, 'reversal', delta, { userId: o.userId, note, reversesTxId: original.id })
+  return { ok: true, updated, txId, shortfallCents: shortfall }
 }

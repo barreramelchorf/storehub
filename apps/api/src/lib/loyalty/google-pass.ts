@@ -16,7 +16,7 @@
 import { SignJWT, importPKCS8 } from 'jose'
 import { getGoogleConfig, getWebServiceBaseUrl } from './config.js'
 import { type PassData, DEFAULT_BRANDING } from './pass-data.js'
-import { stampState, rewardProgress } from '@storehub/schemas'
+import { stampState, rewardProgress, isMoneyType, formatMoneyShort } from '@storehub/schemas'
 import type { ProgramPassData } from './pass-builder.js'
 import { googleFallbackLogoUrl, googleHeroUrl } from './wallet-assets.js'
 import { googleManagedLogoUrl } from './logo-images.js'
@@ -96,6 +96,7 @@ export async function resolveClassImages(data: ClassData): Promise<ClassImages> 
   return { logoUri: logoUrl ? absoluteImageUrl(logoUrl) : await googleFallbackLogoUrl(data.branding) }
 }
 export async function resolveObjectImages(data: PassData): Promise<ObjectImages> {
+  if (isMoneyType(data.cardType)) return { heroUri: null } // no stamp grid on money cards
   return { heroUri: await googleHeroUrl(data.points, data.rewardThreshold, data.branding) }
 }
 
@@ -129,9 +130,13 @@ export function buildObjectPayload(
 ) {
   // Same rule as Apple: progress toward the next prize + prizes waiting (Google's native
   // "points" and "secondary points" slots, shown at the top of the card).
+  const money = isMoneyType(data.cardType)
   const state = stampState(data.points, data.rewardThreshold)
-  const progress = rewardProgress(data.points, data.rewardThreshold)
-  const loyaltyPoints = progress
+  const progress = money ? null : rewardProgress(data.points, data.rewardThreshold)
+  // Money cards (gift): the balance as text in the same "points" slot, e.g. "$250" ("$1,250.50" has cents).
+  const loyaltyPoints = money
+    ? { label: 'Saldo', balance: { string: formatMoneyShort(data.balanceCents) } }
+    : progress
     ? { label: state.mode === 'stamps' ? 'Sellos' : 'Puntos', balance: { string: `${progress.current} de ${progress.threshold}` } }
     : { label: 'Puntos', balance: { int: data.points } }
   const secondaryLoyaltyPoints = progress ? { label: 'Premios', balance: { int: progress.prizes } } : undefined
@@ -139,7 +144,7 @@ export function buildObjectPayload(
     ? [{ id: 'offer', body: data.offer }]
     : []
   const textModulesData: Array<{ id: string; header: string; body: string }> = []
-  if (data.rewardThreshold && data.rewardThreshold > 0) {
+  if (!money && data.rewardThreshold && data.rewardThreshold > 0) {
     const unit = state.mode === 'stamps' ? (data.rewardThreshold === 1 ? 'sello' : 'sellos') : 'puntos'
     textModulesData.push({
       id: 'reward',
@@ -150,7 +155,7 @@ export function buildObjectPayload(
   // Per-card hero image with the stamp grid (Google shows object.heroImage, else the
   // class one). Content-addressed URL: a different drawing is a different URL, so Google
   // fetches the new picture instead of reusing a cached one.
-  const heroImage = state.mode === 'stamps' && images.heroUri
+  const heroImage = !money && state.mode === 'stamps' && images.heroUri
     ? { sourceUri: { uri: images.heroUri },
         contentDescription: { defaultValue: { language: 'es', value: `${state.filled} de ${state.total} sellos` } } }
     : undefined

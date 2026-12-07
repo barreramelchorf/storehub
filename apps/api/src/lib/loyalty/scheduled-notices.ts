@@ -10,7 +10,7 @@
  */
 import { db, loyaltyNoticeLog } from '@storehub/db'
 import { sql, eq, and } from 'drizzle-orm'
-import { resolveNotifications, resolveNoticeSendHour, renderNotification } from '@storehub/schemas'
+import { resolveNotifications, resolveNoticeSendHour, renderNotification, cardTypeOf } from '@storehub/schemas'
 import { localNow, birthdayMonthDaysToday, birthdayPeriod, isBirthdayToday, isSendTime, type NoticeKind } from './scheduled-notices-logic.js'
 import { sendCardUpdate } from './push-dispatcher.js'
 import { getGoogleConfig } from './config.js'
@@ -107,11 +107,12 @@ export async function deliverNotice(job: NoticeJob, opts: { isLastAttempt?: bool
     const program = await db.query.loyaltyPrograms.findFirst({ where: (p, { eq }) => eq(p.id, entry.programId) })
     const tenant = await db.query.tenants.findFirst({ where: (t, { eq }) => eq(t.id, entry.tenantId), columns: { name: true } })
     if (!card || !program || card.status !== 'active') return await fail('La tarjeta ya no está activa')
-    const setting = resolveNotifications(program.notifications)[entry.kind as NoticeKind]
+    const setting = resolveNotifications(program.notifications, program.cardType)[entry.kind as NoticeKind]
     if (!setting?.enabled) return await fail('El aviso se apagó antes de enviarse')
     const text = renderNotification(setting.message, {
       customerName: card.customerName, businessName: tenant?.name ?? program.name, points: card.points,
       rewardThreshold: program.rewardThreshold, rewardDescription: program.rewardDescription,
+      cardType: cardTypeOf(program.cardType), balanceCents: card.balanceCents,
     })
     await sendCardUpdate(card.id, undefined, { noticeText: text })
     await db.update(loyaltyNoticeLog).set({ status: 'sent', message: text, sentAt: sql`now()` })
