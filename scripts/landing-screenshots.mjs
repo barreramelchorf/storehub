@@ -11,7 +11,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
-import { seed, cleanup, SLUG, PASSWORD, API } from './landing-seed-showcase.mjs'
+import { seed, cleanup, psql, SLUG, PASSWORD, API } from './landing-seed-showcase.mjs'
 
 const require = createRequire(`${process.env.PPTR_DIR ?? '/tmp/pptr'}/`)
 const puppeteer = require('puppeteer-core')
@@ -24,6 +24,9 @@ const CHROME = process.env.CHROME_PATH ?? '/Applications/Google Chrome.app/Conte
 const PROXY_PORT = Number(process.env.PROXY_PORT ?? 43314)
 const WEB_UPSTREAM = Number(process.env.WEB_UPSTREAM_PORT ?? 3000)
 const WEB = `http://localhost:${PROXY_PORT}`
+// Fake camera for the scanner shot: a .y4m video showing a QR with SCANNER_CODE (see /tmp/pp/redeem-cam.y4m in Kiro's notes).
+const FAKE_CAMERA = process.env.FAKE_CAMERA ?? '/tmp/pp/redeem-cam.y4m'
+const SCANNER_CODE = process.env.SCANNER_CODE ?? 'D5X9CP5N'
 if (!['localhost', '127.0.0.1'].includes(new URL(API).hostname)) throw new Error('Solo localhost')
 mkdirSync(OUT, { recursive: true }); mkdirSync(RAW, { recursive: true })
 
@@ -47,7 +50,7 @@ const srv = await startProxy()
 let browser
 try {
   const data = await seed()
-  browser = await puppeteer.launch({ executablePath: CHROME, headless: 'new', args: ['--no-sandbox'] })
+  browser = await puppeteer.launch({ executablePath: CHROME, headless: 'new', args: ['--no-sandbox', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-video-capture=${FAKE_CAMERA}`] })
   const p = await browser.newPage()
   await p.setViewport({ width: 1360, height: 900, deviceScaleFactor: 2 })
 
@@ -95,29 +98,16 @@ try {
   await btn('Tarjetas')
   await shot('cards', { x: 262, y: 110, width: 790, height: 640 }, 760)
 
-  // 6. POS: a card read by phone number joins the sale; the stamp is added when the sale is charged.
-  await go('/admin/pos')
-  for (const name of ['Latte', 'Croissant']) await p.evaluate((n) => { const els = [...document.querySelectorAll('div,span')].filter((e) => e.textContent.trim().startsWith(n) && e.children.length < 4); els.sort((a, b) => a.textContent.length - b.textContent.length); els[0]?.click() }, name)
-  await sleep(800)
-  await p.evaluate(() => [...document.querySelectorAll('button')].find((e) => e.textContent.trim() === '🎟')?.click()); await sleep(1200)
-  await p.evaluate(() => [...document.querySelectorAll('button')].find((e) => e.textContent.includes('Buscar por celular'))?.click()); await sleep(800)
-  const phone = data.cards[1].phone
-  const fields = await p.$$('input'); await fields[fields.length - 1].type(phone)
-  await btn('Buscar', true); await sleep(1500)
-  await clickText('Carlos Ramírez'); await sleep(1500)
-  await btn('Cerrar', true); await sleep(1000)
-  await shot('pos', { x: 940, y: 20, width: 400, height: 790 }, 440)
-
-  // 7. Sales: the sale paid with a prize (the free product at $0).
-  await go('/admin/sales')
-  await p.evaluate(() => { [...document.querySelectorAll('button')].find((e) => e.textContent.trim() === 'Ver')?.click() }); await sleep(1500)
-  const modal = await boxOf('Detalle de venta', 3)
-  await shot('sales', { x: modal.x - 8, y: modal.y - 8, width: modal.width + 16, height: modal.height + 16 }, 480)
-  await p.keyboard.press('Escape'); await sleep(500)
-
-  // 8. Approvals.
-  await go('/admin/approvals')
-  await shot('approvals', { x: 262, y: 20, width: 1080, height: 190 }, 900)
+  // 6. Loyalty scanner on a phone (Loyalty alone, no POS): the camera reads the QR of a card that already completed its
+  // stamps, and the scanner asks whether to give the prize or add the visit. The fake camera (FAKE_CAMERA, a .y4m video
+  // of a QR) shows member code SCANNER_CODE, given to the first showcase card (5 of 5 stamps).
+  psql(`update loyalty_cards set member_code = '${SCANNER_CODE}' where id = '${data.cards[0].id}'`)
+  await p.setViewport({ width: 390, height: 844, deviceScaleFactor: 2, isMobile: true, hasTouch: true })
+  await p.goto(`${WEB}/t/${SLUG}/admin/loyalty`); await sleep(2500)
+  await btn('Iniciar escáner'); await sleep(5000)
+  const choice = await boxOf('Canjear', 4)
+  const top = await boxOf('Escáner', 0)
+  await shot('scanner', { x: 0, y: Math.max(0, (top?.y ?? 0) - 8), width: 390, height: Math.min(844, (choice ? choice.y + choice.height + 24 : 760) - Math.max(0, (top?.y ?? 0) - 8)) }, 440)
 
   for (const [name, o] of Object.entries(OUTPUTS)) {
     const input = path.join(RAW, `${name}.png`)

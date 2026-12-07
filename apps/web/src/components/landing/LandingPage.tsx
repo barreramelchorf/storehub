@@ -12,12 +12,10 @@ const shot = (name: string, w: number, h: number, alt: string): Shot => ({ src: 
 const SHOTS = {
   apple: shot('wallet-apple', 420, 528, 'Tarjeta de sellos en Apple Wallet con cinco sellos por completar'),
   google: shot('wallet-google', 420, 710, 'Tarjeta de sellos en Google Wallet con código QR y premio'),
-  pos: shot('pos', 440, 869, 'Punto de venta con la tarjeta de un cliente agregada a la venta'),
-  sales: shot('sales', 480, 701, 'Detalle de una venta donde el cliente canjeó su premio y el producto salió gratis'),
+  scanner: shot('scanner', 440, 776, 'Escáner de Lealtad en un celular: la tarjeta del cliente tiene un premio y se elige sumar visita o canjear'),
   campaigns: shot('campaigns', 760, 452, 'Pantalla para enviar una oferta a las tarjetas instaladas, con el nombre de cada cliente'),
   notices: shot('notices', 760, 400, 'Avisos de cumpleaños y de última visita, listos para activar'),
   cards: shot('cards', 760, 616, 'Lista de tarjetas con una etiqueta que indica cuáles están instaladas en un celular'),
-  approvals: shot('approvals', 900, 158, 'Pantalla de aprobaciones con una venta con fecha pasada y una eliminación pendientes'),
 }
 
 const FEATURES: Array<{ title: string; text: string; shots: Shot[]; wide?: boolean }> = [
@@ -27,9 +25,9 @@ const FEATURES: Array<{ title: string; text: string; shots: Shot[]; wide?: boole
     shots: [SHOTS.apple, SHOTS.google],
   },
   {
-    title: 'Lo usas al cobrar, sin pasos extra',
-    text: 'Escaneas la tarjeta del cliente en el punto de venta y el sello se suma cuando cobras. Si ya completó sus sellos, el premio sale como un producto en $0 dentro de la misma venta.',
-    shots: [SHOTS.pos, SHOTS.sales],
+    title: 'Sellas con tu celular',
+    text: 'Abres el escáner en tu celular o tu computadora y apuntas al código de la tarjeta: se suma la visita. Si ya completó sus sellos, eliges si le das su premio o le sumas la visita.',
+    shots: [SHOTS.scanner],
   },
   {
     title: 'Manda ofertas que llegan al celular',
@@ -49,12 +47,6 @@ const FEATURES: Array<{ title: string; text: string; shots: Shot[]; wide?: boole
     shots: [SHOTS.cards],
     wide: true,
   },
-  {
-    title: 'Tú decides lo importante',
-    text: 'Las ventas con fecha pasada y las eliminaciones de tus cajeros llegan a una pantalla donde tú las apruebas o las rechazas.',
-    shots: [SHOTS.approvals],
-    wide: true,
-  },
 ]
 
 const SOON = [
@@ -64,7 +56,7 @@ const SOON = [
 
 const STEPS = [
   { n: '1', title: 'Tu cliente agrega su tarjeta', text: 'Escanea un código QR en tu mostrador y la guarda en su billetera.' },
-  { n: '2', title: 'Tú le das su sello al cobrar', text: 'Escaneas su tarjeta en el punto de venta. No hay nada que sellar a mano.' },
+  { n: '2', title: 'Tú le das su sello', text: 'Escaneas su tarjeta con tu celular o tu computadora. No hay nada que sellar a mano.' },
   { n: '3', title: 'Le llega el aviso', text: 'Su celular le avisa del sello, del premio y de tus ofertas.' },
 ]
 

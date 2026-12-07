@@ -127,7 +127,7 @@ try {
     await d.evaluate(async () => { for (let y = 0; y < document.body.scrollHeight; y += 600) { window.scrollTo(0, y); await new Promise((r) => setTimeout(r, 120)) } })
     await sleep(800)
     const imgs = await d.evaluate(() => [...document.querySelectorAll('img[src^="/landing/"]')].map((i) => ({ src: i.getAttribute('src'), ok: i.complete && i.naturalWidth > 0, w: i.getAttribute('width'), h: i.getAttribute('height') })))
-    check(imgs.length >= 8, `pocas imágenes (${imgs.length})`)
+    check(imgs.length >= 7, `pocas imágenes (${imgs.length})`) // hero + 2 wallet + scanner + campaigns + notices + cards
     check(imgs.every((i) => i.ok && i.w && i.h), `imágenes rotas o sin tamaño: ${JSON.stringify(imgs.filter((i) => !i.ok || !i.w))}`)
     check((await text(d)).match(/Próximamente/g).length >= 3, 'falta la etiqueta Próximamente')
   })

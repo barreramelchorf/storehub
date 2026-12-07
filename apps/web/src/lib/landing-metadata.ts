@@ -5,7 +5,7 @@ export function landingMetadata(host: string): Metadata {
   const local = /^(localhost|127\.0\.0\.1)(:|$)/.test(host)
   const base = new URL(`${local ? 'http' : 'https'}://${host}`)
   const title = 'StoreHub | Tarjeta de lealtad en el celular de tus clientes'
-  const description = 'Tarjeta de sellos en Apple Wallet y Google Wallet para tu cafetería o tienda. Tus clientes vuelven, tú les avisas desde el punto de venta. Pruébala en tu celular.'
+  const description = 'Tarjeta de sellos en Apple Wallet y Google Wallet para tu cafetería o tienda. Tus clientes vuelven y tú les avisas cuando toca regresar. Pruébala en tu celular.'
   return {
     metadataBase: base,
     title,
