@@ -1,0 +1,222 @@
+# Tipos de tarjeta de lealtad (cupón, cashback, regalo, descuento)
+
+Estado: **PROPUESTA, esperando decisiones de Fernando (sección 9). No hay código todavía.** Fecha: 2026-12-06.
+Rama: `feat/loyalty-card-types`. Origen: gap G1 de `analisis-loyalty-vs-woncards.md` (sección 1.1).
+
+## 1. Alcance
+
+Agregar cuatro tipos de tarjeta al producto de lealtad, además de la de sellos que ya existe y que **sigue siendo el tipo por defecto**.
+Solo escáner de Lealtad y panel `/admin/loyalty`. **No se toca** `routes/sales.ts`, `routes/point.ts`, `lib/loyalty/pos*.ts`, `routes/pos-loyalty.ts` ni la página del POS
+(excepción pendiente de tu permiso: caso C1, una guarda de una línea). Donde un tipo necesita el monto de la compra, el cajero lo captura en el escáner.
+
+| Tipo | Qué es | Estado de la tarjeta |
+|------|--------|----------------------|
+| `stamps` (hoy) | Sellos/puntos, premio al llegar a la meta | `points` |
+| `coupon` | Cupón de uno o pocos usos para atraer clientes | usos disponibles + vigencia |
+| `cashback` | % de cada compra que regresa como saldo | saldo en pesos |
+| `gift` | Saldo prepagado que se regala | saldo en pesos |
+| `discount` | Descuento permanente para quien porta la tarjeta | % fijo del programa |
+
+## 2. Qué se reutiliza y qué no
+
+| Pieza | Uso |
+|-------|-----|
+| `lib/loyalty/movements.ts` | **Se reutiliza y se amplía.** Los movimientos nuevos (`accrueCashback`, `spendBalance`, `loadBalance`, `redeemCoupon`, `useDiscount`, `reverseMovement`) viven ahí, junto a `addStamp`/`redeemPrize`. Las rutas solo llaman. |
+| `loyalty_transactions` (libro de movimientos) | Se reutiliza; se le agregan columnas de dinero (4.3). No se crea una tabla de saldos aparte. |
+| `request_id` único (migración 0036) | Se reutiliza como clave de idempotencia por operación, igual que el canje. |
+| `card-handoff.ts` ("Entregar tarjeta") | Se reutiliza para entregar una tarjeta de regalo vendida en caja. |
+| `install-state*.ts`, `push-dispatcher.ts` (`sendCardUpdate`), `campaigns.ts`, `scheduled-notices*.ts` | Se reutilizan sin cambios de mecanismo; solo cambia el texto y los datos que arma `pass-builder.ts`. |
+| `renderNotification`, `displayFirstName` | Se reutilizan. Se agregan variables `{saldo}`, `{monto}`, `{descuento}`; la salida para sellos debe quedar idéntica (prueba). |
+| `apple-pass.ts`, `google-pass.ts`, `wallet-assets.ts` | Se reutilizan. Un solo constructor por plataforma con ramas por tipo, no un archivo por tipo (propuesta, ver 5). Imágenes de Google siguen siendo archivos por contenido. |
+| Web: `QrScanner`, `ConfirmDialog`/`useConfirmDialog`, `PassPreview` | Se reutilizan. Nada de `alert()`/`confirm()`. Botones ≥ 40 px. |
+| `import-cards.ts` | Se reutiliza con una columna opcional `saldo` (parte 6). |
+| **NO se reutiliza:** `points` para dinero | El saldo en pesos va en columna propia (`balance_cents`). `points` alimenta `stampState`, `earnedPrizeNow`, avisos de premio y la tarjeta visual; mezclar pesos ahí rompería sellos. |
+| **NO se reutiliza:** `dailyLimitReached` para dinero | Cuenta `earn` hechos por una persona; cashback puede acumularse varias veces al día. Los movimientos de dinero usan tipos propios y no entran a ese conteo. |
+| **NO se reutiliza:** `/api/admin/loyalty/adjust` tal cual para dinero | Hace `Math.max(0, …)` y guarda el `delta` original aunque se haya recortado: libro y saldo se desfasan. Para dinero se rechaza en vez de recortar. |
+
+## 3. Modelo de datos (migraciones desde 0040, a mano e idempotentes)
+
+### 3.1 `loyalty_programs`
+- `card_type text not null default 'stamps'` con `CHECK (card_type in ('stamps','coupon','cashback','gift','discount'))`.
+  Los programas existentes quedan en `stamps` por el default (Postgres 17 no reescribe la tabla). No se cambia ninguna columna existente.
+- `type_config jsonb not null default '{}'`: reglas por tipo, validadas con Zod (unión discriminada por `card_type`), igual que `notifications`:
+  - `coupon`: `description`, `uses` (default 1), `validUntil` o `validDays` desde que se emite, `maxCards` (tope opcional).
+  - `cashback`: `percentBp` (puntos base: 500 = 5 %), `minPurchaseCents`, `maxOperationCents`.
+  - `gift`: `maxOperationCents`, `expiresMonths` (null = sin vencimiento), `allowTopUp`.
+  - `discount`: `percentBp`, `validUntil` o `validDays` opcional.
+  - común: `enrollment: 'public' | 'staff'` (quién puede emitir tarjetas; `gift` solo `staff`).
+- **El tipo no se puede cambiar** una vez que el programa tiene tarjetas (409). Se elige al crear.
+- Prueba para el `CHECK`/default: columna nueva, no hay datos previos que validar. Query de verificación antes de desplegar: `select count(*) from loyalty_programs where card_type <> 'stamps'` debe dar 0.
+
+### 3.2 `loyalty_cards`
+- `balance_cents integer not null default 0 CHECK (balance_cents >= 0)`. Último seguro contra saldo negativo, además de la lógica (sección 4.2).
+- `expires_at timestamp null`: vigencia de la tarjeta (cupón, descuento, regalo con vencimiento). El canje/uso lo revisa al momento; no hace falta un cron para que deje de funcionar.
+- `points` sigue igual. En `coupon`, `points` se usa como **usos disponibles** (se inicializa con `uses`): es el mismo patrón "contador entero" y reutiliza el canje con bloqueo; el pase de cupón no usa `stampState`.
+
+### 3.3 `loyalty_transactions` (el libro)
+- Tipos nuevos en el enum `loyalty_tx_type`: `topup` (carga de saldo), `spend` (gasto de saldo), `cashback`, `coupon_use`, `discount_use`, `reversal`, `expire`. `ALTER TYPE … ADD VALUE IF NOT EXISTS` en un archivo de migración **propio** (el valor nuevo no puede usarse en la misma transacción que lo crea; ver 0026 como precedente). Los valores existentes (`earn`, `redeem`, `adjust`) no cambian.
+- `amount_cents integer null` (con signo: + entra, − sale), `balance_after_cents integer null`, `purchase_cents integer null` (monto de la compra capturado por el cajero), `parent_tx_id uuid null`, `reverses_tx_id uuid null` con índice único parcial (un movimiento solo se revierte una vez).
+- Las filas viejas quedan con `NULL` en esas columnas. `points` y `balance_after` se siguen llenando (en tipos de dinero `points = 0`).
+- **El libro es inmutable** para tipos de dinero: no hay UPDATE ni DELETE. Una corrección es otro movimiento (`reversal` o `adjust`).
+
+### 3.4 Lo que NO cambia
+`sale_loyalty_cards`, `loyalty_notice_log`, `loyalty_campaigns`, `apple_pass_registrations`, tablas de ventas.
+
+## 4. Flujos por tipo
+
+### 4.1 Escaneo
+El QR es el mismo (`member_code`), así que el escáner no sabe el tipo hasta consultar. `POST /api/admin/loyalty/scan` (acción `auto`):
+- `stamps`: **igual que hoy** (suma el sello, `needsChoice` si hay premio).
+- Otros tipos: **no modifica nada**; responde `{ card, cardType, needsInput: true, … }` con lo que la pantalla necesita (saldo, % de cashback, descuento, cupón disponible/vencido). El cajero captura y confirma; la operación es una segunda llamada.
+
+Operación: `POST /api/admin/loyalty/operate` con `{ code, via: 'qr'|'phone', op, amountCents?, useBalanceCents?, requestId }`.
+- `requestId` obligatorio (uuid por intento, como `redeem`): un doble toque o reintento devuelve el primer resultado (`replay: true`).
+- Una transacción con `SELECT … FOR UPDATE` sobre la tarjeta, valida tenant, estado, programa activo, tipo, vigencia; luego mueve dinero con `UPDATE … WHERE balance_cents >= x` y escribe el libro. Los avisos salen después del commit, como hoy.
+- **Gastar saldo, canjear cupón y usar descuento solo con QR** (como el canje de premio, decisión 2026-12-05). La búsqueda por celular muestra el saldo en solo lectura. El QR es un valor al portador igual que una tarjeta física; se menciona en 6.
+- Permiso: `loyalty.scan` para acumular, gastar, canjear cupón y usar descuento. Carga de saldo, reversa y ajuste: `loyalty.manage` (decisión D4).
+
+### 4.2 Reglas de dinero (todas las que tocan saldo)
+1. Centavos enteros. Nunca `float`. El navegador manda texto o centavos; el servidor valida (`^\d{1,7}(\.\d{1,2})?$`, > 0, ≤ `maxOperationCents`).
+2. Saldo nunca negativo: bloqueo de fila + `WHERE balance_cents >= x` + `CHECK`. Si no alcanza, 409 con el saldo, sin mover nada.
+3. Pago parcial: si la compra es mayor al saldo, el cajero elige "usar todo el saldo ($X)"; el resto se cobra por otro medio. Nunca se usa más que el saldo.
+4. Cashback = `floor(base × percentBp / 10000)`, el servidor lo calcula (el navegador solo muestra una vista previa). `base` = compra − saldo usado en esa misma compra (no se gana cashback sobre lo pagado con saldo). Una operación de "compra con saldo" escribe dos filas: `spend` (lleva el `request_id`) y `cashback` (`parent_tx_id` = la primera).
+5. El porcentaje vigente se guarda en cada movimiento (`note`/JSON corto); cambiar el programa solo afecta compras futuras.
+6. Monto grande o con aspecto de error (≥ umbral del programa): el escáner pide confirmar con `ConfirmDialog` mostrando "Compra $200.00 → cashback $10.00". Mismo diálogo antes de cualquier gasto de saldo.
+7. Todo movimiento escribe `audit_log` (`loyalty_balance_*`), como `loyalty_redeem`.
+
+### 4.3 Por tipo
+
+**Tarjeta de regalo (`gift`).** Solo `staff` emite: "Vender tarjeta de regalo" (gerente/admin) captura monto y, opcional, nombre/correo; se crea la tarjeta con saldo (`topup`) y se entrega con `card-handoff` (QR de un solo uso). Recarga permitida si `allowTopUp`. Gasto: 4.2. Vencimiento opcional (D2).
+**Cashback (`cashback`).** Inscripción pública como sellos. Compra: el cajero captura el monto, confirma, se acumula. Gasto: igual que regalo. Bono de bienvenida en pesos: no en v1.
+**Cupón (`coupon`).** Inscripción pública (adquisición) con tope `maxCards` y una tarjeta por correo (y por celular si se captura). Canje: `points - 1` donde `points > 0`, con bloqueo y `request_id`. Al agotarse los usos el pase se marca `voided`/expirado (mecanismo que ya existe). Vigencia en `expires_at`, calculada al emitir.
+**Descuento (`discount`).** Emisión pública o `staff` (configurable). El escáner muestra "10 % de descuento" bien visible; el cajero lo aplica a mano. Opcional: capturar el monto para registrar el ahorro (`discount_use`, sin mover saldo). Sin límite diario; cada uso queda en el libro.
+
+### 4.4 Correcciones y devoluciones
+- `POST /api/admin/loyalty/movements/:id/reverse` (`loyalty.manage`, nota obligatoria): crea un `reversal` ligado al original, una sola vez (índice único). Si el saldo ya no alcanza para revertir un cashback, se revierte `min(saldo, monto)` y la diferencia queda anotada; el saldo nunca queda negativo. Revertir un `spend` o `topup` también respeta el saldo.
+- Ajuste manual de dinero: rechaza si dejaría saldo negativo (no recorta).
+- Devolución de una compra con cashback/saldo hecha en el POS: **manual** en esta fase (el gerente revierte el movimiento). No se enlaza al POS.
+- Tarjeta de cupón canjeada por error: reversa que devuelve el uso, solo si no venció.
+
+### 4.5 Tarjetas anuladas, bloqueadas, borradas
+- Bloqueada/anulada: no se gasta, no se acumula, no se canjea (igual que hoy). El saldo se conserva.
+- **Anular una tarjeta con saldo > 0 exige un motivo** (reembolsado / traspasado / pérdida aceptada) y deja un movimiento `adjust` que lo lleva a 0. Sin ese paso, el saldo del cliente desaparecería sin rastro.
+- **Borrar** (`DELETE /cards/:id`, que hoy borra también el libro): se rechaza para tipos de dinero con movimientos. Se usa anular.
+- Volver a inscribirse con el mismo correo tras anular: regalo/cashback empiezan en 0 (no se hereda el saldo; lo que quedó se resolvió al anular).
+
+### 4.6 Vencimiento
+- Cupón y descuento: pueden vencer (promoción informada). Fin del día de vencimiento en `BUSINESS_TIMEZONE`.
+- Regalo y cashback: ver D2. Si se activa vencimiento: se muestra en el pase y en la pantalla de venta, y se agenda un aviso previo (parte 6, kind `expiring` en `scheduled-notices`, una vez por tarjeta y periodo con el `loyalty_notice_log` único que ya existe).
+- Al vencer el saldo se registra un movimiento `expire` que lo lleva a 0 (el libro explica por qué bajó). Lo hace un job pg-boss diario del worker existente, idempotente (movimiento único por tarjeta+vencimiento).
+
+## 5. Pase en Apple Wallet y Google Wallet
+
+### Apple (verificado en la guía oficial)
+La guía de creación de pases de Apple define el estilo `storeCard` para "tarjetas de lealtad, de descuento, de puntos y **de regalo**", y pide mostrar el saldo en el pase cuando la cuenta lo tiene; `coupon` es para cupones y ofertas especiales (borde perforado e imagen strip); `generic` para lo que no encaja. Fuente: [Pass Design and Creation, Apple](https://developer.apple.com/library/archive/documentation/UserExperience/Conceptual/PassKit_PG/Creating.html).
+**Propuesta:** `storeCard` para los cinco tipos (un solo constructor, la misma lógica de web service, `voided`, `expirationDate`). El estilo `coupon` es más fiel al cupón pero añade otro diseño que mantener; se deja como mejora (D1). Campo de saldo: `currencyCode: 'MXN'` y `changeMessage` con `%@` en el mismo patrón que el contador de puntos (a confirmar contra el *PassKit Package Format Reference* al construir; no lo verifiqué en esta sesión).
+Regla de producción: **no se agrega ningún campo con valor de relleno** y no se toca el pase de sellos. Los pases de tipos nuevos nacen con su contenido completo; los pases de sellos ya instalados no cambian. Prueba obligatoria: el `pass.json` de una tarjeta de sellos es idéntico antes y después del cambio (snapshot).
+
+### Google (verificado en la documentación oficial)
+- Google tiene clases separadas por tipo (`LoyaltyClass`/`LoyaltyObject`, `GiftCardClass`/`GiftCardObject`, `OfferClass`, `GenericClass`) y cada objeto debe referenciar una clase **del mismo tipo** ya aprobada. Fuentes: [Passes Classes and Objects](https://developers.google.com/wallet/retail/gift-cards/overview/how-classes-objects-work), [GiftCardObject](https://developers.google.com/wallet/reference/rest/v1/giftcardobject).
+- `GiftCardObject` pide `cardNumber` (obligatorio), admite `pin`, `balance` (Money) y `balanceUpdateTime`.
+- **`LoyaltyObject.loyaltyPoints.balance` admite `money`** (además de `string`, `int`, `double`), y también `secondaryLoyaltyPoints`. Por eso un saldo en pesos se puede mostrar en la `LoyaltyClass` que ya usamos. Fuente: [LoyaltyObject](https://developers.google.com/wallet/reference/rest/v1/loyaltyobject). Límite recomendado del balance: 7 caracteres, la etiqueta 9 (un saldo como "$1,250.50" tiene 9: se muestra sin centavos cuando son 00 y se acorta en miles; caso a probar en dispositivo).
+- **Aprobación de Google (corrección a lo que se asumía):** según la documentación, el acceso de publicación se pide **por cuenta emisora (Issuer)**, no por tipo de pase: mientras el Issuer está en modo demo solo se emiten pases a cuentas de prueba y los pases llevan "[TEST ONLY]"; con el acceso aprobado se quita. Las páginas de "solicitar acceso" de loyalty, gift cards y offers son el mismo procedimiento. Fuente: [Requesting publishing access](https://developers.google.com/wallet/retail/gift-cards/test-and-go-live/request-publishing-access). Además cada clase tiene `reviewStatus` y la plataforma la pasa a `approved` automáticamente (la clase de lealtad ya funciona así en el código: `reviewStatus: 'UNDER_REVIEW'`). Fuente: [LoyaltyClass](https://developers.google.com/wallet/reference/rest/v1/loyaltyclass).
+  **No encontré en la documentación** que usar `GiftCardClass` u `OfferClass` pida una aprobación distinta a la del Issuer. Tampoco puedo descartarlo (Google puede revisar caso por caso); **no verificado en la práctica**. El Issuer de producción debe tener acceso de publicación (pendiente de la Fase 0 de `loyalty-wallet.md`): acción del dueño, no del código.
+- **Propuesta:** `LoyaltyClass` para todos los tipos. Cero clases nuevas, cero riesgo de aprobación, el saldo en pesos ya cabe en `loyaltyPoints.balance.money`, y Wallet/notificaciones/callbacks/reconcile siguen igual. `GiftCardClass` aportaría la presentación nativa de tarjeta de regalo (número, PIN) a cambio de otra clase, otro sync de clase y otro flujo de instalación; se deja como mejora (D1).
+- Notificaciones: igual que hoy, `addMessage TEXT_AND_NOTIFY` con tope de 3/24 h por pase. Aviso de compra con cashback o gasto de saldo cuenta contra ese tope; si un cliente compra seguido, los avisos extra se degradan a `TEXT` (comportamiento ya existente).
+
+### Contenido del pase por tipo
+
+| Tipo | Apple (campos) | Google (`LoyaltyObject`) |
+|------|----------------|--------------------------|
+| stamps | sin cambio | sin cambio |
+| cashback / gift | principal: "Saldo $X" (`currencyCode`); secundario: % de cashback o vigencia | `loyaltyPoints` = Saldo (money); texto con regla |
+| coupon | principal: descripción de la oferta; auxiliar: usos disponibles y vigencia | `loyaltyPoints` = usos; texto con la oferta |
+| discount | principal: "10 % de descuento" | `loyaltyPoints` = "10 %" (string) |
+
+QR: el mismo `member_code`. El nombre del cliente, colores y logo salen de `resolveProgramPassData` (**no se cambia branding ni logo**; coordinar con la sesión del logo si ambas tocan `pass-builder.ts` o `PassPreview.tsx`).
+
+## 6. Avisos, campañas y programas existentes
+
+- **Avisos** (`earn`, `prize`, `redeem`, `birthday`, `inactive`): los textos por defecto dependen del tipo (`DEFAULT_NOTIFICATIONS` por tipo). Mapa: `earn` = "al comprar/acumular" (cashback), `redeem` = "al usar saldo/cupón", `prize` no aplica fuera de sellos (se oculta en el panel). Variables nuevas: `{saldo}`, `{monto}`, `{descuento}`. `{faltan}`, `{premio}`, `{progreso}` solo para sellos: en otros tipos el panel no las ofrece y `renderNotification` no las deja sin resolver (caería literal `{faltan}` en el celular). Cumpleaños y última visita funcionan en todos los tipos (`last_scan_at` se actualiza en cada movimiento).
+- **Campañas:** sin cambio de mecanismo (por programa). El texto usa las mismas variables del tipo.
+- **Programas de sellos existentes:** `card_type='stamps'` por default, sin tocar `points`, pases ni endpoints. Pruebas de regresión: `scan`, `redeem`, `adjust`, POS (`pos.ts` con sus mocks) y snapshots de `pass.json`/payload de Google de una tarjeta de sellos antes y después.
+- **Multi-programa:** una tarjeta pertenece a un programa y un cliente puede tener varias (una de sellos y una de regalo = dos pases). La regla comercial vigente (más de un programa requiere el add-on `loyaltyMultiProgram`) no cambia (D6).
+- **Seguridad de tenant:** todas las consultas con `tenant_id` y el tenant de `authenticate()`; pruebas de "tarjeta de otra tienda" por cada operación (no hay RLS).
+
+## 7. CASOS ESPECIALES
+
+Regla del dueño: listados antes de proponer. Marcados con su resolución.
+
+**Dinero y saldo**
+1. Saldo negativo: imposible (bloqueo + `WHERE` + `CHECK`). Sin saldo suficiente: 409 y nada se mueve.
+2. Dos cajeros a la vez sobre la misma tarjeta: `FOR UPDATE` los serializa; el segundo ve el saldo ya descontado. Prueba con dos peticiones simultáneas que juntas excedan el saldo: solo una pasa.
+3. Doble toque / reintento por red: `request_id` único; devuelve el primer resultado. Si el reintento llega con el mismo `requestId` pero otro monto, se responde 409 (no se aplica en silencio).
+4. Operación de dos filas (`spend` + `cashback`): una sola transacción; el `request_id` está en la primera; el reintento reconstruye ambas.
+5. Redondeo: `floor` a centavo, en el servidor; las pruebas incluyen $0.01, $0.99 con 5 % (= 0) y montos con 3 decimales (rechazados).
+6. Errores de captura (200 por 2000): confirmación con monto y resultado, tope `maxOperationCents`, `performedBy` en el libro y reversa por un gerente.
+7. Cambio de porcentaje con tarjetas ya acumuladas: no afecta lo ya acreditado.
+8. Cashback sobre lo pagado con saldo: no se acredita (4.2.4); evita saldo infinito.
+9. Cashback inmediato vs diferido y devoluciones de la compra después de gastar el cashback: D7; la reversa nunca deja saldo negativo.
+10. Saldo en el pase desactualizado: el pase se reemite tras cada movimiento (`sendCardUpdate`); el escáner siempre lee el saldo del servidor, nunca el del pase. Un saldo viejo en el celular no permite gastar de más.
+11. Pantalla de Google con saldo de más de 7 caracteres: formato corto (ver 5).
+12. Moneda: solo MXN en v1 (`currencyCode` fijo); otra moneda sería otra decisión.
+
+**Control interno**
+13. Cajero que acredita cashback inflado o regala saldo: topes, libro con `performedBy`, `audit_log`, reporte por cajero (G18, fase posterior); la carga de saldo requiere `loyalty.manage` (D4).
+14. QR como valor al portador: una captura de pantalla del QR permite gastar saldo en caja. Mitigaciones v1: solo con QR leído por el cajero, topes por operación, bloqueo inmediato por el panel, aviso al celular en cada gasto. PIN o código por tarjeta queda como mejora si se detecta abuso.
+15. Fuerza bruta del `member_code` (8 caracteres): las rutas exigen sesión de cajero; se agrega límite de intentos fallidos por usuario en `operate` (se reutiliza el limitador de Fastify que ya usan otras rutas, a confirmar en el código al construir).
+16. Cuenta de caja: **una carga de tarjeta de regalo cobrada en efectivo no está en la sesión de caja** y un pago con saldo registrado como venta en efectivo la sobrestima. Con el POS fuera de alcance, el arqueo y los reportes de ventas **no se enteran** de saldo cargado ni gastado. Es la limitación más seria; D5.
+17. Contable y fiscal: el saldo sin usar es un pasivo del negocio y la carga no es ingreso hasta consumirse; el tratamiento fiscal (CFDI de la carga/consumo, IVA) **no está verificado**: consultarlo con el contador antes de vender saldo.
+
+**Cupón**
+18. Un solo uso: `points > 0` con `FOR UPDATE` + `request_id`; dos cajeros a la vez: uno canjea, el otro recibe "ya usado".
+19. Cupón vencido: se rechaza al escanear (mensaje "Cupón vencido el …"), el pase queda `voided`/expirado.
+20. Alta masiva con correos falsos para obtener muchos cupones: una por correo y por celular, `maxCards`, y el cupón se inscribe como los sellos (sin QR compartido distinto). El límite por celular solo sirve si el celular se captura; no es una defensa fuerte; si es problema, `enrollment: 'staff'`.
+21. Cupón reclamado y programa pausado/desactivado: igual que hoy, "Programa inactivo".
+
+**Tarjetas anuladas/bloqueadas**
+22. Ver 4.5. Una tarjeta de regalo bloqueada por sospecha de fraude conserva el saldo; al desbloquear sigue todo.
+23. Cliente bloqueado no puede re-inscribirse (regla actual `duplicateAction` = rechazar). Se mantiene.
+
+**Ley (México)**
+24. Vencimiento del saldo de una tarjeta de regalo: ver D2. Resumen de lo verificado: la LFPC (texto vigente en `diputados.gob.mx`, última reforma DOF 12-12-2025) **no tiene un artículo específico sobre tarjetas de regalo ni monederos** (busqué "monedero", "tarjeta de regalo", "vales", "prepago", "certificados de regalo" en el texto completo y no aparece). Aplican reglas generales: el proveedor debe informar y **respetar** plazos, fechas y condiciones ofrecidas (art. 7), la información debe ser veraz y clara (art. 32), las disposiciones son irrenunciables (art. 1), y en contratos de adhesión no valen las cláusulas que permitan modificar unilateralmente el contenido o sustraerse de obligaciones (art. 90, fr. I). No encontré una fuente oficial que permita ni prohíba expresamente que venza el saldo; **no es una conclusión jurídica**: hay que confirmarlo con un abogado o con Profeco antes de activar vencimiento en regalo.
+   Fuente: [LFPC, Cámara de Diputados](https://www.diputados.gob.mx/LeyesBiblio/pdf/LFPC.pdf).
+25. Posible regulación financiera (saldo prepagado "abierto" o transferible a terceros) y fondos de pago electrónico: **no verificado**. La tarjeta de esta propuesta es de circuito cerrado (solo para consumir en la misma tienda, sin retiro ni transferencia); si el negocio quiere reembolsos en efectivo o canje en otros comercios, hay que revisarlo con un abogado.
+
+**Migración de WonCards**
+26. Xalli solo usaba sellos (ya migrado con `import-cards.ts`). Otras tiendas con cashback/regalo/descuento: el análisis indica que la exportación de WonCards solo trae datos de contacto; **no está verificado** que incluya saldos. Se importa con una columna `saldo` y un movimiento `adjust` "Saldo inicial migrado", y el negocio reconcilia contra su sistema anterior. Los pases de WonCards no se pueden actualizar desde aquí; el cliente instala el nuevo.
+
+**Android / iPhone**
+27. iPhone: se registra al instalar, el saldo se actualiza por push; el aviso discreto llega con el `changeMessage` (patrón del contador). Android: depende de la regla de envío de `install-state` y del tope 3/24 h; el saldo se actualiza aunque no haya aviso.
+28. Cliente sin teléfono o con la tarjeta no instalada: puede gastar con el QR impreso/de la página de entrega; la búsqueda por celular nunca gasta.
+29. Expiración en el pase: Apple `expirationDate`, Google `validTimeInterval`/`state`. Un pase de regalo con saldo no se marca vencido salvo que el negocio haya activado vencimiento.
+
+**POS**
+30. **C1. La tarjeta de otro tipo escaneada en el POS.** `lib/loyalty/pos.ts` llama `addStamp` a cualquier tarjeta activa: a un cliente con tarjeta de regalo le daría "sellos" y rompería su saldo lógico. Esto exige tocar `pos.ts` (estado `inactive` si el tipo no es `stamps`) y el escaneo de `pos-loyalty.ts` (mensaje "Esta tarjeta no se usa en el punto de venta"), **fuera de lo que se me permite sin tu OK** (D3). Un `throw` en `addStamp` no sirve: una venta de Point ya cobrada nunca debe fallar por lealtad.
+31. Lo que dejamos preparado sin cerrar puertas: las funciones de dinero aceptan `saleId?` y `at`, y el libro ya tiene `sale_id`, para que una fase futura de POS acumule cashback o cobre con saldo con el mismo código.
+
+## 8. Partes (cada una con pruebas unitarias, e2e en Compose y navegador con la imagen de producción)
+
+1. **Base común + regalo.** Migraciones (0040 enum, 0041 columnas), Zod, `movements.ts` (dinero), `operate`/`scan`, programa con tipo (crear, editar reglas, tipo inmutable), pase Apple/Google de saldo, escáner con monto + `ConfirmDialog`, vender y recargar regalo, reversa, anular con saldo, borrado bloqueado, snapshots de sellos. Es la parte grande; el resto reutiliza su infraestructura.
+2. **Cashback.** Acumular, gastar y combinar; avisos.
+3. **Cupón.** Canje de un uso, vigencia, tope, pase.
+4. **Descuento.** Pase y pantalla del escáner, registro de uso.
+5. **Vencimiento y aviso previo** (solo si D2 lo activa) y job `expire`.
+6. **Importación con `saldo`** y reporte/CSV de movimientos de dinero si hace falta.
+
+## 9. Decisiones que necesito de Fernando
+
+| # | Pregunta | Opciones | Recomendación |
+|---|----------|----------|---------------|
+| D1 | Estilo de pase | A) `storeCard` (Apple) y `LoyaltyClass` (Google) para todos. B) `coupon` (Apple) y `OfferClass` (Google) para cupón y `GiftCardClass` para regalo. | **A.** Un solo constructor y cero clases nuevas en Google; B se puede hacer después por tipo. |
+| D2 | Vencimiento del saldo de regalo/cashback | A) Sin vencimiento. B) Opcional por programa con el negocio avisando los términos. C) Obligatorio. | **A por defecto, B disponible** (parte 5) tras confirmar con abogado; no encontré regla expresa (caso 24). |
+| D3 | ¿Puedo tocar `pos.ts` y `pos-loyalty.ts` para una guarda de tipo (caso C1)? | A) Sí, 1 línea en cada archivo con prueba. B) No: queda restringido a que Xalli no emita otros tipos al POS. | **A**, es lo único seguro con Point en producción. |
+| D4 | ¿Quién carga saldo (vender/recargar regalo) y revierte? | A) Solo `loyalty.manage` (admin/gerente), sin permiso nuevo. B) Permiso nuevo `loyalty.load` asignable al cajero (migración de roles como la 0034). C) Cualquiera con `loyalty.scan`. | **A** (menos mantenimiento, cierra el fraude de "cargar sin cobrar"). |
+| D5 | Dinero fuera del arqueo de caja y de ventas (caso 16) | A) Aceptarlo en v1 y mostrar aviso en el panel. B) No lanzar regalo/cashback hasta tener método de pago "saldo" en el POS. | **A** con el aviso, solo si ninguna tienda lo usa de verdad aún; si Xalli lo va a usar ya, B. ¿Quién lo usaría primero? |
+| D6 | Reglas comerciales | A) Mantener (más de un programa = add-on `loyaltyMultiProgram`). B) Los tipos nuevos no cuentan como "otro programa". | **A.** Es decisión comercial tuya. |
+| D7 | Cashback disponible | A) Inmediato. B) Al día siguiente (ventana de devoluciones). | **A** en v1; el libro permite B después. |
+| D8 | Topes por operación (por defecto, editables por programa) | $5,000.00 regalo, $2,000.00 cashback; confirmación siempre antes de gastar. | Esos valores. |
+| D9 | Tarjeta de regalo sin correo | A) Se permite, se entrega con el QR/enlace (sin recuperación por correo). B) Correo obligatorio. | **A con correo opcional** y aviso "sin correo no se puede recuperar". |
+| D10 | Orden de partes (sección 8) y alcance de v1 (¿todas las partes?) | Confirmar o cambiar. | El orden propuesto. |
+
+Hasta que respondas no escribo código.
