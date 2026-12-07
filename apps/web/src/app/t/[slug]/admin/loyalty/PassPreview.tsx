@@ -4,7 +4,7 @@ import { SAMPLE_CODE, SAMPLE_QR } from '@/lib/sample-qr'
 import { assetUrl } from '@/lib/assets'
 // Only the stamp module: the whole package would add Zod and every schema to the landing page (~17 KB).
 import { stampState, rewardProgress, resolveStampColors, buildStampsSvg, buildPassIconSvg } from '@storehub/schemas/loyalty-stamps'
-import { formatMoney } from '@storehub/schemas'
+import { formatMoney, formatPercentBp, isMoneyType } from '@storehub/schemas'
 
 // Same neutral defaults the real pass generator uses (apps/api .../pass-data.ts DEFAULT_BRANDING).
 const DEFAULTS = { bg: '#1f2937', fg: '#ffffff', label: '#cbd5e1' }
@@ -32,6 +32,8 @@ export interface PassPreviewProps {
   /** 'gift' shows a money balance instead of stamps (default: stamps). */
   cardType?: string
   sampleBalanceCents?: number
+  /** Cashback programs print their percent (basis points) on the card. */
+  cashbackPercentBp?: number
 }
 
 function SampleQr({ size }: { size: number }) {
@@ -86,7 +88,7 @@ export function PassPreview(p: PassPreviewProps) {
   const name = p.businessName || 'Tu negocio'
   const reward = p.rewardDescription || 'Recompensa'
 
-  const money = p.cardType === 'gift'
+  const money = isMoneyType(p.cardType)
   const state = stampState(p.samplePoints, p.rewardThreshold)
   const stampsMode = !money && state.mode === 'stamps'
   const colors = resolveStampColors({ ...p.programBranding, bgColor: bg }, bg)
@@ -149,6 +151,12 @@ export function PassPreview(p: PassPreviewProps) {
                 <p className="text-sm" data-testid="pass-counter">{counterValue}</p>
               </div>
             )}
+            {money && p.cashbackPercentBp ? (
+              <div>
+                <p className="text-[10px] tracking-wide" style={{ color: label }}>CASHBACK</p>
+                <p className="text-sm">{formatPercentBp(p.cashbackPercentBp)} de tus compras</p>
+              </div>
+            ) : null}
             {progress && (
               <div className={stampsMode ? 'text-right' : ''}>
                 <p className="text-[10px] tracking-wide" style={{ color: label }}>PREMIOS</p>
@@ -186,6 +194,12 @@ export function PassPreview(p: PassPreviewProps) {
             {progress && <div className="text-right"><p className="opacity-75">Premios</p><p className="font-medium" data-testid="pass-prizes">{progress.prizes}</p></div>}
           </div>
           {stampsMode && <Stamps svg={googleHero} label={stampsLabel} />}
+          {money && p.cashbackPercentBp ? (
+            <div className="px-4 py-3 text-xs">
+              <p className="opacity-75">Cashback</p>
+              <p className="font-medium">Ganas {formatPercentBp(p.cashbackPercentBp)} de tus compras en saldo para usar aquí.</p>
+            </div>
+          ) : null}
           {p.rewardThreshold ? (
             <div className="px-4 py-3 text-xs">
               <p className="opacity-75">Premio</p>

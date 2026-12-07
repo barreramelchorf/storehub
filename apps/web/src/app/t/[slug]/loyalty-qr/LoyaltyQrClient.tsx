@@ -1,6 +1,7 @@
 'use client'
 import { useEffect, useState } from 'react'
 import QRCode from 'qrcode'
+import { publicCardCopy } from '@storehub/schemas'
 
 interface Props {
   slug: string
@@ -9,9 +10,11 @@ interface Props {
   programName: string
   rewardDescription?: string | null
   rewardThreshold?: number | null
+  cardType?: string
+  highlight?: string | null
 }
 
-export function LoyaltyQrClient({ slug, programId, businessName, programName, rewardDescription, rewardThreshold }: Props) {
+export function LoyaltyQrClient({ slug, programId, businessName, programName, rewardDescription, rewardThreshold, cardType, highlight }: Props) {
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null)
   const [enrollUrl, setEnrollUrl] = useState('')
 
@@ -48,9 +51,10 @@ export function LoyaltyQrClient({ slug, programId, businessName, programName, re
         )}
 
         <p className="text-xl font-semibold text-gray-900">📲 Escanea para registrarte</p>
-        <p className="text-gray-500 mt-2">Acumula puntos en cada visita.</p>
+        <p className="text-gray-500 mt-2">{publicCardCopy(cardType).tagline}</p>
 
-        {rewardDescription && rewardThreshold && (
+        {highlight && <p className="mt-4 inline-block bg-gray-100 rounded-full px-4 py-1.5 text-sm text-gray-700">{highlight}</p>}
+        {!highlight && rewardDescription && rewardThreshold && (
           <p className="mt-4 inline-block bg-gray-100 rounded-full px-4 py-1.5 text-sm text-gray-700">
             🎁 {rewardDescription} al llegar a {rewardThreshold} puntos
           </p>

@@ -1,6 +1,6 @@
 'use client'
 /**
- * Gift card screens of the loyalty admin (.kiro/specs/loyalty-card-types.md): spend the balance in the scanner, sell a
+ * Money card screens of the loyalty admin (gift cards and cashback) (.kiro/specs/loyalty-card-types.md): spend the balance in the scanner, sell a
  * card, reload / correct / undo a movement, and void a card that still has money. Amounts are typed as text and parsed
  * with the same functions the API uses (@storehub/schemas); the API stays the authority on every rule.
  * Each operation carries a `requestId` (one per attempt, kept on a retry) so a double tap or a flaky network never moves
@@ -9,10 +9,13 @@
 import { useState, type ReactNode } from 'react'
 import { api } from '@/lib/api'
 import { useConfirmDialog } from '@/components/ConfirmDialog'
-import { formatMoney, parseMoneyToCents, parseSignedMoneyToCents, amountProblem, DEFAULT_GIFT_MAX_OPERATION_CENTS } from '@storehub/schemas'
+import { formatMoney, parseMoneyToCents, parseSignedMoneyToCents, amountProblem, cashbackOutcome, formatPercentBp, DEFAULT_GIFT_MAX_OPERATION_CENTS, DEFAULT_CASHBACK_MAX_OPERATION_CENTS } from '@storehub/schemas'
 
 /** Shown wherever money enters or leaves a gift card (decision D5: the cash drawer is not connected yet). */
 export const CASH_NOTICE = 'El dinero de las tarjetas de regalo no aparece en el corte de caja ni en los reportes de ventas. Si cobras una recarga en efectivo, llévala aparte.'
+
+/** Cashback: the balance is a discount the cashier applies by hand, so only the difference is charged. */
+export const CASHBACK_NOTICE = 'El saldo que usa el cliente no se registra en el corte de caja ni en las ventas: cobra solo la diferencia y regístrala como siempre.'
 
 const inputClass = 'w-full border border-gray-300 rounded-lg px-3 min-h-[44px] text-base focus:outline-none focus:ring-2 focus:ring-gray-400'
 const primaryBtn = 'min-h-[44px] bg-gray-900 text-white rounded-lg px-4 text-sm font-medium hover:bg-gray-800 disabled:opacity-50'
@@ -208,6 +211,8 @@ export function SellGiftCardModal({ token, programs, onClose, onSold }: {
 
 // ─── Reload, correct, undo ──────────────────────────────────────────────────
 
+const TX_WORD: Record<string, string> = { topup: 'la carga', cashback: 'el cashback', spend: 'el cobro' }
+
 export type BalanceAction =
   | { kind: 'topup'; card: { id: string; customerName: string; balanceCents: number } }
   | { kind: 'adjust'; card: { id: string; customerName: string; balanceCents: number } }
@@ -246,7 +251,7 @@ export function BalanceActionModal({ token, action, onClose, onDone }: { token: 
       if (!note.trim()) { setError('Escribe el motivo'); return }
       path = `/api/admin/loyalty/movements/${action.tx.id}/reverse`
       body = { note: note.trim() }
-      message = `Se revertirá ${action.tx.type === 'topup' ? 'la carga' : 'el cobro'} de ${formatMoney(Math.abs(action.tx.amountCents))}. Quedará registrado en el historial.`
+      message = `Se revertirá ${TX_WORD[action.tx.type] ?? 'el movimiento'} de ${formatMoney(Math.abs(action.tx.amountCents))}. Quedará registrado en el historial.`
     }
     if (!(await ask({ title: 'Confirmar', message, confirmLabel: 'Confirmar' }))) return
     setBusy(true)
@@ -269,7 +274,7 @@ export function BalanceActionModal({ token, action, onClose, onDone }: { token: 
         {action.kind === 'adjust' && <MoneyField label="Monto (usa - para quitar)" value={amount} onChange={setAmount} signed autoFocus />}
         {action.kind === 'reverse' && (
           <p className="text-sm text-gray-700 bg-gray-50 rounded-lg px-3 py-2">
-            {action.tx.type === 'topup' ? 'Carga' : 'Cobro'} de {formatMoney(Math.abs(action.tx.amountCents))}. Revertir una carga solo quita lo que todavía queda de saldo.
+            {action.tx.type === 'topup' ? 'Carga' : action.tx.type === 'cashback' ? 'Cashback' : 'Cobro'} de {formatMoney(Math.abs(action.tx.amountCents))}. {action.tx.type === 'spend' ? 'El dinero vuelve al saldo.' : 'Solo se quita lo que todavía queda de saldo.'}
           </p>
         )}
         {action.kind !== 'topup' && (
@@ -336,5 +341,117 @@ export function VoidWithBalanceModal({ token, card, onClose, onDone }: {
         <button type="button" onClick={onClose} disabled={busy} className={`${secondaryBtn} flex-1`}>Cancelar</button>
       </div>
     </Overlay>
+  )
+}
+
+// ─── Scanner: a cashback card was read ──────────────────────────────────────
+
+type CashbackCfg = { percentBp: number; minPurchaseCents: number; maxOperationCents?: number }
+
+/** Register a purchase on a scanned cashback card: the cashier types the total and, optionally, the balance used. */
+export function CashbackScanPanel({ token, result, scannedCode, onUpdated }: {
+  token: string
+  result: { card: { customerName: string; balanceCents: number; status: string }; canSpend: boolean; programName?: string; config?: CashbackCfg; recent?: { createdAt: string; type: string; amountCents: number | null; purchaseCents: number | null } | null }
+  scannedCode: string | null
+  onUpdated: (card: any) => void
+}) {
+  const [purchase, setPurchase] = useState('')
+  const [useBalance, setUseBalance] = useState('')
+  const [requestId, setRequestId] = useState(() => crypto.randomUUID())
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [done, setDone] = useState<{ toPay: number; earned: number; used: number; left: number } | null>(null)
+  const { ask, dialog } = useConfirmDialog()
+  const [mountedAt] = useState(() => Date.now())
+  const balance = result.card.balanceCents
+  const cfg = result.config ?? { percentBp: 500, minPurchaseCents: 0 }
+  const max = cfg.maxOperationCents ?? DEFAULT_CASHBACK_MAX_OPERATION_CENTS
+  const canSpend = result.canSpend && !!scannedCode && result.card.status === 'active'
+
+  const p = parseMoneyToCents(purchase)
+  const u = useBalance.trim() === '' ? 0 : parseMoneyToCents(useBalance)
+  const outcome = p !== null && p > 0 && u !== null && u <= p ? cashbackOutcome(cfg, p, u) : null
+  const recentMin = result.recent && !done ? Math.max(0, Math.round((mountedAt - new Date(result.recent.createdAt).getTime()) / 60000)) : null
+
+  async function register() {
+    setError('')
+    const problem = amountProblem(p, max)
+    if (problem || p === null) { setError(problem ?? 'Monto inválido'); return }
+    if (u === null) { setError('Escribe un monto válido para el saldo que se usa'); return }
+    if (u > p) { setError('El saldo que se usa no puede ser mayor que el total de la compra.'); return }
+    if (u > balance) { setError(`El saldo (${formatMoney(balance)}) no alcanza para usar ${formatMoney(u)}.`); return }
+    const o = cashbackOutcome(cfg, p, u)
+    if (u === 0 && o.earnedCents === 0) {
+      setError(p < cfg.minPurchaseCents ? `La compra mínima para ganar cashback es ${formatMoney(cfg.minPurchaseCents)}.` : 'Esta compra es muy pequeña para generar cashback.')
+      return
+    }
+    const lines = [
+      `Compra de ${formatMoney(p)}${u > 0 ? `; usa ${formatMoney(u)} de saldo` : ''}.`,
+      `Cobra ${formatMoney(o.toPayCents)} al cliente.`,
+      o.earnedCents > 0 ? `Gana ${formatMoney(o.earnedCents)} de cashback.` : 'Esta compra no genera cashback.',
+      `Saldo final: ${formatMoney(balance - u + o.earnedCents)}.`,
+      ...(recentMin !== null ? [`Atención: hace ${recentMin} min ya se registró otra compra en esta tarjeta.`] : []),
+    ]
+    if (!(await ask({ title: 'Registrar compra', message: lines.join(' '), confirmLabel: 'Registrar' }))) return
+    setBusy(true)
+    try {
+      const res = await api('/api/admin/loyalty/operate', {
+        method: 'POST', token,
+        body: JSON.stringify({ code: scannedCode, requestId, op: 'purchase', amount: p / 100, ...(u > 0 ? { useBalance: u / 100 } : {}) }),
+      })
+      setDone({ toPay: res.operation.toPayCents ?? o.toPayCents, earned: res.operation.earnedCents, used: res.operation.usedCents, left: res.card.balanceCents })
+      onUpdated(res.card)
+      setPurchase(''); setUseBalance('')
+      setRequestId(crypto.randomUUID())
+    } catch (e: any) {
+      setError(e?.message ?? 'No se pudo registrar la compra')
+      if (definitive(e)) setRequestId(crypto.randomUUID())
+    } finally { setBusy(false) }
+  }
+
+  return (
+    <div className="bg-white rounded-xl border border-gray-100 p-5 text-center">
+      <div className="text-3xl mb-2" aria-hidden="true">💰</div>
+      <h3 className="font-bold text-gray-800">{result.card.customerName}</h3>
+      <p className="text-xs text-gray-400">{result.programName ?? 'Cashback'} · {formatPercentBp(cfg.percentBp)} de cada compra</p>
+      <p className="text-xs uppercase tracking-wide text-gray-500 mt-3">Saldo</p>
+      <p className="text-4xl font-bold text-gray-900" data-testid="cashback-balance">{formatMoney(balance)}</p>
+      {result.card.status !== 'active' && <p className="mt-3 bg-amber-50 text-amber-800 rounded-lg px-3 py-2 text-sm">Esta tarjeta no está activa; no se puede registrar la compra.</p>}
+      {recentMin !== null && (
+        <p className="mt-3 bg-amber-50 text-amber-800 rounded-lg px-3 py-2 text-sm" role="status">
+          Hace {recentMin} min ya se registró una compra en esta tarjeta. Revisa que no sea la misma.
+        </p>
+      )}
+      {done && (
+        <div className="mt-3 bg-green-50 text-green-800 rounded-lg px-3 py-2 text-sm font-medium space-y-0.5" role="status">
+          <p>✅ Compra registrada. Cobra {formatMoney(done.toPay)} al cliente.</p>
+          {done.earned > 0 && <p>Cashback ganado: {formatMoney(done.earned)}</p>}
+          <p>Saldo: {formatMoney(done.left)}</p>
+        </div>
+      )}
+      {result.card.status === 'active' && !canSpend && (
+        <p className="mt-3 bg-amber-50 text-amber-800 rounded-lg px-3 py-2 text-sm">Para registrar una compra, escanea el QR de su tarjeta. Con el número de celular solo se puede consultar.</p>
+      )}
+      {canSpend && (
+        <div className="mt-4 text-left space-y-3">
+          <MoneyField label="Total de la compra" value={purchase} onChange={(v) => { setPurchase(v); setError('') }} hint={`Máximo por operación: ${formatMoney(max)}${cfg.minPurchaseCents > 0 ? ` · mínimo para cashback: ${formatMoney(cfg.minPurchaseCents)}` : ''}`} />
+          <MoneyField label="Saldo que usa (opcional)" value={useBalance} onChange={(v) => { setUseBalance(v); setError('') }} />
+          <button type="button" onClick={() => p && p > 0 && setUseBalance((Math.min(balance, p) / 100).toFixed(2))} disabled={busy || balance <= 0 || !p} className={`${secondaryBtn} w-full`}>
+            Usar saldo disponible ({formatMoney(Math.min(balance, p ?? balance))})
+          </button>
+          {outcome && (
+            <p className="text-sm text-gray-700 bg-gray-50 rounded-lg px-3 py-2" data-testid="cashback-preview">
+              Cobrar <strong>{formatMoney(outcome.toPayCents)}</strong> · Gana <strong>{formatMoney(outcome.earnedCents)}</strong> de cashback
+            </p>
+          )}
+          <button type="button" onClick={register} disabled={busy || !purchase.trim()} className={`${primaryBtn} w-full`}>
+            {busy ? 'Registrando…' : 'Registrar compra'}
+          </button>
+          {error && <p className="text-sm text-red-600 bg-red-50 rounded-lg px-3 py-2" role="alert">{error}</p>}
+          <p className="text-xs text-gray-400">{CASHBACK_NOTICE}</p>
+        </div>
+      )}
+      {dialog}
+    </div>
   )
 }

@@ -83,14 +83,16 @@ type MoneyOpts = { amountCents: number; userId: string; requestId?: string | nul
 
 const validCents = (n: number) => Number.isInteger(n) && n > 0 && n <= MAX_BALANCE_CENTS
 
-async function moneyLedger(tx: Tx, card: Card, updated: Card, type: 'topup' | 'spend' | 'adjust' | 'reversal', deltaCents: number, o: {
+async function moneyLedger(tx: Tx, card: Card, updated: Card, type: 'topup' | 'cashback' | 'spend' | 'adjust' | 'reversal', deltaCents: number, o: {
   userId: string; requestId?: string | null; note?: string | null; saleId?: string | null; at?: Date; purchaseCents?: number | null; parentTxId?: string | null; reversesTxId?: string | null
 }) {
   const [row] = await tx.insert(loyaltyTransactions).values({
     tenantId: card.tenantId, cardId: card.id, type, points: 0, balanceAfter: updated.points,
     amountCents: deltaCents, balanceAfterCents: updated.balanceCents, purchaseCents: o.purchaseCents ?? null,
     performedBy: o.userId, note: o.note ?? null, requestId: o.requestId ?? null, saleId: o.saleId ?? null,
-    parentTxId: o.parentTxId ?? null, reversesTxId: o.reversesTxId ?? null, ...(o.at ? { createdAt: o.at } : {}),
+    parentTxId: o.parentTxId ?? null, reversesTxId: o.reversesTxId ?? null,
+    // clock_timestamp() (not the transaction's now()): the two movements of one operation keep their order in the history.
+    createdAt: o.at ?? sql`clock_timestamp()`,
   }).returning({ id: loyaltyTransactions.id })
   await tx.insert(auditLog).values({
     tenantId: card.tenantId, userId: o.userId, eventType: `loyalty_balance_${type}`, entityType: 'loyalty_card', entityId: card.id,
@@ -99,8 +101,8 @@ async function moneyLedger(tx: Tx, card: Card, updated: Card, type: 'topup' | 's
   return row.id
 }
 
-/** Add money to the card (sale of a gift card, reload). */
-export async function loadBalance(tx: Tx, card: Card, o: MoneyOpts): Promise<{ ok: true; updated: Card; txId: string } | { ok: false; reason: MoneyFailure }> {
+/** Add money to the card: sale of a gift card or reload ('topup', default) or cashback earned in a purchase ('cashback'). */
+export async function loadBalance(tx: Tx, card: Card, o: MoneyOpts & { type?: 'topup' | 'cashback' }): Promise<{ ok: true; updated: Card; txId: string } | { ok: false; reason: MoneyFailure }> {
   if (!validCents(o.amountCents)) return { ok: false, reason: 'invalid' }
   const at = o.at ?? new Date()
   const [updated] = await tx.update(loyaltyCards).set({
@@ -108,7 +110,7 @@ export async function loadBalance(tx: Tx, card: Card, o: MoneyOpts): Promise<{ o
     lastScanAt: sql`greatest(${loyaltyCards.lastScanAt}, ${at.toISOString()}::timestamp)`,
   }).where(and(eq(loyaltyCards.id, card.id), sql`${loyaltyCards.balanceCents} + ${o.amountCents} <= ${MAX_BALANCE_CENTS}`)).returning()
   if (!updated) return { ok: false, reason: 'over_max' }
-  return { ok: true, updated, txId: await moneyLedger(tx, card, updated, 'topup', o.amountCents, o) }
+  return { ok: true, updated, txId: await moneyLedger(tx, card, updated, o.type ?? 'topup', o.amountCents, o) }
 }
 
 /** Take money off the card (payment with the balance). Refuses, changing nothing, when the balance is not enough. */
@@ -135,18 +137,18 @@ export async function adjustBalance(tx: Tx, card: Card, o: { deltaCents: number;
 type LedgerRow = typeof loyaltyTransactions.$inferSelect
 
 /**
- * Undo one load or one spend (once per movement: the unique index on reverses_tx_id also guards it). A reversed spend
+ * Undo one load, one cashback or one spend (once per movement: the unique index on reverses_tx_id also guards it). A reversed spend
  * gives the money back. A reversed load takes back what is still there: if part was spent already only the remaining
  * balance is removed (never negative) and the note says how much could not be taken back.
  */
 export async function reverseMovement(tx: Tx, card: Card, original: LedgerRow, o: { userId: string; note: string }): Promise<{ ok: true; updated: Card; txId: string; shortfallCents: number } | { ok: false; reason: MoneyFailure }> {
   if (original.cardId !== card.id || original.tenantId !== card.tenantId) return { ok: false, reason: 'wrong_card' }
-  if ((original.type !== 'topup' && original.type !== 'spend') || !original.amountCents) return { ok: false, reason: 'not_reversible' }
+  if ((original.type !== 'topup' && original.type !== 'cashback' && original.type !== 'spend') || !original.amountCents) return { ok: false, reason: 'not_reversible' }
   const [done] = await tx.select({ id: loyaltyTransactions.id }).from(loyaltyTransactions).where(eq(loyaltyTransactions.reversesTxId, original.id)).limit(1)
   if (done) return { ok: false, reason: 'already_reversed' }
   let delta: number
   let shortfall = 0
-  if (original.type === 'topup') {
+  if (original.type === 'topup' || original.type === 'cashback') {
     delta = -Math.min(card.balanceCents, original.amountCents)
     shortfall = original.amountCents - Math.abs(delta)
   } else {

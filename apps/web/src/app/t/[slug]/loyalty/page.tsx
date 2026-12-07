@@ -51,7 +51,10 @@ export default async function LoyaltyEnrollPage({ params, searchParams }: { para
         )}
         <h1 className="text-2xl md:text-3xl font-bold">{program.programName}</h1>
         <p className="opacity-80 mt-1">{program.businessName}</p>
-        {program.rewardDescription && program.rewardThreshold && (
+        {program.highlight && (
+          <p className="mt-4 inline-block bg-white/15 rounded-full px-4 py-1.5 text-sm">{program.highlight}</p>
+        )}
+        {!program.highlight && program.rewardDescription && program.rewardThreshold && (
           <p className="mt-4 inline-block bg-white/15 rounded-full px-4 py-1.5 text-sm">
             🎁 {program.rewardDescription} al llegar a {program.rewardThreshold} puntos
           </p>
@@ -59,7 +62,7 @@ export default async function LoyaltyEnrollPage({ params, searchParams }: { para
       </header>
 
       <div className="max-w-md mx-auto px-6 py-8">
-        <LoyaltyEnrollClient slug={params.slug} programId={program.programId} walletPendingMs={walletPendingMs()} />
+        <LoyaltyEnrollClient slug={params.slug} programId={program.programId} cardType={program.cardType} walletPendingMs={walletPendingMs()} />
       </div>
     </main>
   )

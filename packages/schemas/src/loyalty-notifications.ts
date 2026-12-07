@@ -56,8 +56,16 @@ export const GIFT_NOTIFICATIONS: LoyaltyNotifications = {
   inactive: { enabled: false, days: 30, message: '{nombre}, tienes {saldo} en tu tarjeta de {negocio}. ¡Te esperamos!' },
 }
 
+/** Cashback: `earn` = cashback earned in a purchase, `redeem` = balance used. */
+export const CASHBACK_NOTIFICATIONS: LoyaltyNotifications = {
+  ...GIFT_NOTIFICATIONS,
+  earn: { enabled: true, message: '¡Ganaste {monto} de cashback! Tu saldo es {saldo}.' },
+  redeem: { enabled: true, message: 'Usaste {monto} de tu saldo. Te quedan {saldo}.' },
+}
+
 /** Default notification texts of a card type. */
 export function defaultNotificationsFor(cardType?: string | null): LoyaltyNotifications {
+  if (cardType === 'cashback') return CASHBACK_NOTIFICATIONS
   return isMoneyType(cardType) ? GIFT_NOTIFICATIONS : DEFAULT_NOTIFICATIONS
 }
 

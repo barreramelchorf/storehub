@@ -66,6 +66,14 @@ describe('pase de Apple (.pkpass firmado con un certificado de prueba)', () => {
     expect(JSON.stringify(pass)).not.toContain('PREMIOS')
     expect(pass.storeCard.backFields.find((f: any) => f.key === 'reward')).toBeUndefined()
   })
+  it('cashback: saldo en el principal y la regla en un campo fijo', async () => {
+    const { buildApplePass } = await import('../lib/loyalty/apple-pass.js')
+    const buf = await buildApplePass({ ...base, cardType: 'cashback', balanceCents: 4500, points: 0, rewardThreshold: null, rewardDescription: null, cashbackPercentBp: 500 } as any)
+    const pass = JSON.parse(zipEntry(buf, 'pass.json')!.toString())
+    expect(pass.storeCard.primaryFields).toEqual([{ key: 'balance', label: 'SALDO', value: '$45.00' }])
+    expect(pass.storeCard.secondaryFields).toEqual([{ key: 'cashback', label: 'CASHBACK', value: '5 % de tus compras' }])
+    expect(zipEntry(buf, 'strip.png')).toBeNull()
+  })
   it('sellos: mismos campos que antes (contador, premios, premio en el reverso)', async () => {
     const { buildApplePass } = await import('../lib/loyalty/apple-pass.js')
     const buf = await buildApplePass({ ...base, cardType: 'stamps', balanceCents: 0, points: 3, rewardThreshold: 10, rewardDescription: 'Café' } as any)

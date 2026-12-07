@@ -10,7 +10,7 @@ import type { FastifyInstance } from 'fastify'
 import crypto from 'node:crypto'
 import { db, loyaltyCards, loyaltyRecoveryTokens, loyaltyTransactions } from '@storehub/db'
 import { eq, and, gt, desc, isNull, sql } from 'drizzle-orm'
-import { loyaltyEnrollSchema, loyaltyRecoverRequestSchema, loyaltyRecoverCompleteSchema, missingCardData, allowsPublicEnrollment } from '@storehub/schemas'
+import { loyaltyEnrollSchema, loyaltyRecoverRequestSchema, loyaltyRecoverCompleteSchema, missingCardData, allowsPublicEnrollment, cardTypeOf, cashbackConfigOf, formatPercentBp } from '@storehub/schemas'
 import { ENROLL_IP_LIMIT, RECOVER_IP_LIMIT } from '../lib/rate-limits.js'
 import { duplicateAction, welcomePointsFor, shouldSendRecovery } from '../lib/loyalty/enroll-logic.js'
 import { buildApplePass } from '../lib/loyalty/apple-pass.js'
@@ -54,6 +54,11 @@ async function resolveProgram(tenantId: string, programId?: string) {
 }
 
 // Imported stamps cards may lack the phone or birth year (asked before handing out the pass). Money cards never ask.
+async function programTypeOf(card: typeof loyaltyCards.$inferSelect) {
+  const program = await db.query.loyaltyPrograms.findFirst({ where: (p, { eq }) => eq(p.id, card.programId), columns: { cardType: true } })
+  return cardTypeOf(program?.cardType)
+}
+
 async function missingFor(card: typeof loyaltyCards.$inferSelect) {
   const program = await db.query.loyaltyPrograms.findFirst({ where: (p, { eq }) => eq(p.id, card.programId), columns: { cardType: true } })
   return allowsPublicEnrollment(program?.cardType) ? missingCardData(card) : { phone: false, birthDate: false }
@@ -131,6 +136,9 @@ export async function loyaltyPublicRoutes(app: FastifyInstance) {
     return {
       programId: program.id,
       programName: program.name,
+      cardType: cardTypeOf(program.cardType),
+      // Cashback programs show their rule instead of a prize goal.
+      highlight: cardTypeOf(program.cardType) === 'cashback' ? `💰 Gana ${formatPercentBp(cashbackConfigOf(program.typeConfig).percentBp)} de cashback en cada compra` : null,
       rewardDescription: program.rewardDescription,
       rewardThreshold: program.rewardThreshold,
       branding: {
@@ -318,6 +326,7 @@ export async function loyaltyPublicRoutes(app: FastifyInstance) {
     const missing = await missingFor(card)
     return reply.send({
       customerName: card.customerName.split(' ')[0],
+      cardType: (await programTypeOf(card)),
       missing,
       // Known month/day of a birthday without year, so the page can say which date we have.
       ...(missing.birthDate && card.birthDate ? { birthMonthDay: String(card.birthDate).slice(5, 10) } : {}),
@@ -377,6 +386,8 @@ export async function loyaltyPublicRoutes(app: FastifyInstance) {
     return reply.send({
       customerName: card.customerName,
       points: card.points,
+      cardType: (await programTypeOf(card)),
+      balanceCents: card.balanceCents,
       appleUrl: isAppleConfigured() ? `${base}/api/public/loyalty/card/${card.id}/apple.pkpass` : null,
       googleUrl: isGoogleConfigured() ? `${base}/api/public/loyalty/card/${card.id}/google` : null,
     })

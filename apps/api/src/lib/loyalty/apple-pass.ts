@@ -16,7 +16,7 @@
 import { PKPass } from 'passkit-generator'
 import { getAppleConfig, getWebServiceBaseUrl } from './config.js'
 import { appleLogoFilesFor } from './logo-images.js'
-import { stampState, rewardProgress, resolveStampColors, isMoneyType, formatMoney } from '@storehub/schemas'
+import { stampState, rewardProgress, resolveStampColors, isMoneyType, formatMoney, formatPercentBp } from '@storehub/schemas'
 import { renderAppleStrips, renderAppleIcons, renderAppleLogos } from './card-visuals.js'
 import { type PassData, DEFAULT_BRANDING, hexToRgb } from './pass-data.js'
 import { installNativePassSigning } from './fast-sign.js'
@@ -135,6 +135,8 @@ export async function buildApplePass(data: PassData): Promise<Buffer> {
     // The balance as text ("$250.00"). Its movements are announced through the "Último aviso" field like every
     // other notice (a changeMessage on the value shows a generic "the card changed" on iOS).
     pass.primaryFields.push({ key: 'balance', label: 'SALDO', value: formatMoney(data.balanceCents) })
+    // Cashback: the rule printed on the card (static text: only a program edit changes it, and that is silent).
+    if (data.cashbackPercentBp) pass.secondaryFields.push({ key: 'cashback', label: 'CASHBACK', value: `${formatPercentBp(data.cashbackPercentBp)} de tus compras` })
   } else if (state.mode === 'stamps') {
     // The strip shows the stamps; primary fields would be drawn on top of it, so the
     // counter is a secondary field (Apple Watch does not show the strip: the text keeps it).

@@ -1,7 +1,7 @@
 'use client'
 import { useState } from 'react'
 import { api } from '@/lib/api'
-import { normalizeMxPhone } from '@storehub/schemas'
+import { normalizeMxPhone, publicCardCopy } from '@storehub/schemas'
 import { WalletButtons } from '@/components/WalletButtons'
 
 interface EnrollResult {
@@ -10,7 +10,8 @@ interface EnrollResult {
   googleUrl: string | null
 }
 
-export function LoyaltyEnrollClient({ slug, programId, walletPendingMs }: { slug: string; programId?: string; walletPendingMs?: number }) {
+export function LoyaltyEnrollClient({ slug, programId, cardType, walletPendingMs }: { slug: string; programId?: string; cardType?: string; walletPendingMs?: number }) {
+  const copy = publicCardCopy(cardType)
   const [customerName, setCustomerName] = useState('')
   const [customerEmail, setCustomerEmail] = useState('')
   const [customerPhone, setCustomerPhone] = useState('')
@@ -112,7 +113,7 @@ export function LoyaltyEnrollClient({ slug, programId, walletPendingMs }: { slug
             <li>Toca el botón <strong>"Agregar a tu Wallet"</strong> de arriba.</li>
             <li>Confirma tocando <strong>"Agregar"</strong> en la pantalla de tu teléfono.</li>
             <li>Abre tu app de <strong>billetera</strong> (Apple Wallet o Google Wallet) para ver tu tarjeta.</li>
-            <li>Muéstrala en el negocio para acumular puntos en cada visita.</li>
+            <li>{copy.use}</li>
           </ol>
           <p className="text-xs text-gray-400 mt-3">
             En iPhone usa Safari; en Android usa Chrome. Si no aparece el botón, revisa que estés
@@ -204,7 +205,7 @@ export function LoyaltyEnrollClient({ slug, programId, walletPendingMs }: { slug
   return (
     <form onSubmit={handleSubmit} className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6 space-y-4">
       <h2 className="text-lg font-bold text-gray-800">Únete al programa</h2>
-      <p className="text-sm text-gray-500 -mt-2">Acumula puntos en cada visita.</p>
+      <p className="text-sm text-gray-500 -mt-2">{copy.tagline}</p>
 
       <div>
         <label className="block text-sm font-medium text-gray-700 mb-1">Nombre *</label>

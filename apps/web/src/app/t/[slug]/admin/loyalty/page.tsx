@@ -9,8 +9,8 @@ import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { PassPreview } from './PassPreview'
 import { LogoUploader } from '@/components/LogoUploader'
 import { HandoffModal } from './HandoffModal'
-import { GiftScanPanel, SellGiftCardModal, BalanceActionModal, VoidWithBalanceModal, CASH_NOTICE, type BalanceAction } from './GiftCardUi'
-import { formatMoney, parseMoneyToCents, giftConfigOf, isMoneyType, cardTypeOf, CARD_TYPE_LABELS, IMPLEMENTED_CARD_TYPES, defaultNotificationsFor, notificationVariablesFor, type CardType } from '@storehub/schemas'
+import { GiftScanPanel, CashbackScanPanel, SellGiftCardModal, BalanceActionModal, VoidWithBalanceModal, CASH_NOTICE, CASHBACK_NOTICE, type BalanceAction } from './MoneyCardUi'
+import { formatMoney, parseMoneyToCents, parsePercentToBp, formatPercentBp, cashbackConfigOf, giftConfigOf, isMoneyType, cardTypeOf, CARD_TYPE_LABELS, IMPLEMENTED_CARD_TYPES, defaultNotificationsFor, notificationVariablesFor, type CardType } from '@storehub/schemas'
 import { normalizeMxPhone, normalizeMemberCode, MAX_STAMPS, DEFAULT_STAMP_COLORS, STAMP_ICONS, DEFAULT_STAMP_ICON, getStampIcon,
   resolveNotifications, resolveNoticeSendHour, DEFAULT_NOTICE_SEND_HOUR, renderNotification, NOTIFICATION_VARIABLES, NOTIFICATION_MESSAGE_MAX,
   type LoyaltyNotifications, type NotificationContext } from '@storehub/schemas'
@@ -181,11 +181,11 @@ function ScannerTab({ token }: { token: string }) {
               <div key={m.id} className="flex items-center justify-between border border-gray-100 rounded-lg p-3">
                 <div>
                   <p className="font-medium text-gray-800">{m.customerName}</p>
-                  <p className="text-xs text-gray-400">{m.program?.name ? `${m.program.name} · ` : ''}{m.program?.cardType === 'gift' ? `Saldo ${formatMoney(m.balanceCents ?? 0)}` : `${m.points} pts`}</p>
+                  <p className="text-xs text-gray-400">{m.program?.name ? `${m.program.name} · ` : ''}{isMoneyType(m.program?.cardType) ? `Saldo ${formatMoney(m.balanceCents ?? 0)}` : `${m.points} pts`}</p>
                 </div>
                 <button onClick={() => handleScan(m.id, 'phone')} disabled={busy}
                   className="text-sm bg-green-600 text-white rounded-lg px-3 py-1.5 hover:bg-green-700 disabled:opacity-50">
-                  {m.program?.cardType === 'gift' ? 'Ver saldo' : 'Registrar visita'}
+                  {isMoneyType(m.program?.cardType) ? 'Ver saldo' : 'Registrar visita'}
                 </button>
               </div>
             ))}
@@ -199,6 +199,10 @@ function ScannerTab({ token }: { token: string }) {
       {result?.needsInput && result.cardType === 'gift' && (
         <GiftScanPanel key={result.card.id} token={token} result={result} scannedCode={scannedCode}
           onUpdated={(card) => setResult((prev: any) => ({ ...prev, card: { ...prev.card, ...card } }))} />
+      )}
+      {result?.needsInput && result.cardType === 'cashback' && (
+        <CashbackScanPanel key={result.card.id} token={token} result={result} scannedCode={scannedCode}
+          onUpdated={(card) => setResult((prev: any) => ({ ...prev, card: { ...prev.card, ...card }, recent: null }))} />
       )}
       {result && !result.needsInput && (
         <div className="bg-white rounded-xl border border-gray-100 p-5 text-center">
@@ -388,6 +392,7 @@ function CardDetail({ token, cardId, onClose, onHandOff, onVoid, onBlock, onUnbl
   const status = card ? (CARD_STATUS_LABEL[card.status] ?? CARD_STATUS_LABEL.active) : null
   const active = card?.status === 'active'
   const money = isMoneyType(card?.program?.cardType)
+  const canTopUp = card?.program?.cardType === 'gift'
   const canCorrect = money && (card?.status === 'active' || card?.status === 'blocked')
   const reversed = new Set<string>((tx?.items ?? []).filter((t: any) => t.reversesTxId).map((t: any) => t.reversesTxId))
   const Row = ({ label, children }: { label: string; children: React.ReactNode }) => (
@@ -449,7 +454,7 @@ function CardDetail({ token, cardId, onClose, onHandOff, onVoid, onBlock, onUnbl
             <div className="mt-4 flex flex-wrap gap-2">
               {money && active && (
                 <>
-                  <button onClick={() => onMoney({ kind: 'topup', card })} className="text-sm text-white bg-green-700 hover:bg-green-800 transition-colors rounded-lg px-3 min-h-[40px]">Recargar</button>
+                  {canTopUp && <button onClick={() => onMoney({ kind: 'topup', card })} className="text-sm text-white bg-green-700 hover:bg-green-800 transition-colors rounded-lg px-3 min-h-[40px]">Recargar</button>}
                   <button onClick={() => onMoney({ kind: 'adjust', card })} className="text-sm text-gray-700 hover:bg-gray-50 transition-colors border border-gray-200 rounded-lg px-3 min-h-[40px]">Ajustar saldo</button>
                 </>
               )}
@@ -508,7 +513,7 @@ function CardDetail({ token, cardId, onClose, onHandOff, onVoid, onBlock, onUnbl
                           <td className="py-1.5 text-gray-500">{t.note || '—'}</td>
                           {canCorrect && (
                             <td className="py-1.5 pl-3 text-right">
-                              {(t.type === 'topup' || t.type === 'spend') && !reversed.has(t.id) && (
+                              {(t.type === 'topup' || t.type === 'cashback' || t.type === 'spend') && !reversed.has(t.id) && (
                                 <button onClick={() => onMoney({ kind: 'reverse', card, tx: { id: t.id, type: t.type, amountCents: t.amountCents } })}
                                   className="text-xs text-gray-500 hover:text-red-600 border border-gray-200 rounded-lg px-2.5 min-h-[40px]">Revertir</button>
                               )}
@@ -1003,7 +1008,9 @@ function ProgramTab({ token }: { token: string }) {
                   {!p.active && <span className="ml-2 text-xs bg-gray-100 text-gray-500 rounded-full px-2 py-0.5">inactivo</span>}
                 </p>
                 <p className="text-sm text-gray-400">
-                  {cardTypeOf(p.cardType) === 'gift'
+                  {cardTypeOf(p.cardType) === 'cashback'
+                    ? `${formatPercentBp(cashbackConfigOf(p.typeConfig).percentBp)} de cada compra · máximo ${formatMoney(cashbackConfigOf(p.typeConfig).maxOperationCents)} por operación`
+                    : cardTypeOf(p.cardType) === 'gift'
                     ? `Máximo ${formatMoney(giftConfigOf(p.typeConfig).maxOperationCents)} por operación${giftConfigOf(p.typeConfig).allowTopUp ? '' : ' · sin recargas'}`
                     : <>{p.pointsPerVisit} pt/visita{p.rewardThreshold ? ` · ${p.rewardDescription ?? 'recompensa'} a los ${p.rewardThreshold}` : ''}</>}
                 </p>
@@ -1060,7 +1067,7 @@ function NotificationsSection({ value, onChange, example, sendHour, onSendHourCh
   // Money cards: "earn" is a load and "redeem" a spend; there is no prize notice.
   const rows = (money
     ? NOTIFICATION_ROWS.filter((r) => r.key !== 'prize').map((r) =>
-      r.key === 'earn' ? { ...r, title: 'Al cargar saldo', when: 'Cuando se carga o se recarga saldo en la tarjeta.' }
+      r.key === 'earn' ? (cardType === 'cashback' ? { ...r, title: 'Al ganar cashback', when: 'Cada compra que genera cashback.' } : { ...r, title: 'Al cargar saldo', when: 'Cuando se carga o se recarga saldo en la tarjeta.' })
         : r.key === 'redeem' ? { ...r, title: 'Al usar saldo', when: 'Cada vez que se usa saldo en caja.' } : r)
     : NOTIFICATION_ROWS)
   return (
@@ -1143,14 +1150,25 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
   )
 }
 
+const TYPE_CHOICES: Partial<Record<CardType, { title: string; help: string }>> = {
+  stamps: { title: '⭐ Sellos', help: 'Visitas o compras que dan un premio.' },
+  cashback: { title: '💰 Cashback', help: 'Un porcentaje de cada compra regresa como saldo.' },
+  gift: { title: '🎁 Tarjeta de regalo', help: 'Saldo prepagado que se regala y se gasta en caja.' },
+}
+
 function ProgramForm({ token, program, onDone, onCancel }: { token: string; program: any | null; onDone: () => void; onCancel: () => void }) {
   // The type is chosen when the program is created and never changes (its cards mean something different per type).
   const [newType, setNewType] = useState<CardType>('stamps')
   const cardType: CardType = program ? cardTypeOf(program.cardType) : newType
   const gift = cardType === 'gift'
+  const cashback = cardType === 'cashback'
+  const money = gift || cashback
   const giftRules = giftConfigOf(program?.typeConfig)
-  const [maxOperation, setMaxOperation] = useState((giftRules.maxOperationCents / 100).toFixed(2))
+  const cbRules = program && cashback ? cashbackConfigOf(program.typeConfig) : { percentBp: 500, minPurchaseCents: 0, maxOperationCents: 200_000 }
+  const [maxOperation, setMaxOperation] = useState(((cashback ? cbRules.maxOperationCents : giftRules.maxOperationCents) / 100).toFixed(2))
   const [allowTopUp, setAllowTopUp] = useState(giftRules.allowTopUp)
+  const [percent, setPercent] = useState(String(cbRules.percentBp / 100))
+  const [minPurchase, setMinPurchase] = useState((cbRules.minPurchaseCents / 100).toFixed(2))
   const [current, setCurrent] = useState<any>(program ? {
     name: program.name, active: program.active, pointsPerVisit: program.pointsPerVisit,
     welcomePoints: program.welcomePoints ?? 1,
@@ -1164,7 +1182,10 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
   const set = (patch: any) => setCurrent({ ...current, ...patch })
   const pickType = (t: CardType) => { setNewType(t); set({ notifications: resolveNotifications({}, t) }) }
   const maxOperationCents = parseMoneyToCents(maxOperation)
-  const giftInvalid = gift && (maxOperationCents === null || maxOperationCents < 100)
+  const percentBp = parsePercentToBp(percent)
+  const minPurchaseCents = parseMoneyToCents(minPurchase)
+  const giftInvalid = money && (maxOperationCents === null || maxOperationCents < 100)
+    || (cashback && (percentBp === null || percentBp < 1 || percentBp > 10000 || minPurchaseCents === null))
 
   // Store branding (for color inheritance in the preview). Same query key as the
   // admin layout, so it is normally already cached.
@@ -1180,6 +1201,7 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
       tenantBranding={info?.config?.branding ?? {}}
       cardType={cardType}
       sampleBalanceCents={25000}
+      cashbackPercentBp={cashback ? (percentBp ?? undefined) : undefined}
       samplePoints={Number(current.welcomePoints) || 0}
       rewardThreshold={current.rewardThreshold === '' ? null : Number(current.rewardThreshold) || null}
       rewardDescription={current.rewardDescription === '' ? null : current.rewardDescription}
@@ -1203,6 +1225,7 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
           notifications: { ...current.notifications, sendHour: current.sendHour },
           cardType,
           ...(gift ? { typeConfig: { maxOperationCents: maxOperationCents ?? 500000, allowTopUp } } : {}),
+          ...(cashback ? { typeConfig: { percentBp: percentBp ?? 500, minPurchaseCents: minPurchaseCents ?? 0, maxOperationCents: maxOperationCents ?? 200000 } } : {}),
         }),
       },
     ),
@@ -1228,12 +1251,12 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
           {!program && IMPLEMENTED_CARD_TYPES.length > 1 && (
             <div>
               <p className="text-sm font-medium text-gray-700 mb-2">Tipo de tarjeta</p>
-              <div role="radiogroup" aria-label="Tipo de tarjeta" className="grid sm:grid-cols-2 gap-2">
+              <div role="radiogroup" aria-label="Tipo de tarjeta" className="grid sm:grid-cols-3 gap-2">
                 {IMPLEMENTED_CARD_TYPES.map((t) => (
                   <button key={t} type="button" role="radio" aria-checked={newType === t} onClick={() => pickType(t)}
                     className={`text-left min-h-[44px] rounded-lg border px-3 py-2 text-sm ${newType === t ? 'border-gray-900 bg-gray-50 font-medium' : 'border-gray-200 text-gray-600 hover:bg-gray-50'}`}>
-                    {t === 'stamps' ? '⭐ Sellos' : '🎁 Tarjeta de regalo'}
-                    <span className="block text-xs font-normal text-gray-400">{t === 'stamps' ? 'Visitas o compras que dan un premio.' : 'Saldo prepagado que se regala y se gasta en caja.'}</span>
+                    {TYPE_CHOICES[t]?.title}
+                    <span className="block text-xs font-normal text-gray-400">{TYPE_CHOICES[t]?.help}</span>
                   </button>
                 ))}
               </div>
@@ -1242,8 +1265,38 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
           )}
           {program && cardType !== 'stamps' && <p className="text-xs text-gray-500">Tipo: <strong>{CARD_TYPE_LABELS[cardType]}</strong> (no se puede cambiar).</p>}
           <Field label="Nombre del programa">
-            <input type="text" value={current.name} onChange={(e) => set({ name: e.target.value })} placeholder={gift ? 'Ej. Tarjeta de regalo' : 'Ej. Puntos del Café'} className={input} />
+            <input type="text" value={current.name} onChange={(e) => set({ name: e.target.value })} placeholder={gift ? 'Ej. Tarjeta de regalo' : cashback ? 'Ej. Cashback' : 'Ej. Puntos del Café'} className={input} />
           </Field>
+          {cashback && (
+            <div className="grid sm:grid-cols-2 gap-4">
+              <Field label="Cashback (% de la compra)" hint="Se calcula sobre lo que paga el cliente, sin contar el saldo que usa. Ej. 5 o 2.5.">
+                <div className="relative">
+                  <input type="text" inputMode="decimal" value={percent} onChange={(e) => setPercent(e.target.value)} aria-label="Porcentaje de cashback" className={`${input} pr-8`} />
+                  <span className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400" aria-hidden="true">%</span>
+                </div>
+                {(percentBp === null || percentBp < 1 || percentBp > 10000) && <p className="text-xs text-red-600 mt-1">Escribe un porcentaje de 0.01 a 100.</p>}
+              </Field>
+              <Field label="Compra mínima para ganar cashback" hint="0 = sin mínimo. Abajo de esto la compra no genera cashback.">
+                <div className="relative">
+                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" aria-hidden="true">$</span>
+                  <input type="text" inputMode="decimal" value={minPurchase} onChange={(e) => setMinPurchase(e.target.value)} aria-label="Compra mínima" className={`${input} pl-7`} />
+                </div>
+                {minPurchaseCents === null && <p className="text-xs text-red-600 mt-1">Escribe un monto válido.</p>}
+              </Field>
+              <Field label="Monto máximo por operación" hint="Evita errores de captura: no se acepta registrar una compra mayor a esto.">
+                <div className="relative">
+                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" aria-hidden="true">$</span>
+                  <input type="text" inputMode="decimal" value={maxOperation} onChange={(e) => setMaxOperation(e.target.value)} aria-label="Monto máximo por operación" className={`${input} pl-7`} />
+                </div>
+                {maxOperationCents === null || maxOperationCents < 100 ? <p className="text-xs text-red-600 mt-1">Escribe un monto válido, de $1.00 en adelante.</p> : null}
+              </Field>
+              <label className="flex items-center gap-2 text-sm text-gray-700 sm:pt-7">
+                <input type="checkbox" checked={current.active} onChange={(e) => set({ active: e.target.checked })} />
+                Programa activo
+              </label>
+              <p className="sm:col-span-2 text-xs text-amber-700 bg-amber-50 rounded-lg px-3 py-2">{CASHBACK_NOTICE}</p>
+            </div>
+          )}
           {gift && (
             <div className="grid sm:grid-cols-2 gap-4">
               <Field label="Monto máximo por operación" hint="Evita errores de captura: no se acepta cargar ni cobrar más que esto de una vez.">
@@ -1264,7 +1317,7 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
               <p className="sm:col-span-2 text-xs text-amber-700 bg-amber-50 rounded-lg px-3 py-2">{CASH_NOTICE}</p>
             </div>
           )}
-          {!gift && <div className="grid sm:grid-cols-2 gap-4">
+          {!money && <div className="grid sm:grid-cols-2 gap-4">
             <Field label="Meta de premio (puntos)" hint={showStamps ? `Se muestran ${thr} sellos en la tarjeta.` : `De 1 a ${MAX_STAMPS} se muestran sellos; más, solo el número.`}>
               <input type="number" min={1} value={current.rewardThreshold} onChange={(e) => set({ rewardThreshold: e.target.value })} placeholder="Ej. 10" className={input} />
             </Field>
@@ -1314,7 +1367,7 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
               <ColorField label="Etiquetas" value={current.branding?.labelColor ?? ''} onChange={(v) => brand({ labelColor: v || undefined })} />
             </div>
           </div>
-          {!gift && <div className="border-t border-gray-100 pt-4">
+          {!money && <div className="border-t border-gray-100 pt-4">
             <p className="text-sm font-medium text-gray-700 mb-1">Sellos</p>
             {showStamps ? (
               <div className="grid sm:grid-cols-[12rem_1fr] gap-4 items-start">

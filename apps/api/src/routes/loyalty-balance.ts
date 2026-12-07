@@ -1,6 +1,7 @@
 /**
  * Money operations of gift cards (.kiro/specs/loyalty-card-types.md). Tenant-scoped, JWT + permissions.
- *  - POST /api/admin/loyalty/operate                  loyalty.scan    spend the balance (only with the QR's member code)
+ *  - POST /api/admin/loyalty/operate                  loyalty.scan    gift: spend the balance; cashback: register a purchase
+ *                                                                     (only with the QR's member code)
  *  - POST /api/admin/loyalty/gift-cards               loyalty.manage  sell a gift card (creates the card with its balance)
  *  - POST /api/admin/loyalty/cards/:id/topup          loyalty.manage  reload
  *  - POST /api/admin/loyalty/cards/:id/balance-adjust loyalty.manage  manual correction (never leaves a negative balance)
@@ -16,7 +17,8 @@ import { db, loyaltyCards, loyaltyTransactions } from '@storehub/db'
 import { and, eq } from 'drizzle-orm'
 import {
   loyaltyOperateSchema, loyaltyGiftIssueSchema, loyaltyTopUpSchema, loyaltyReverseSchema, loyaltyBalanceAdjustSchema,
-  normalizeMemberCode, normalizeMxPhone, parseMoneyToCents, parseSignedMoneyToCents, amountProblem, giftConfigOf, cardTypeOf, formatMoney, MAX_MONEY_BALANCE_CENTS,
+  normalizeMemberCode, normalizeMxPhone, parseMoneyToCents, parseSignedMoneyToCents, amountProblem, giftConfigOf, cashbackConfigOf, cashbackOutcome, maxOperationOf,
+  cardTypeOf, formatMoney, formatPercentBp, MAX_MONEY_BALANCE_CENTS, type CardType,
 } from '@storehub/schemas'
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission } from '../middleware/permissions.js'
@@ -26,7 +28,7 @@ import { generateMemberCode } from '../lib/loyalty/card-visuals.js'
 import { pushDispatcher } from '../lib/loyalty/push-dispatcher.js'
 import { OPERATE_LIMIT } from '../lib/rate-limits.js'
 
-type Out = { status: number; body: Record<string, unknown>; cardId?: string; amountCents?: number; kind?: 'earned' | 'redeemed' | 'none' }
+type Out = { status: number; body: Record<string, unknown>; cardId?: string; amountCents?: number; kind?: 'earned' | 'redeemed' | 'none'; duplicate?: boolean }
 
 const isPgCode = (e: any, code: string) => e?.code === code || e?.cause?.code === code
 
@@ -39,12 +41,15 @@ const FAILURES: Record<MoneyFailure, string> = {
   wrong_card: 'El movimiento no es de esta tarjeta.',
 }
 
-/** The gift program of a card, only when the card is usable for money operations; otherwise the Spanish refusal. */
-async function giftProgramFor(tx: Parameters<Parameters<typeof db.transaction>[0]>[0], card: typeof loyaltyCards.$inferSelect, o: { allowInactiveProgram?: boolean } = {}) {
+/**
+ * The program of a card, only when the card is usable for money operations of the given types; otherwise the Spanish
+ * refusal. (`types` says which kinds of card the operation is for: a reload is for gift cards, a purchase for cashback.)
+ */
+async function moneyProgramFor(tx: Parameters<Parameters<typeof db.transaction>[0]>[0], card: typeof loyaltyCards.$inferSelect, types: CardType[], o: { allowInactiveProgram?: boolean } = {}) {
   if (card.status === 'voided') return { error: 'Tarjeta anulada' }
   if (card.status !== 'active') return { error: 'Tarjeta bloqueada' }
   const program = await tx.query.loyaltyPrograms.findFirst({ where: (p, { eq }) => eq(p.id, card.programId) })
-  if (!program || cardTypeOf(program.cardType) !== 'gift') return { error: 'Esta tarjeta no maneja saldo' }
+  if (!program || !types.includes(cardTypeOf(program.cardType))) return { error: 'Esta operación no aplica a este tipo de tarjeta' }
   if (!program.active && !o.allowInactiveProgram) return { error: 'Programa inactivo' }
   return { program }
 }
@@ -63,25 +68,51 @@ export async function loyaltyBalanceRoutes(app: FastifyInstance) {
     if (!card) return null
     return { card: scanCardView(card), operation: { type: prev.type, amountCents: prev.amountCents, balanceAfterCents: prev.balanceAfterCents }, replay: true }
   }
+  // With the card locked: has this requestId already been used? Checked BEFORE the balance rules, so a concurrent
+  // retry of an operation that just committed answers with the first result instead of failing on the new balance.
+  const usedInTx = async (tx: Parameters<Parameters<typeof db.transaction>[0]>[0], tenantId: string, requestId: string) => {
+    const [row] = await tx.select({ id: loyaltyTransactions.id }).from(loyaltyTransactions)
+      .where(and(eq(loyaltyTransactions.requestId, requestId), eq(loyaltyTransactions.tenantId, tenantId))).limit(1)
+    return !!row
+  }
   const sameOperation = (prev: typeof loyaltyTransactions.$inferSelect, o: { cardId?: string; type: string; amountCents: number }) =>
     prev.type === o.type && Math.abs(prev.amountCents ?? 0) === o.amountCents && (!o.cardId || prev.cardId === o.cardId)
 
-  // ─── Spend the balance (cashier, QR only) ────────────────────────────────
+  // ─── Gift: spend the balance. Cashback: register a purchase (cashier, QR only) ────────────
+  // Cashback purchase = the purchase total, optionally part of it paid with the balance. The cashback is earned on what is
+  // NOT paid with balance (so balance cannot earn cashback on itself) and only when that part reaches the program's minimum.
+  // One operation, up to two movements: the spend (carries the requestId) and the cashback (points to it).
   app.post('/api/admin/loyalty/operate', { preHandler: requirePermission('loyalty.scan'), config: { rateLimit: OPERATE_LIMIT } }, async (request, reply) => {
     const parsed = loyaltyOperateSchema.safeParse(request.body)
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.errors[0]?.message ?? 'Datos inválidos' })
     const tenantId = request.tenant.id
     const code = normalizeMemberCode(parsed.data.code)!
-    const { requestId } = parsed.data
+    const { requestId, op } = parsed.data
     const cents = parseMoneyToCents(parsed.data.amount)
     if (cents === null || cents <= 0) return reply.code(400).send({ error: amountProblem(cents, 0) ?? 'Monto inválido' })
+    const useCents = parsed.data.useBalance === undefined || parsed.data.useBalance === '' ? 0 : parseMoneyToCents(parsed.data.useBalance)
+    if (useCents === null) return reply.code(400).send({ error: 'Escribe un monto válido para el saldo que se usa (hasta 2 decimales)' })
+    if (op === 'spend' && useCents !== 0) return reply.code(400).send({ error: 'Datos inválidos' })
+    if (op === 'purchase' && useCents > cents) return reply.code(400).send({ error: 'El saldo que se usa no puede ser mayor que el total de la compra.' })
 
     const replay = async () => {
       const prev = await earlier(tenantId, requestId)
       if (!prev) return null
-      if (!sameOperation(prev, { type: 'spend', amountCents: cents })) return { status: 409, body: { error: 'Esta operación ya se registró con otro monto. Vuelve a escanear la tarjeta.' } }
+      const sameSpend = op === 'spend' && sameOperation(prev, { type: 'spend', amountCents: cents })
+      // A purchase is stored as its first movement: the spend when balance was used, otherwise the cashback.
+      const samePurchase = op === 'purchase' && prev.purchaseCents === cents
+        && (useCents > 0 ? prev.type === 'spend' && -(prev.amountCents ?? 0) === useCents : prev.type === 'cashback')
+      if (!sameSpend && !samePurchase) return { status: 409, body: { error: 'Esta operación ya se registró con otros montos. Vuelve a escanear la tarjeta.' } }
       const body = await replayBody(tenantId, prev)
-      return body ? { status: 200, body } : null
+      if (!body) return null
+      if (op === 'purchase') {
+        const [child] = prev.type === 'spend' ? await db.select().from(loyaltyTransactions).where(eq(loyaltyTransactions.parentTxId, prev.id)).limit(1) : [prev]
+        ;(body as Record<string, unknown>).operation = {
+          type: 'purchase', purchaseCents: cents, usedCents: useCents, earnedCents: child?.type === 'cashback' ? child.amountCents ?? 0 : 0,
+          balanceAfterCents: child?.balanceAfterCents ?? prev.balanceAfterCents,
+        }
+      }
+      return { status: 200, body }
     }
     const first = await replay()
     if (first) return reply.code(first.status).send(first.body)
@@ -92,17 +123,59 @@ export async function loyaltyBalanceRoutes(app: FastifyInstance) {
         const [card] = await tx.select().from(loyaltyCards)
           .where(and(eq(loyaltyCards.memberCode, code), eq(loyaltyCards.tenantId, tenantId))).for('update')
         if (!card) return { status: 404, body: { error: 'Tarjeta no encontrada' } }
-        const g = await giftProgramFor(tx, card)
+        if (await usedInTx(tx, tenantId, requestId)) return { status: 0, body: {}, duplicate: true }
+        const g = await moneyProgramFor(tx, card, [op === 'spend' ? 'gift' : 'cashback'])
         if (!g.program) return { status: 409, body: { error: g.error } }
-        const problem = amountProblem(cents, giftConfigOf(g.program.typeConfig).maxOperationCents)
+        const maxOp = maxOperationOf(g.program.cardType, g.program.typeConfig)
+        const problem = amountProblem(cents, maxOp)
         if (problem) return { status: 400, body: { error: problem } }
-        const done = await spendBalance(tx, card, { amountCents: cents, userId: request.user.id, requestId, note: 'Pago con saldo' })
-        if (!done.ok) {
-          return { status: 409, body: { error: done.reason === 'insufficient' ? `El saldo (${formatMoney(card.balanceCents)}) no alcanza para ${formatMoney(cents)}.` : FAILURES[done.reason], card: scanCardView(card) } }
+
+        if (op === 'spend') {
+          const done = await spendBalance(tx, card, { amountCents: cents, userId: request.user.id, requestId, note: 'Pago con saldo' })
+          if (!done.ok) {
+            return { status: 409, body: { error: done.reason === 'insufficient' ? `El saldo (${formatMoney(card.balanceCents)}) no alcanza para ${formatMoney(cents)}.` : FAILURES[done.reason], card: scanCardView(card) } }
+          }
+          return {
+            status: 200, cardId: card.id, amountCents: cents, kind: 'redeemed' as const,
+            body: { card: scanCardView(done.updated), operation: { type: 'spend', amountCents: -cents, balanceAfterCents: done.updated.balanceCents }, replay: false },
+          }
+        }
+
+        // Purchase (cashback card).
+        const cfg = cashbackConfigOf(g.program.typeConfig)
+        if (useCents > card.balanceCents) {
+          return { status: 409, body: { error: `El saldo (${formatMoney(card.balanceCents)}) no alcanza para usar ${formatMoney(useCents)}.`, card: scanCardView(card) } }
+        }
+        const outcome = cashbackOutcome(cfg, cents, useCents)
+        if (useCents === 0 && outcome.earnedCents === 0) {
+          const why = cents < cfg.minPurchaseCents ? `La compra mínima para ganar cashback es ${formatMoney(cfg.minPurchaseCents)}.` : 'Esta compra es muy pequeña para generar cashback.'
+          return { status: 409, body: { error: why } }
+        }
+        const note = `Cashback ${formatPercentBp(cfg.percentBp)}`
+        let current = card
+        let spendTxId: string | null = null
+        if (useCents > 0) {
+          const spent = await spendBalance(tx, current, { amountCents: useCents, userId: request.user.id, requestId, purchaseCents: cents, note: 'Pago con saldo' })
+          if (!spent.ok) return { status: 409, body: { error: FAILURES[spent.reason] } }
+          current = spent.updated
+          spendTxId = spent.txId
+        }
+        if (outcome.earnedCents > 0) {
+          const earned = await loadBalance(tx, current, {
+            amountCents: outcome.earnedCents, userId: request.user.id, type: 'cashback', note, purchaseCents: cents,
+            requestId: spendTxId ? null : requestId, parentTxId: spendTxId,
+          })
+          if (!earned.ok) return { status: 409, body: { error: FAILURES[earned.reason] } }
+          current = earned.updated
         }
         return {
-          status: 200, cardId: card.id, amountCents: cents, kind: 'redeemed' as const,
-          body: { card: scanCardView(done.updated), operation: { type: 'spend', amountCents: -cents, balanceAfterCents: done.updated.balanceCents }, replay: false },
+          status: 200, cardId: card.id,
+          // One notice per operation: the cashback earned when there is one, otherwise the balance used.
+          amountCents: outcome.earnedCents > 0 ? outcome.earnedCents : useCents, kind: outcome.earnedCents > 0 ? 'earned' as const : 'redeemed' as const,
+          body: {
+            card: scanCardView(current), replay: false,
+            operation: { type: 'purchase', purchaseCents: cents, usedCents: useCents, earnedCents: outcome.earnedCents, toPayCents: outcome.toPayCents, balanceAfterCents: current.balanceCents },
+          },
         }
       })
     } catch (e) {
@@ -113,7 +186,12 @@ export async function loyaltyBalanceRoutes(app: FastifyInstance) {
       }
       throw e
     }
-    if (out.cardId) pushDispatcher.updateCard(out.cardId, undefined, { redeemed: true, amountCents: out.amountCents })
+    if (out.duplicate) {
+      const same = await replay()
+      if (same) return reply.code(same.status).send(same.body)
+      return reply.code(409).send({ error: 'Esta operación ya se registró. Vuelve a escanear la tarjeta.' })
+    }
+    if (out.cardId) pushDispatcher.updateCard(out.cardId, undefined, out.kind === 'earned' ? { earned: true, amountCents: out.amountCents } : { redeemed: true, amountCents: out.amountCents })
     return reply.code(out.status).send(out.body)
   })
 
@@ -198,7 +276,8 @@ export async function loyaltyBalanceRoutes(app: FastifyInstance) {
       out = await db.transaction(async (tx) => {
         const [card] = await tx.select().from(loyaltyCards).where(and(eq(loyaltyCards.id, id), eq(loyaltyCards.tenantId, tenantId))).for('update')
         if (!card) return { status: 404, body: { error: 'Tarjeta no encontrada' } }
-        const g = await giftProgramFor(tx, card)
+        if (await usedInTx(tx, tenantId, requestId)) return { status: 0, body: {}, duplicate: true }
+        const g = await moneyProgramFor(tx, card, ['gift'])
         if (!g.program) return { status: 409, body: { error: g.error } }
         const cfg = giftConfigOf(g.program.typeConfig)
         if (!cfg.allowTopUp) return { status: 409, body: { error: 'Este programa no permite recargar las tarjetas.' } }
@@ -218,6 +297,11 @@ export async function loyaltyBalanceRoutes(app: FastifyInstance) {
       }
       throw e
     }
+    if (out.duplicate) {
+      const same = await replay()
+      if (same) return reply.code(same.status).send(same.body)
+      return reply.code(409).send({ error: 'Esta recarga ya se registró.' })
+    }
     if (out.cardId) pushDispatcher.updateCard(out.cardId, undefined, { earned: true, amountCents: out.amountCents })
     return reply.code(out.status).send(out.body)
   })
@@ -234,7 +318,7 @@ export async function loyaltyBalanceRoutes(app: FastifyInstance) {
     const out: Out = await db.transaction(async (tx) => {
       const [card] = await tx.select().from(loyaltyCards).where(and(eq(loyaltyCards.id, id), eq(loyaltyCards.tenantId, request.tenant.id))).for('update')
       if (!card) return { status: 404, body: { error: 'Tarjeta no encontrada' } }
-      const g = await giftProgramFor(tx, card, { allowInactiveProgram: true })
+      const g = await moneyProgramFor(tx, card, ['gift', 'cashback'], { allowInactiveProgram: true })
       if (!g.program) return { status: 409, body: { error: g.error } }
       const done = await adjustBalance(tx, card, { deltaCents: delta, userId: request.user.id, note: parsed.data.note })
       if (!done.ok) return { status: 409, body: { error: done.reason === 'insufficient' ? `El saldo (${formatMoney(card.balanceCents)}) no alcanza para quitar ${formatMoney(-delta)}.` : FAILURES[done.reason] } }

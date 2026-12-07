@@ -2,9 +2,11 @@
 import { useEffect, useState } from 'react'
 import { api } from '@/lib/api'
 import { WalletButtons } from '@/components/WalletButtons'
+import { formatMoney, isMoneyType, publicCardCopy } from '@storehub/schemas'
 
 interface RecoverInfo {
   customerName: string
+  cardType?: string
   /** Data the card lacks (cards imported from other systems); asked before the pass. */
   missing?: { phone: boolean; birthDate: boolean }
   /** "MM-DD" of a birthday whose year we don't know. */
@@ -20,6 +22,8 @@ function monthDayText(md: string): string {
 interface RecoverResult {
   customerName: string
   points: number
+  cardType?: string
+  balanceCents?: number
   appleUrl: string | null
   googleUrl: string | null
 }
@@ -32,6 +36,7 @@ interface RecoverResult {
 export function LoyaltyRecoverClient({ slug, token, walletPendingMs }: { slug: string; token: string; walletPendingMs?: number }) {
   const [checking, setChecking] = useState(true)
   const [firstName, setFirstName] = useState('')
+  const [cardType, setCardType] = useState<string | undefined>(undefined)
   const [error, setError] = useState<string | null>(null)
   const [claiming, setClaiming] = useState(false)
   const [result, setResult] = useState<RecoverResult | null>(null)
@@ -49,6 +54,7 @@ export function LoyaltyRecoverClient({ slug, token, walletPendingMs }: { slug: s
         })
         if (!cancelled) {
           setFirstName(res.customerName)
+          setCardType(res.cardType)
           if (res.missing) setMissing(res.missing)
           if (res.birthMonthDay) setBirthMonthDay(res.birthMonthDay)
         }
@@ -115,7 +121,7 @@ export function LoyaltyRecoverClient({ slug, token, walletPendingMs }: { slug: s
         <p className="text-gray-500 mt-1 mb-6">
           {needsData
             ? 'Antes de darte tu tarjeta nueva, completa estos datos.'
-            : 'Toca el botón para recuperar tu tarjeta con tus puntos intactos.'}
+            : isMoneyType(cardType) ? 'Toca el botón para agregar tu tarjeta a tu celular.' : 'Toca el botón para recuperar tu tarjeta con tus puntos intactos.'}
         </p>
         {needsData && (
           <div className="space-y-4 text-left mb-6">
@@ -156,8 +162,8 @@ export function LoyaltyRecoverClient({ slug, token, walletPendingMs }: { slug: s
     <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6 text-center">
       <div className="text-4xl mb-3">🎉</div>
       <h2 className="text-xl font-bold text-gray-800">¡Listo, {result.customerName.split(' ')[0]}!</h2>
-      <p className="text-gray-500 mt-1 mb-1">Recuperamos tu tarjeta con tus puntos intactos.</p>
-      <p className="text-2xl font-bold text-gray-900 mb-6">{result.points} pts</p>
+      <p className="text-gray-500 mt-1 mb-1">{publicCardCopy(result.cardType).recovered}</p>
+      <p className="text-2xl font-bold text-gray-900 mb-6">{isMoneyType(result.cardType) ? formatMoney(result.balanceCents ?? 0) : `${result.points} pts`}</p>
 
       <WalletButtons appleUrl={result.appleUrl} googleUrl={result.googleUrl} pendingMs={walletPendingMs} />
 
@@ -167,7 +173,7 @@ export function LoyaltyRecoverClient({ slug, token, walletPendingMs }: { slug: s
           <li>Toca el botón <strong>"Agregar a tu Wallet"</strong> de arriba.</li>
           <li>Confirma tocando <strong>"Agregar"</strong> en la pantalla de tu teléfono.</li>
           <li>Abre tu app de <strong>billetera</strong> (Apple Wallet o Google Wallet) para ver tu tarjeta.</li>
-          <li>Muéstrala en el negocio para acumular puntos en cada visita.</li>
+          <li>{publicCardCopy(result.cardType).use}</li>
         </ol>
         <p className="text-xs text-gray-400 mt-3">
           En iPhone usa Safari; en Android usa Chrome. Si no aparece el botón, revisa que estés
