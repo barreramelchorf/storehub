@@ -4,17 +4,25 @@ import { useState, useEffect } from 'react'
 import { api } from '@/lib/api'
 import { getAuthStore } from '@/lib/store'
 import { useParams } from 'next/navigation'
+import { LogoUploader } from '@/components/LogoUploader'
+import { useConfirmDialog } from '@/components/ConfirmDialog'
 
 export default function SettingsPage() {
   const params = useParams(); const token = getAuthStore(params.slug as string)(s => s.token)!
   const queryClient = useQueryClient()
   const [form, setForm] = useState({ name: '', primaryColor: '#635BFF', secondaryColor: '#0A2540', address: '', phone: '', whatsapp: '', email: '', hours: '', instagram: '', facebook: '', tiktok: '', website: '', metaTitle: '', metaDescription: '', multicomanda: false, modifiers: false, requireCashAmount: false, tipReminder: false, cashSessions: false, weekStart: 1, mercadoPagoAccessToken: '', pointAccessToken: '', pointTerminalId: '' })
 
+  // Store logo: the file is stored when picked; it is attached to the store when the page is saved.
+  const [logo, setLogo] = useState<string | undefined>(undefined)
+  const [logoDirty, setLogoDirty] = useState(false)
+  const { ask, dialog: confirmDialog } = useConfirmDialog()
+
   const { data: info } = useQuery({ queryKey: ['settings'], queryFn: () => api('/api/admin/settings', { token }) })
 
   useEffect(() => {
     if (info) {
       const c = info.config ?? {}
+      setLogo(c.branding?.logoUrl || undefined); setLogoDirty(false)
       setForm({
         name: info.name ?? '',
         primaryColor: c.branding?.primaryColor ?? '#635BFF',
@@ -40,7 +48,8 @@ export default function SettingsPage() {
       body: JSON.stringify({
         name: form.name,
         config: {
-          branding: { primaryColor: form.primaryColor, secondaryColor: form.secondaryColor },
+          // logoUrl is sent only when the admin changed it here (null removes it); otherwise the server keeps the current one.
+          branding: { primaryColor: form.primaryColor, secondaryColor: form.secondaryColor, ...(logoDirty ? { logoUrl: logo ?? null } : {}) },
           contact: { address: form.address, phone: form.phone, whatsapp: form.whatsapp, email: form.email, hours: form.hours },
           social: { instagram: form.instagram, facebook: form.facebook, tiktok: form.tiktok, website: form.website },
           meta: { title: form.metaTitle, description: form.metaDescription },
@@ -53,11 +62,25 @@ export default function SettingsPage() {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['settings'] }).then(() => queryClient.invalidateQueries({ queryKey: ['tenant-config'] })),
   })
 
+  // Changing the logo updates the loyalty cards already installed on customers' phones: ask first.
+  const save = async () => {
+    if (logoDirty && info?.config?.modules?.loyalty === true) {
+      const ok = await ask({
+        title: logo ? 'Cambiar el logo de la tienda' : 'Quitar el logo de la tienda',
+        message: 'Las tarjetas de lealtad que no tienen un logo propio se actualizarán en los teléfonos de tus clientes. ¿Continuar?',
+        confirmLabel: 'Guardar',
+      })
+      if (!ok) return
+    }
+    saveMutation.mutate()
+  }
+
   return (
     <div>
+      {confirmDialog}
       <div className="flex justify-between items-center mb-6">
         <h1 className="text-2xl font-bold text-[var(--color-text-dark)]">Configuración</h1>
-        <button onClick={() => saveMutation.mutate()} disabled={saveMutation.isPending} className="btn-primary">{saveMutation.isPending ? 'Guardando...' : 'Guardar cambios'}</button>
+        <button onClick={save} disabled={saveMutation.isPending} className="btn-primary">{saveMutation.isPending ? 'Guardando...' : 'Guardar cambios'}</button>
       </div>
       {saveMutation.isSuccess && <p className="text-green-600 text-sm mb-4">✓ Guardado</p>}
 
@@ -79,6 +102,16 @@ export default function SettingsPage() {
               <p className="text-xs text-[var(--color-text)] mt-1">Define desde qué día se calcula la semana en Analytics.</p>
             </div>
           </div>
+        </div>
+
+        <div className="card p-5">
+          <h2 className="text-sm font-semibold text-[var(--color-text-dark)] mb-4">Logo de la tienda</h2>
+          <LogoUploader
+            value={logo} token={token} endpoint="/api/admin/branding/logo" unsaved={logoDirty}
+            onChange={(url) => { setLogo(url); setLogoDirty(true) }}
+            help="Se muestra en tu tienda, en el ícono de la pestaña y en las tarjetas de lealtad (Apple y Google Wallet). PNG, JPG o WebP de al menos 660 px por el lado largo; con fondo transparente se ve mejor."
+            removeMessage="Se quitará el logo de la tienda al guardar los cambios. Las tarjetas de lealtad volverán a mostrar el dibujo de sellos."
+          />
         </div>
 
         <div className="card p-5">

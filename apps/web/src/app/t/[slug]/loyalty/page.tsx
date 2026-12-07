@@ -2,6 +2,7 @@ import { api } from '@/lib/api'
 import { LoyaltyEnrollClient } from './LoyaltyEnrollClient'
 import type { Metadata } from 'next'
 import { walletPendingMs } from '@/lib/wallet-config'
+import { assetUrl } from '@/lib/assets'
 
 export const dynamic = 'force-dynamic'
 
@@ -46,7 +47,7 @@ export default async function LoyaltyEnrollPage({ params, searchParams }: { para
       {/* Hero with program branding */}
       <header className="px-6 py-10 md:py-14 text-center" style={{ backgroundColor: bg, color: fg }}>
         {program.branding?.logoUrl && (
-          <img src={program.branding.logoUrl} alt={program.businessName} className="h-16 mx-auto mb-4 object-contain" />
+          <img src={assetUrl(program.branding.logoUrl)} alt={program.businessName} className="h-16 mx-auto mb-4 object-contain" />
         )}
         <h1 className="text-2xl md:text-3xl font-bold">{program.programName}</h1>
         <p className="opacity-80 mt-1">{program.businessName}</p>

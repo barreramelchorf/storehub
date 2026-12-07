@@ -19,6 +19,8 @@ import { type PassData, DEFAULT_BRANDING } from './pass-data.js'
 import { stampState, rewardProgress } from '@storehub/schemas'
 import type { ProgramPassData } from './pass-builder.js'
 import { googleFallbackLogoUrl, googleHeroUrl } from './wallet-assets.js'
+import { googleManagedLogoUrl } from './logo-images.js'
+import { parseManagedLogoUrl } from '../branding/logo-image.js'
 
 /** What the class needs: program-level content only (no card). */
 type ClassData = Pick<ProgramPassData, 'programName' | 'businessName' | 'branding'>
@@ -85,7 +87,13 @@ export interface ClassImages { logoUri: string }
 export interface ObjectImages { heroUri: string | null }
 
 export async function resolveClassImages(data: ClassData): Promise<ClassImages> {
-  return { logoUri: data.branding.logoUrl ? absoluteImageUrl(data.branding.logoUrl) : await googleFallbackLogoUrl(data.branding) }
+  const logoUrl = data.branding.logoUrl
+  // Logos uploaded from the panel are redrawn at 660x660 (logo-images.ts). A missing file or a legacy
+  // URL keeps the previous behavior.
+  if (parseManagedLogoUrl(logoUrl)) {
+    return { logoUri: (await googleManagedLogoUrl(logoUrl, data.branding.bgColor)) ?? await googleFallbackLogoUrl(data.branding) }
+  }
+  return { logoUri: logoUrl ? absoluteImageUrl(logoUrl) : await googleFallbackLogoUrl(data.branding) }
 }
 export async function resolveObjectImages(data: PassData): Promise<ObjectImages> {
   return { heroUri: await googleHeroUrl(data.points, data.rewardThreshold, data.branding) }
@@ -226,7 +234,7 @@ export type ClassSyncResult =
   | { status: 'skipped'; reason: string }
   | { status: 'created' }
   | { status: 'unchanged' }
-  | { status: 'updated'; fields: string[] }
+  | { status: 'updated'; fields: string[]; reviewStatus?: string }
 
 /**
  * Bring the program's LoyaltyClass in line with the program: GET it, create it if
@@ -253,6 +261,13 @@ export async function syncGoogleClass(programId: string): Promise<ClassSyncResul
   const fields = classFieldsDiffer(await getRes.json(), desired)
   if (fields.length === 0) return { status: 'unchanged' }
   await failIfNotOk(await apiRequest('PATCH', `/loyaltyClass/${desired.id}`, token, buildClassPatch(desired)), 'actualizar clase')
+  // A new logo is the one change that makes a store look at its class again: read back the review
+  // status so a class that stops being approved shows up in the logs (observability only).
+  if (fields.includes('programLogo')) {
+    const after = await apiRequest('GET', `/loyaltyClass/${desired.id}`, token).catch(() => null)
+    const reviewStatus = after && after.ok ? ((await after.json().catch(() => ({}))) as { reviewStatus?: string }).reviewStatus : undefined
+    return { status: 'updated', fields, reviewStatus }
+  }
   return { status: 'updated', fields }
 }
 
@@ -280,6 +295,9 @@ export async function syncGoogleClassSafely(programId: string, log: Logger, retr
       const result = await syncGoogleClass(programId)
       if (result.status !== 'skipped' && result.status !== 'unchanged') {
         log.info({ programId, attempt, ...result }, 'google wallet: clase sincronizada')
+        if (result.status === 'updated' && result.reviewStatus && !['APPROVED', 'UNDER_REVIEW'].includes(result.reviewStatus)) {
+          log.error({ programId, reviewStatus: result.reviewStatus }, 'google wallet: la clase no quedó aprobada ni en revisión tras cambiar el logo')
+        }
       }
       return
     } catch (err) {

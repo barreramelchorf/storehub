@@ -1,6 +1,8 @@
 import { api } from '@/lib/api'
 import { StoreClient } from '@/components/StoreClient'
 import type { Metadata } from 'next'
+import { storeIcons } from '@/lib/store-icons'
+import { assetUrl } from '@/lib/assets'
 
 export const dynamic = 'force-dynamic'
 
@@ -10,6 +12,7 @@ export async function generateMetadata({ params }: { params: { slug: string } })
   return {
     title: info.config?.meta?.title || info.name || 'Tienda',
     description: info.config?.meta?.description || undefined,
+    icons: storeIcons(info.config?.branding?.logoUrl),
   }
 }
 
@@ -29,6 +32,7 @@ export default async function TenantStorePage({ params }: { params: { slug: stri
     <main className="min-h-screen bg-white" style={{ '--color-primary': primaryColor, '--color-secondary': secondaryColor, '--color-text-dark': secondaryColor } as React.CSSProperties}>
       <header className="border-b border-[var(--color-border)] px-6 py-8 md:px-12 md:py-12">
         <div className="max-w-6xl mx-auto">
+          {info.config?.branding?.logoUrl && <img src={assetUrl(info.config.branding.logoUrl)} alt={info.name} data-testid="store-logo" className="h-16 md:h-20 max-w-[70%] object-contain mb-4" />}
           <h1 className="text-3xl md:text-4xl font-bold text-[var(--color-text-dark)]">{info.name}</h1>
           {info.config?.meta?.description && <p className="text-[var(--color-text)] mt-2 text-lg">{info.config.meta.description}</p>}
         </div>
