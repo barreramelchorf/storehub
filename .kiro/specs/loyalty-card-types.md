@@ -111,6 +111,16 @@ Operación: `POST /api/admin/loyalty/operate` con `{ code, via: 'qr'|'phone', op
 - Recarga: renueva la vigencia de toda la tarjeta (propuesta, ver P1).
 - Alargar un vencimiento no necesita advertencia; acortarlo o activarlo sí.
 
+#### Aplicar un vencimiento a tarjetas ya emitidas (P2, 2026-12-06)
+Acción "Aplicar a tarjetas ya emitidas" (`loyalty.manage`):
+1. El administrador elige la fecha. **El servidor exige hoy + 30 días como mínimo** (criterio de Fernando; no lo verifiqué como plazo legal).
+2. Antes de confirmar, `ConfirmDialog` con: cuántas tarjetas con saldo se afectan, cuántas **recibirán el aviso** (`countReachable`) y cuántas no (sin pase instalado o sin alcance en Android), y texto en rojo: "Si tus clientes ya tienen saldo, vencerlo sin avisar con al menos 1 mes de anticipación podría infringir leyes de protección al consumidor. El aviso y las fechas son responsabilidad de tu negocio, no de StoreHub."
+3. Al confirmar, en una transacción: `expires_at` de las tarjetas **con saldo > 0** que no tengan ya una fecha anterior, `audit_log` (quién, fecha elegida, tarjetas afectadas) y una campaña de aviso al programa con el texto "Tu saldo de {negocio} vence el {fecha}" (se reutiliza `loyalty_campaigns` y el worker, con cursor y reanudación). Una sola aplicación por programa y fecha (`request_id`), un doble clic no la repite.
+4. Botón rojo secundario **"Aplicar antes de 30 días, bajo mi responsabilidad"**: permite una fecha menor, nunca anterior a mañana (jamás con efecto retroactivo). Pide escribir `ENTIENDO` y deja en `audit_log` que el usuario aceptó la responsabilidad. Letras rojas, mismo aviso. Sin ese botón el servidor responde 400.
+5. Cancelar antes de la fecha: quita `expires_at` y manda un aviso de que ya no vence; queda en `audit_log`.
+6. Cuentas en 0 no se tocan; si se recargan, entran con la regla vigente (P1: recarga renueva la vigencia).
+7. Límites que se muestran, no se ocultan: el aviso no prueba que todos se enteraron (Apple/Google solo llegan a pases instalados; Google tiene tope de 3 avisos por 24 h y el resto sube sin notificación).
+
 - Cupón y descuento: pueden vencer (promoción informada). Fin del día de vencimiento en `BUSINESS_TIMEZONE`.
 - Regalo y cashback: ver D2. Si se activa vencimiento: se muestra en el pase y en la pantalla de venta, y se agenda un aviso previo (parte 6, kind `expiring` en `scheduled-notices`, una vez por tarjeta y periodo con el `loyalty_notice_log` único que ya existe).
 - Al vencer el saldo se registra un movimiento `expire` que lo lleva a 0 (el libro explica por qué bajó). Lo hace un job pg-boss diario del worker existente, idempotente (movimiento único por tarjeta+vencimiento).
@@ -232,4 +242,4 @@ Hasta que respondas no escribo código.
 
 D1 `storeCard` + `LoyaltyClass` para todos. D2 vencimiento opcional, default sin vencimiento, editable con advertencia (4.6). D3 **no se toca el POS** (caso 30). D4 solo `loyalty.manage` carga y revierte. D5 el dinero de regalo/cashback queda fuera del arqueo y de ventas en esta fase: aviso fijo en el panel de esos programas, sin cambios en caja. D6 sin cambio (add-on sobre lealtad). D7 cashback inmediato. D8 topes $5,000 regalo y $2,000 cashback. D9 regalo sin correo permitido. D10 orden de partes de la sección 8.
 
-Pendiente de confirmar: **P1** ¿una recarga renueva la vigencia de toda la tarjeta? **P2** ¿"Aplicar a tarjetas ya emitidas" exige que el servidor ponga como fecha mínima hoy + 30 días y mande el aviso a las tarjetas, o solo advertencia?
+P1 la recarga renueva la vigencia de toda la tarjeta. P2 diseño de 4.6 (mínimo hoy + 30 días con aviso a los pases; botón rojo para saltarlo bajo responsabilidad del negocio). Formatos de uso: solo POS, solo lealtad, lealtad + POS; esta fase es solo lealtad y lo pendiente del POS está en `TECH_DEBT.md`.
