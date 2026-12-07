@@ -140,7 +140,14 @@ export default function TenantAdminLayout({ children }: { children: React.ReactN
     enabled: !!token && canApprove,
     refetchInterval: 60000,
   })
-  const pendingCount = (pendingApprovalData?.items?.length ?? 0) + (pendingDeleteData?.items?.length ?? 0)
+  const loyaltyOnForNav = tenantConfig?.config?.modules?.loyalty === true
+  const { data: cardRequestsData } = useQuery({
+    queryKey: ['nav-loyalty-card-requests'],
+    queryFn: () => api('/api/admin/sales/loyalty-requests', { token: token! }),
+    enabled: !!token && canApprove && loyaltyOnForNav,
+    refetchInterval: 60000,
+  })
+  const pendingCount = (pendingApprovalData?.items?.length ?? 0) + (pendingDeleteData?.items?.length ?? 0) + (cardRequestsData?.items?.length ?? 0)
 
   // Dynamic page title - update on every navigation
   useEffect(() => {

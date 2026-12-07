@@ -22,7 +22,7 @@ import { businessNoon, isLateScan, type ScanReceipt } from './pos-logic.js'
 import { pushDispatcher } from './push-dispatcher.js'
 
 export interface SaleCardInput { receipt: ScanReceipt; confirmLate: boolean; reward?: { productId: string; amount: number } }
-export type SaleCardStatus = 'stamped' | 'daily_limit' | 'late' | 'inactive' | 'pending' | 'rejected' | 'reversed' | 'redeemed' | 'reward_unavailable' | 'error'
+export type SaleCardStatus = 'stamped' | 'daily_limit' | 'late' | 'inactive' | 'pending' | 'rejected' | 'reversed' | 'redeemed' | 'reward_unavailable' | 'requested' | 'request_rejected' | 'error'
 export interface SaleCardResult { cardId: string; customerName: string | null; status: SaleCardStatus; earned: number }
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0]
@@ -163,7 +163,7 @@ export async function rejectPendingSaleCards(saleId: string): Promise<void> {
 export async function reverseSaleCards(saleId: string, userId: string, log: Log): Promise<void> {
   const rows = await db.select().from(saleLoyaltyCards).where(eq(saleLoyaltyCards.saleId, saleId)).orderBy(asc(saleLoyaltyCards.cardId))
   for (const r of rows) {
-    if (r.status === 'pending') { await db.update(saleLoyaltyCards).set({ status: 'rejected' }).where(eq(saleLoyaltyCards.id, r.id)); continue }
+    if (r.status === 'pending' || r.status === 'requested') { await db.update(saleLoyaltyCards).set({ status: 'rejected' }).where(eq(saleLoyaltyCards.id, r.id)); continue }
     if (r.status === 'redeemed' && r.redeemTxId) {
       // The prize used in this sale goes back to the card: the points that redemption took (not the current goal,
       // in case the program's goal changed since).
@@ -231,6 +231,122 @@ export async function saleCards(saleId: string) {
     cardId: saleLoyaltyCards.cardId, status: saleLoyaltyCards.status, scannedVia: saleLoyaltyCards.scannedVia,
     scannedAt: saleLoyaltyCards.scannedAt, customerName: loyaltyCards.customerName,
     rewardProductId: saleLoyaltyCards.rewardProductId, rewardAmount: saleLoyaltyCards.rewardAmount,
+    linkedAt: saleLoyaltyCards.createdAt, id: saleLoyaltyCards.id,
   }).from(saleLoyaltyCards).innerJoin(loyaltyCards, eq(loyaltyCards.id, saleLoyaltyCards.cardId))
     .where(eq(saleLoyaltyCards.saleId, saleId))
+}
+
+// ─── Part 4: add a card to a sale that is already closed (.kiro/specs/loyalty-pos.md, decision D2) ────────────
+export const ATTACH_WINDOW_MS = 3 * 3600_000
+/** Rows that count against "1 paid product per card": stamp given, waiting for approval, or requested. */
+const STAMPING = ['stamped', 'pending', 'requested']
+/** Prize units taken in the sale (their product is not a paid unit). */
+const REWARD = ['redeemed', 'reward_unavailable']
+
+export type AttachResult =
+  | { ok: true; status: SaleCardStatus; customerName: string | null; direct: boolean }
+  | { ok: false; code: number; error: string }
+
+/**
+ * Add a scanned card to a closed sale. Within 3 h of the sale its cashier (or an admin) adds it directly; later, or
+ * for someone else's sale, a cashier's request waits for an admin (Aprobaciones). Admins are never asked.
+ * Same rules as at checkout: one row per card, at least one paid unit per stamping card, the stamp counts for the
+ * sale's day (daily limit included). Never a prize: redeeming needs the QR at checkout.
+ */
+export async function attachCardLater(o: {
+  tenantId: string
+  sale: { id: string; userId: string; status: string; saleDate: Date; createdAt: Date }
+  receipt: ScanReceipt
+  user: { id: string; isAdmin: boolean }
+  log: Log
+  now?: Date
+}): Promise<AttachResult> {
+  const now = o.now ?? new Date()
+  if (o.sale.status !== 'approved' && o.sale.status !== 'pending_approval') {
+    return { ok: false, code: 409, error: 'Solo se pueden agregar tarjetas a ventas registradas (no canceladas ni en revisión de cancelación).' }
+  }
+  const rows = await db.select().from(saleLoyaltyCards).where(eq(saleLoyaltyCards.saleId, o.sale.id))
+  if (rows.some((r) => r.cardId === o.receipt.c)) return { ok: false, code: 409, error: 'Esa tarjeta ya está en esta venta.' }
+  const items = await db.query.saleItems.findMany({ where: (i, { eq }) => eq(i.saleId, o.sale.id), columns: { quantity: true } })
+  const units = items.reduce((n, i) => n + i.quantity, 0)
+  const paidUnits = units - rows.filter((r) => REWARD.includes(r.status)).length
+  const stamping = rows.filter((r) => STAMPING.includes(r.status)).length
+  if (stamping + 1 > paidUnits) {
+    return { ok: false, code: 400, error: `Esta venta ya no tiene productos para otra tarjeta (${paidUnits} ${paidUnits === 1 ? 'producto' : 'productos'}, ${stamping} ${stamping === 1 ? 'tarjeta' : 'tarjetas'}).` }
+  }
+  const own = o.sale.userId === o.user.id
+  const inWindow = now.getTime() - o.sale.createdAt.getTime() <= ATTACH_WINDOW_MS
+  const direct = o.user.isAdmin || (own && inWindow)
+
+  if (direct) {
+    const [res] = await linkSaleCards({
+      tenantId: o.tenantId, sale: o.sale, cards: [{ receipt: o.receipt, confirmLate: true }], attachedBy: o.user.id, log: o.log, now,
+    })
+    if (!res) return { ok: false, code: 409, error: 'Esa tarjeta ya está en esta venta.' }
+    await db.insert(auditLog).values({
+      tenantId: o.tenantId, userId: o.user.id, eventType: 'loyalty_card_added_late', entityType: 'sale', entityId: o.sale.id,
+      payload: { cardId: o.receipt.c, status: res.status, via: o.receipt.v, minutesAfterSale: Math.round((now.getTime() - o.sale.createdAt.getTime()) / 60_000) },
+    })
+    return { ok: true, status: res.status, customerName: res.customerName, direct: true }
+  }
+
+  const [row] = await db.insert(saleLoyaltyCards).values({
+    tenantId: o.tenantId, saleId: o.sale.id, cardId: o.receipt.c, scannedAt: new Date(o.receipt.s), scannedVia: o.receipt.v,
+    status: 'requested', attachedBy: o.user.id,
+  }).onConflictDoNothing().returning({ id: saleLoyaltyCards.id })
+  if (!row) return { ok: false, code: 409, error: 'Esa tarjeta ya está en esta venta.' }
+  await db.insert(auditLog).values({
+    tenantId: o.tenantId, userId: o.user.id, eventType: 'loyalty_card_add_requested', entityType: 'sale', entityId: o.sale.id,
+    payload: { cardId: o.receipt.c, via: o.receipt.v, reason: own ? 'más de 3 h después de la venta' : 'venta de otro cajero' },
+  })
+  const card = await db.query.loyaltyCards.findFirst({ where: (c, { eq }) => eq(c.id, o.receipt.c), columns: { customerName: true } })
+  return { ok: true, status: 'requested', customerName: card?.customerName ?? null, direct: false }
+}
+
+/** Requests waiting for an admin, newest first. */
+export async function pendingAttachRequests(tenantId: string) {
+  return db.query.saleLoyaltyCards.findMany({
+    where: (r, { eq, and }) => and(eq(r.tenantId, tenantId), eq(r.status, 'requested')),
+    orderBy: (r, { desc }) => [desc(r.createdAt)],
+    limit: 100,
+  }).then(async (rows) => Promise.all(rows.map(async (r) => {
+    const [card, sale, by] = await Promise.all([
+      db.query.loyaltyCards.findFirst({ where: (c, { eq }) => eq(c.id, r.cardId), columns: { customerName: true } }),
+      db.query.sales.findFirst({ where: (s, { eq }) => eq(s.id, r.saleId), columns: { id: true, total: true, createdAt: true, saleDate: true, status: true } }),
+      r.attachedBy ? db.query.users.findFirst({ where: (u, { eq }) => eq(u.id, r.attachedBy!), columns: { username: true, email: true } }) : null,
+    ])
+    return { id: r.id, requestedAt: r.createdAt, scannedVia: r.scannedVia, customerName: card?.customerName ?? null, sale, requestedBy: by ? (by.username || by.email) : null }
+  })))
+}
+
+/** An admin decides a request: approve gives the stamp for the sale's day (same rules); reject leaves no stamp. */
+export async function decideAttachRequest(o: { tenantId: string; rowId: string; approve: boolean; adminId: string; log: Log }): Promise<AttachResult> {
+  const row = await db.query.saleLoyaltyCards.findFirst({ where: (r, { eq, and }) => and(eq(r.id, o.rowId), eq(r.tenantId, o.tenantId)) })
+  if (!row || row.status !== 'requested') return { ok: false, code: 404, error: 'La solicitud ya no está pendiente.' }
+  const sale = await db.query.sales.findFirst({ where: (s, { eq }) => eq(s.id, row.saleId) })
+  let status: SaleCardStatus = 'request_rejected'
+  let customerName: string | null = null
+  if (o.approve && sale && (sale.status === 'approved' || sale.status === 'pending_approval')) {
+    const out = await db.transaction(async (tx) => {
+      const [locked] = await tx.select().from(saleLoyaltyCards).where(and(eq(saleLoyaltyCards.id, row.id), eq(saleLoyaltyCards.status, 'requested'))).for('update')
+      if (!locked) return null
+      if (sale.status === 'pending_approval') {
+        await tx.update(saleLoyaltyCards).set({ status: 'pending' }).where(eq(saleLoyaltyCards.id, row.id))
+        return { status: 'pending' as const, customerName: null, prizeEarned: false }
+      }
+      const s = await stampInTx(tx, row.cardId, { tenantId: o.tenantId, saleId: sale.id, userId: sale.userId, at: stampMoment(sale) })
+      await tx.update(saleLoyaltyCards).set({ status: s.status, earnTxId: s.status === 'stamped' ? s.earnTxId : null }).where(eq(saleLoyaltyCards.id, row.id))
+      return { status: s.status, customerName: s.card?.customerName ?? null, prizeEarned: s.status === 'stamped' ? s.prizeEarned : false }
+    })
+    if (!out) return { ok: false, code: 404, error: 'La solicitud ya no está pendiente.' }
+    status = out.status; customerName = out.customerName
+    if (out.status === 'stamped') pushDispatcher.updateCard(row.cardId, undefined, { earned: true, prizeEarned: out.prizeEarned })
+  } else {
+    await db.update(saleLoyaltyCards).set({ status: 'request_rejected' }).where(and(eq(saleLoyaltyCards.id, row.id), eq(saleLoyaltyCards.status, 'requested')))
+  }
+  await db.insert(auditLog).values({
+    tenantId: o.tenantId, userId: o.adminId, eventType: o.approve ? 'loyalty_card_add_approved' : 'loyalty_card_add_rejected', entityType: 'sale', entityId: row.saleId,
+    payload: { cardId: row.cardId, status },
+  })
+  return { ok: true, status, customerName, direct: true }
 }

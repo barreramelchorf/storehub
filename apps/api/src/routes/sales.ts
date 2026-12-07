@@ -5,9 +5,9 @@ import { saleSchema, saleEditSchema } from '@storehub/schemas'
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission, requireAnyPermission } from '../middleware/permissions.js'
 import { priceSaleItems, applyActiveCampaigns } from '../lib/sale-pricing.js'
-import { parseSaleCards, applyRewardUnits, isLateScan } from '../lib/loyalty/pos-logic.js'
+import { parseSaleCards, applyRewardUnits, isLateScan, verifyScanReceipt } from '../lib/loyalty/pos-logic.js'
 import { stepTimer, warnIfSlowSteps } from '../lib/slow-log.js'
-import { linkSaleCards, reverseSaleCards, stampPendingSaleCards, rejectPendingSaleCards, saleCards, cardWithoutPrize } from '../lib/loyalty/pos.js'
+import { linkSaleCards, reverseSaleCards, stampPendingSaleCards, rejectPendingSaleCards, saleCards, cardWithoutPrize, attachCardLater, pendingAttachRequests, decideAttachRequest } from '../lib/loyalty/pos.js'
 
 export async function saleRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate)
@@ -425,5 +425,35 @@ export async function saleRoutes(app: FastifyInstance) {
     })
 
     return { ok: true, message: 'Delete request sent for approval' }
+  })
+
+  // ─── Loyalty card added after the sale (part 4 of .kiro/specs/loyalty-pos.md) ───────────────────────────────
+  // QR receipt from POST /api/admin/pos/loyalty/scan (the phone lookup also works, never for a prize). Directly within
+  // 3 h by the sale's cashier, or by an admin; otherwise it waits in Aprobaciones.
+  app.post('/api/admin/sales/:id/loyalty', { preHandler: requirePermission('sales.create') }, async (request, reply) => {
+    const { id } = request.params as { id: string }
+    const { token } = (request.body ?? {}) as { token?: string }
+    if ((request.tenant.config as any)?.modules?.loyalty !== true) return reply.code(400).send({ error: 'Lealtad no está activa en esta tienda' })
+    const v = verifyScanReceipt(token, request.tenant.id)
+    if (!v.ok) return reply.code(400).send({ error: `Tarjeta de lealtad: ${v.reason}.` })
+    const sale = await db.query.sales.findFirst({ where: (s, { eq, and }) => and(eq(s.id, id), eq(s.tenantId, request.tenant.id)) })
+    if (!sale) return reply.code(404).send({ error: 'Venta no encontrada' })
+    const isAdmin = request.user.permissions.includes('users.manage')
+    const out = await attachCardLater({ tenantId: request.tenant.id, sale, receipt: v.receipt, user: { id: request.user.id, isAdmin }, log: request.log })
+    if (!out.ok) return reply.code(out.code).send({ error: out.error })
+    return reply.code(out.direct ? 201 : 202).send(out)
+  })
+
+  app.get('/api/admin/sales/loyalty-requests', { preHandler: requirePermission('users.manage') }, async (request) => {
+    return { items: await pendingAttachRequests(request.tenant.id) }
+  })
+
+  app.post('/api/admin/sales/loyalty-requests/:rowId', { preHandler: requirePermission('users.manage') }, async (request, reply) => {
+    const { rowId } = request.params as { rowId: string }
+    const { approve } = (request.body ?? {}) as { approve?: boolean }
+    if (typeof approve !== 'boolean') return reply.code(400).send({ error: 'Indica si se aprueba o se rechaza' })
+    const out = await decideAttachRequest({ tenantId: request.tenant.id, rowId, approve, adminId: request.user.id, log: request.log })
+    if (!out.ok) return reply.code(out.code).send({ error: out.error })
+    return out
   })
 }
