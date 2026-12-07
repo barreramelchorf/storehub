@@ -479,6 +479,24 @@ Pendientes a resolver en siguientes iteraciones.
 - Decisión pendiente. Si la captura es mayormente en móvil, C puede quedarse. Si se
   captura en desktop con frecuencia (cajero), A o B valen la pena.
 
+### Lealtad — tipos de tarjeta (regalo, cashback, cupón, descuento) con el POS (2026-12-06)
+Spec: `.kiro/specs/loyalty-card-types.md`. StoreHub se usa en 3 formatos: **solo POS**, **solo lealtad** y **lealtad + POS**.
+Los tipos nuevos se construyen para **solo lealtad**; esto es lo que falta para **lealtad + POS** (no hacerlo antes de decidirlo):
+- **Guarda de tipo en el POS.** `lib/loyalty/pos.ts` (`stampInTx`) llama `addStamp` a cualquier tarjeta activa sin revisar el tipo, y
+  `routes/pos-loyalty.ts` deja escanearla. Con una tarjeta de regalo/cupón/cashback/descuento ligada a una venta se registra un
+  "sello" sin sentido (`points`, `total_visits`, fila `earn`). No mueve saldo ni usos y la venta no falla. Corregir: estado
+  `inactive`/"sin sello" si `card_type <> 'stamps'` en `pos.ts`, y mensaje en el escáner del POS. Nunca lanzar error desde `addStamp`
+  (una venta de Point ya cobrada no puede fallar por lealtad).
+- **Método de pago "saldo de tarjeta".** Hoy un pago con saldo de regalo/cashback se registra como venta en efectivo y la carga de una
+  tarjeta de regalo cobrada en efectivo no entra a la sesión de caja: el **arqueo** (corte de caja) no cuadra. Falta un método de pago
+  "saldo" en ventas/sesiones de caja y que cargar saldo sea una entrada de efectivo que no es ingreso por ventas.
+- **Cashback ligado a la venta.** Acumular desde el total real de la venta (hoy lo captura el cajero). Las funciones de dinero de
+  `movements.ts` ya aceptan `saleId` y `at` para esto; falta el índice único venta+tarjeta y el estado en `sale_loyalty_cards`.
+- **Cancelación/devolución de venta** con cashback o saldo usado: hoy es una reversa manual de un gerente (`reversal`); con el POS debe
+  ser automática, como el sello (loyalty-pos.md 4.6).
+- **Reportes** (ingresos de clientes leales, costo de beneficios) no incluyen dinero de tarjetas hasta integrarlo.
+- Mientras tanto el panel muestra un aviso fijo en los programas de regalo/cashback sobre el efectivo y el corte de caja.
+
 ---
 
 ## Completados ✅
