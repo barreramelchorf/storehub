@@ -24,7 +24,10 @@ export function reachable() {
 
 export const NOTICE_TIME_ZONE = process.env.BUSINESS_TIMEZONE ?? 'America/Mexico_City'
 
-export interface NoticeJob { logId: string }
+export interface NoticeJob { logId: string; kind?: NoticeKind }
+
+/** Kinds added with the card types: they go to their own queue (see JOBS.expiryNoticeSend). */
+export const EXPIRY_NOTICE_KINDS: ReadonlySet<string> = new Set(['expiring', 'expiry_applied', 'expiry_cancelled'])
 type Log = (msg: string, extra?: Record<string, unknown>) => void
 
 interface ProgramRow { id: string; tenant_id: string; notifications: unknown; card_type: string }
@@ -86,7 +89,7 @@ export async function runNoticesTick(opts: { enqueue: (job: NoticeJob) => Promis
               and l.period = to_char((c.expires_at at time zone 'UTC') at time zone ${NOTICE_TIME_ZONE}, 'YYYY-MM-DD'))`)) as unknown as Array<{ id: string; installed: boolean; period: string }>
       for (const r of rows) {
         const logId = await record(p, r.id, 'expiring', r.period, r.installed)
-        if (logId) { await opts.enqueue({ logId }); totals.queued++ } else if (!r.installed) totals.skipped++
+        if (logId) { await opts.enqueue({ logId, kind: 'expiring' }); totals.queued++ } else if (!r.installed) totals.skipped++
       }
     }
 

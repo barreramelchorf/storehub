@@ -224,8 +224,14 @@ describe('registrar una compra', () => {
     await sql`update loyalty_cards set status = 'voided' where id = ${id}`
     expect((await purchase(c, '100')).body.error).toBe('Tarjeta anulada')
     await sql`update loyalty_cards set status = 'active' where id = ${id}`
+    // D11: deactivated = no new cashback; using the balance still works (and earns nothing).
     await sql`update loyalty_programs set active = false where id = ${cbId}`
-    expect((await purchase(c, '100')).body.error).toBe('Programa inactivo')
+    expect((await purchase(c, '100')).body.error).toBe('Este programa está desactivado: ya no da cashback. El cliente sí puede usar su saldo.')
+    await sql`update loyalty_cards set balance_cents = 1000 where id = ${id}`
+    const used = await purchase(c, '100', { useBalance: '10' })
+    expect(used.status).toBe(200)
+    expect(used.body.operation).toMatchObject({ usedCents: 1000, earnedCents: 0, toPayCents: 9000 })
+    expect((await sql`select balance_cents from loyalty_cards where id = ${id}`)[0].balance_cents).toBe(0)
     await sql`update loyalty_programs set active = true where id = ${cbId}`
     expect((await purchase(c, '100')).status).toBe(200)
   })

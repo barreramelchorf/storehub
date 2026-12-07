@@ -10,7 +10,7 @@
  */
 import { createPgBossQueue } from './lib/jobs/queue.js'
 import { JOBS, QUEUES } from './lib/jobs/definitions.js'
-import { runNoticesTick, deliverNotice, type NoticeJob } from './lib/loyalty/scheduled-notices.js'
+import { runNoticesTick, deliverNotice, EXPIRY_NOTICE_KINDS, type NoticeJob } from './lib/loyalty/scheduled-notices.js'
 import { processCampaign, failCampaign, refreshProgramCards } from './lib/loyalty/campaigns.js'
 import { reconcileGoogleInstalls } from './lib/loyalty/google-reconcile.js'
 import { expireDemoCards } from './lib/loyalty/demo-expire.js'
@@ -28,14 +28,22 @@ const shouldStop = () => stopping
 const queue = createPgBossQueue({ connectionString: url, onError: (err) => log('queue error', { error: String((err as Error)?.message ?? err) }) })
 await queue.start(QUEUES)
 await queue.work<Record<string, never>>(JOBS.noticesTick, async () => {
-  // Expire due balances first, so a reminder never goes out for money that already expired.
-  await sweepExpiredBalances({ log, shouldStop })
-  await runNoticesTick({ enqueue: (job) => queue.send(JOBS.noticeSend, job), log })
+  // Expire due balances first, so a reminder never goes out for money that already expired. A failure of the sweep is
+  // logged and never stops the notices (birthday, last visit) of this tick.
+  await sweepExpiredBalances({ log, shouldStop }).catch((err) => log('loyalty balance sweep error', { error: String((err as Error)?.message ?? err) }))
+  await runNoticesTick({
+    enqueue: (job) => (job.kind && EXPIRY_NOTICE_KINDS.has(job.kind)
+      ? queue.send(JOBS.expiryNoticeSend, { logId: job.logId }, { id: job.logId })
+      : queue.send(JOBS.noticeSend, { logId: job.logId })),
+    log,
+  })
 })
-await queue.work<NoticeJob>(JOBS.noticeSend, async (job, ctx) => {
-  const result = await deliverNotice(job, { isLastAttempt: ctx.retryCount >= ctx.retryLimit, log })
-  if (result === 'sent') log('loyalty notice sent', { logId: job.logId })
-})
+for (const name of [JOBS.noticeSend, JOBS.expiryNoticeSend]) {
+  await queue.work<NoticeJob>(name, async (job, ctx) => {
+    const result = await deliverNotice(job, { isLastAttempt: ctx.retryCount >= ctx.retryLimit, log })
+    if (result === 'sent') log('loyalty notice sent', { logId: job.logId })
+  })
+}
 await queue.work<{ campaignId: string }>(JOBS.campaignSend, async ({ campaignId }, ctx) => {
   try {
     const result = await processCampaign(campaignId, { shouldStop })

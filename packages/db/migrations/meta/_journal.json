@@ -309,6 +309,13 @@
       "when": 1796500000000,
       "tag": "0043_loyalty_notice_kinds",
       "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1796510000000,
+      "tag": "0044_loyalty_expiry_applications",
+      "breakpoints": true
     }
   ]
 }

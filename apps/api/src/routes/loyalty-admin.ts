@@ -358,13 +358,15 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
     // same time either goes first (and the void sees the lower balance) or finds the card voided.
     const voidBody = loyaltyVoidSchema.safeParse(request.body ?? {})
     if (!voidBody.success) return reply.code(400).send({ error: voidBody.error.errors[0]?.message ?? 'Datos inválidos' })
+    let expiredId: string | undefined
     const voided = await db.transaction(async (tx) => {
       const [found] = await tx.select().from(loyaltyCards)
         .where(and(eq(loyaltyCards.id, id), eq(loyaltyCards.tenantId, request.tenant.id))).for('update')
       if (!found) return { status: 404 as const, body: { error: 'Tarjeta no encontrada' } }
       if (found.status !== 'active') return { status: 409 as const, body: { error: 'La tarjeta ya no está activa' } }
       // An expired balance is recorded as expired, not as refunded or lost by the void.
-      const { card: locked } = await expireIfDue(tx, found, new Date(), { triggeredBy: request.user.id })
+      const { card: locked, expiredCents } = await expireIfDue(tx, found, new Date(), { triggeredBy: request.user.id })
+      if (expiredCents > 0) expiredId = found.id
       if (locked.balanceCents > 0) {
         const resolution = voidBody.data.balance
         if (!resolution) {
@@ -377,7 +379,10 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
       const [row] = await tx.update(loyaltyCards).set({ status: 'voided' }).where(eq(loyaltyCards.id, id)).returning()
       return { status: 200 as const, body: { card: row } }
     })
-    if (voided.status !== 200) return reply.code(voided.status).send(voided.body)
+    if (voided.status !== 200) {
+      if (expiredId) pushDispatcher.updateCard(expiredId) // the expiry committed even though the void was refused
+      return reply.code(voided.status).send(voided.body)
+    }
     const updated = (voided.body as { card: typeof card }).card
 
     // Invalidate on the device: push so Apple pulls the voided pass; Google PATCH
