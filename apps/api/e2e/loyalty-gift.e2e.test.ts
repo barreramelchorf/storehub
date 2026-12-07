@@ -323,7 +323,7 @@ describe('correcciones', () => {
     expect(r.status).toBe(200)
     expect(r.body.shortfallCents).toBe(7000)
     expect(await balance(id)).toBe(0)
-    expect((await ledger(id)).at(-1).note).toMatch(/no se pudo recuperar \$70\.00/)
+    expect((await ledger(id)).at(-1)!.note).toMatch(/no se pudo recuperar \$70\.00/)
   })
   it('no se revierte un ajuste ni una reversa, ni un movimiento de otra tienda', async () => {
     const { id } = await sell(100)
@@ -349,7 +349,7 @@ describe('anular y borrar', () => {
     expect(await balance(id)).toBe(0)
     expect((await sql`select status from loyalty_cards where id = ${id}`)[0].status).toBe('voided')
     expect((await ledger(id)).at(-1)).toMatchObject({ type: 'adjust', amount_cents: -10000, balance_after_cents: 0 })
-    expect((await ledger(id)).at(-1).note).toBe('Tarjeta anulada. Saldo reembolsado al cliente. Se devolvió en efectivo')
+    expect((await ledger(id)).at(-1)!.note).toBe('Tarjeta anulada. Saldo reembolsado al cliente. Se devolvió en efectivo')
     expect((await spend(c, 1)).body.error).toBe('Tarjeta anulada')
     expect((await admin().post(`/api/admin/loyalty/cards/${id}/void`, {})).status).toBe(409)
   })

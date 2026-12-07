@@ -1,0 +1,340 @@
+'use client'
+/**
+ * Gift card screens of the loyalty admin (.kiro/specs/loyalty-card-types.md): spend the balance in the scanner, sell a
+ * card, reload / correct / undo a movement, and void a card that still has money. Amounts are typed as text and parsed
+ * with the same functions the API uses (@storehub/schemas); the API stays the authority on every rule.
+ * Each operation carries a `requestId` (one per attempt, kept on a retry) so a double tap or a flaky network never moves
+ * money twice. Confirmations use ConfirmDialog, never the browser's confirm().
+ */
+import { useState, type ReactNode } from 'react'
+import { api } from '@/lib/api'
+import { useConfirmDialog } from '@/components/ConfirmDialog'
+import { formatMoney, parseMoneyToCents, parseSignedMoneyToCents, amountProblem, DEFAULT_GIFT_MAX_OPERATION_CENTS } from '@storehub/schemas'
+
+/** Shown wherever money enters or leaves a gift card (decision D5: the cash drawer is not connected yet). */
+export const CASH_NOTICE = 'El dinero de las tarjetas de regalo no aparece en el corte de caja ni en los reportes de ventas. Si cobras una recarga en efectivo, llévala aparte.'
+
+const inputClass = 'w-full border border-gray-300 rounded-lg px-3 min-h-[44px] text-base focus:outline-none focus:ring-2 focus:ring-gray-400'
+const primaryBtn = 'min-h-[44px] bg-gray-900 text-white rounded-lg px-4 text-sm font-medium hover:bg-gray-800 disabled:opacity-50'
+const secondaryBtn = 'min-h-[44px] bg-white border border-gray-200 text-gray-700 rounded-lg px-4 text-sm hover:bg-gray-50 disabled:opacity-50'
+
+/** A definitive server answer (4xx) means nothing was written: the next attempt gets a new key. */
+const definitive = (e: any) => !!e?.status && e.status < 500
+
+function Overlay({ label, children, onClose }: { label: string; children: ReactNode; onClose: () => void }) {
+  return (
+    <div className="fixed inset-0 z-50 bg-black/50 flex items-start sm:items-center justify-center p-4 overflow-y-auto" role="dialog" aria-modal="true" aria-label={label} onClick={onClose}>
+      <div className="bg-white rounded-2xl shadow-xl w-full max-w-md p-5 sm:p-6 my-auto" onClick={(e) => e.stopPropagation()}>{children}</div>
+    </div>
+  )
+}
+
+function MoneyField({ label, value, onChange, hint, signed, autoFocus }: { label: string; value: string; onChange: (v: string) => void; hint?: string; signed?: boolean; autoFocus?: boolean }) {
+  return (
+    <label className="block">
+      <span className="block text-sm font-medium text-gray-700 mb-1">{label}</span>
+      <div className="relative">
+        <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" aria-hidden="true">$</span>
+        <input type="text" inputMode={signed ? 'text' : 'decimal'} autoComplete="off" autoFocus={autoFocus} value={value} onChange={(e) => onChange(e.target.value)}
+          placeholder="0.00" aria-label={label} className={`${inputClass} pl-7`} />
+      </div>
+      {hint && <span className="block text-xs text-gray-400 mt-1">{hint}</span>}
+    </label>
+  )
+}
+
+// ─── Scanner: a gift card was read ──────────────────────────────────────────
+
+/** Balance and "Usar saldo" for a scanned gift card. Spending needs the code read from the QR (never a phone lookup). */
+export function GiftScanPanel({ token, result, scannedCode, onUpdated }: {
+  token: string
+  result: { card: { customerName: string; balanceCents: number; status: string }; canSpend: boolean; programName?: string; config?: { maxOperationCents?: number } }
+  scannedCode: string | null
+  onUpdated: (card: any) => void
+}) {
+  const [amount, setAmount] = useState('')
+  const [requestId, setRequestId] = useState(() => crypto.randomUUID())
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [done, setDone] = useState<{ spent: number; left: number } | null>(null)
+  const { ask, dialog } = useConfirmDialog()
+  const balance = result.card.balanceCents
+  const max = result.config?.maxOperationCents ?? DEFAULT_GIFT_MAX_OPERATION_CENTS
+  const canSpend = result.canSpend && !!scannedCode && result.card.status === 'active'
+
+  async function spend() {
+    setError('')
+    const cents = parseMoneyToCents(amount)
+    const problem = amountProblem(cents, max)
+    if (problem || cents === null) { setError(problem ?? 'Monto inválido'); return }
+    if (cents > balance) { setError(`El saldo (${formatMoney(balance)}) no alcanza para ${formatMoney(cents)}.`); return }
+    const ok = await ask({
+      title: 'Cobrar con saldo',
+      message: `Se descontarán ${formatMoney(cents)} del saldo de ${result.card.customerName}. Le quedarán ${formatMoney(balance - cents)}. No se puede deshacer desde aquí.`,
+      confirmLabel: 'Descontar',
+    })
+    if (!ok) return
+    setBusy(true)
+    try {
+      const res = await api('/api/admin/loyalty/operate', { method: 'POST', token, body: JSON.stringify({ code: scannedCode, requestId, op: 'spend', amount: cents / 100 }) })
+      setDone({ spent: cents, left: res.card.balanceCents })
+      onUpdated(res.card)
+      setAmount('')
+      setRequestId(crypto.randomUUID())
+    } catch (e: any) {
+      setError(e?.message ?? 'No se pudo descontar el saldo')
+      if (definitive(e)) setRequestId(crypto.randomUUID())
+    } finally { setBusy(false) }
+  }
+
+  return (
+    <div className="bg-white rounded-xl border border-gray-100 p-5 text-center">
+      <div className="text-3xl mb-2" aria-hidden="true">🎁</div>
+      <h3 className="font-bold text-gray-800">{result.card.customerName}</h3>
+      <p className="text-xs text-gray-400">{result.programName ?? 'Tarjeta de regalo'}</p>
+      <p className="text-xs uppercase tracking-wide text-gray-500 mt-3">Saldo</p>
+      <p className="text-4xl font-bold text-gray-900" data-testid="gift-balance">{formatMoney(balance)}</p>
+      {result.card.status !== 'active' && <p className="mt-3 bg-amber-50 text-amber-800 rounded-lg px-3 py-2 text-sm">Esta tarjeta no está activa; no se puede usar el saldo.</p>}
+      {done && (
+        <p className="mt-3 bg-green-50 text-green-800 rounded-lg px-3 py-2 text-sm font-medium" role="status">
+          ✅ Se descontaron {formatMoney(done.spent)}. Saldo: {formatMoney(done.left)}
+        </p>
+      )}
+      {result.card.status === 'active' && !canSpend && (
+        <p className="mt-3 bg-amber-50 text-amber-800 rounded-lg px-3 py-2 text-sm">Para usar el saldo, escanea el QR de su tarjeta. Con el número de celular solo se puede consultar.</p>
+      )}
+      {canSpend && (
+        <div className="mt-4 text-left space-y-3">
+          <MoneyField label="Monto a descontar" value={amount} onChange={(v) => { setAmount(v); setError('') }} hint={`Máximo por operación: ${formatMoney(max)}`} />
+          <div className="flex gap-2">
+            <button type="button" onClick={() => setAmount((Math.min(balance, max) / 100).toFixed(2))} disabled={busy || balance <= 0} className={`${secondaryBtn} flex-1`}>
+              Usar todo ({formatMoney(Math.min(balance, max))})
+            </button>
+            <button type="button" onClick={spend} disabled={busy || !amount.trim()} className={`${primaryBtn} flex-1`}>
+              {busy ? 'Descontando…' : 'Usar saldo'}
+            </button>
+          </div>
+          {error && <p className="text-sm text-red-600 bg-red-50 rounded-lg px-3 py-2" role="alert">{error}</p>}
+          <p className="text-xs text-gray-400">Si la compra es mayor al saldo, descuenta el saldo y cobra la diferencia por otro medio.</p>
+        </div>
+      )}
+      {dialog}
+    </div>
+  )
+}
+
+// ─── Sell a gift card ───────────────────────────────────────────────────────
+
+export function SellGiftCardModal({ token, programs, onClose, onSold }: {
+  token: string
+  programs: Array<{ id: string; name: string; typeConfig?: { maxOperationCents?: number } }>
+  onClose: () => void
+  onSold: (card: { id: string; customerName: string; balanceCents: number }) => void
+}) {
+  const [programId, setProgramId] = useState(programs[0]?.id ?? '')
+  const [amount, setAmount] = useState('')
+  const [name, setName] = useState('')
+  const [email, setEmail] = useState('')
+  const [phone, setPhone] = useState('')
+  const [requestId, setRequestId] = useState(() => crypto.randomUUID())
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const { ask, dialog } = useConfirmDialog()
+  const max = programs.find((p) => p.id === programId)?.typeConfig?.maxOperationCents ?? DEFAULT_GIFT_MAX_OPERATION_CENTS
+
+  async function sell() {
+    setError('')
+    const cents = parseMoneyToCents(amount)
+    const problem = amountProblem(cents, max)
+    if (problem || cents === null) { setError(problem ?? 'Monto inválido'); return }
+    const ok = await ask({
+      title: 'Vender tarjeta de regalo',
+      message: `Se creará una tarjeta con ${formatMoney(cents)} de saldo. Confirma que ya cobraste ese monto.`,
+      confirmLabel: 'Crear tarjeta',
+    })
+    if (!ok) return
+    setBusy(true)
+    try {
+      const res = await api('/api/admin/loyalty/gift-cards', {
+        method: 'POST', token,
+        body: JSON.stringify({ programId, requestId, amount: cents / 100, customerName: name.trim() || undefined, customerEmail: email.trim() || undefined, customerPhone: phone.trim() || undefined }),
+      })
+      onSold(res.card)
+    } catch (e: any) {
+      setError(e?.message ?? 'No se pudo crear la tarjeta')
+      if (definitive(e)) setRequestId(crypto.randomUUID())
+    } finally { setBusy(false) }
+  }
+
+  return (
+    <Overlay label="Vender tarjeta de regalo" onClose={onClose}>
+      <h3 className="text-lg font-bold text-gray-900">Vender tarjeta de regalo</h3>
+      <div className="mt-4 space-y-3">
+        {programs.length > 1 && (
+          <label className="block">
+            <span className="block text-sm font-medium text-gray-700 mb-1">Programa</span>
+            <select value={programId} onChange={(e) => setProgramId(e.target.value)} className={inputClass}>
+              {programs.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+          </label>
+        )}
+        <MoneyField label="Monto de la tarjeta" value={amount} onChange={setAmount} hint={`Máximo por operación: ${formatMoney(max)}`} autoFocus />
+        <label className="block">
+          <span className="block text-sm font-medium text-gray-700 mb-1">Nombre (opcional)</span>
+          <input type="text" value={name} maxLength={100} onChange={(e) => setName(e.target.value)} placeholder="Quién la recibe" className={inputClass} />
+        </label>
+        <div className="grid sm:grid-cols-2 gap-3">
+          <label className="block">
+            <span className="block text-sm font-medium text-gray-700 mb-1">Correo (opcional)</span>
+            <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} className={inputClass} />
+          </label>
+          <label className="block">
+            <span className="block text-sm font-medium text-gray-700 mb-1">Celular (opcional)</span>
+            <input type="tel" inputMode="numeric" value={phone} maxLength={16} onChange={(e) => setPhone(e.target.value)} className={inputClass} />
+          </label>
+        </div>
+        <p className="text-xs text-gray-400">Sin correo no se puede recuperar la tarjeta si se pierde: tendrías que volver a entregarla desde aquí.</p>
+        <p className="text-xs text-amber-700 bg-amber-50 rounded-lg px-3 py-2">{CASH_NOTICE}</p>
+        {error && <p className="text-sm text-red-600 bg-red-50 rounded-lg px-3 py-2" role="alert">{error}</p>}
+        <div className="flex gap-2 pt-1">
+          <button type="button" onClick={sell} disabled={busy || !amount.trim() || !programId} className={`${primaryBtn} flex-1`}>{busy ? 'Creando…' : 'Crear tarjeta'}</button>
+          <button type="button" onClick={onClose} disabled={busy} className={`${secondaryBtn} flex-1`}>Cancelar</button>
+        </div>
+      </div>
+      {dialog}
+    </Overlay>
+  )
+}
+
+// ─── Reload, correct, undo ──────────────────────────────────────────────────
+
+export type BalanceAction =
+  | { kind: 'topup'; card: { id: string; customerName: string; balanceCents: number } }
+  | { kind: 'adjust'; card: { id: string; customerName: string; balanceCents: number } }
+  | { kind: 'reverse'; card: { id: string; customerName: string }; tx: { id: string; type: string; amountCents: number } }
+
+export function BalanceActionModal({ token, action, onClose, onDone }: { token: string; action: BalanceAction; onClose: () => void; onDone: () => void }) {
+  const [amount, setAmount] = useState('')
+  const [note, setNote] = useState('')
+  const [requestId, setRequestId] = useState(() => crypto.randomUUID())
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const { ask, dialog } = useConfirmDialog()
+  const name = action.card.customerName
+
+  async function submit() {
+    setError('')
+    let path = ''
+    let body: Record<string, unknown> = {}
+    let message = ''
+    if (action.kind === 'topup') {
+      const cents = parseMoneyToCents(amount)
+      const problem = amountProblem(cents, DEFAULT_GIFT_MAX_OPERATION_CENTS * 20) // the server applies the program's own limit
+      if (problem || cents === null) { setError(problem ?? 'Monto inválido'); return }
+      path = `/api/admin/loyalty/cards/${action.card.id}/topup`
+      body = { requestId, amount: cents / 100 }
+      message = `Se sumarán ${formatMoney(cents)} a la tarjeta de ${name}. Quedará con ${formatMoney(action.card.balanceCents + cents)}. Confirma que ya cobraste ese monto.`
+    } else if (action.kind === 'adjust') {
+      const cents = parseSignedMoneyToCents(amount)
+      if (cents === null || cents === 0) { setError('Escribe un monto distinto de cero, por ejemplo 50 o -50'); return }
+      if (!note.trim()) { setError('Escribe el motivo del ajuste'); return }
+      if (action.card.balanceCents + cents < 0) { setError(`El saldo (${formatMoney(action.card.balanceCents)}) no alcanza para quitar ${formatMoney(-cents)}.`); return }
+      path = `/api/admin/loyalty/cards/${action.card.id}/balance-adjust`
+      body = { amount: cents / 100, note: note.trim() }
+      message = `Se ${cents > 0 ? 'sumarán' : 'quitarán'} ${formatMoney(Math.abs(cents))} ${cents > 0 ? 'a' : 'de'} la tarjeta de ${name}. Quedará con ${formatMoney(action.card.balanceCents + cents)}.`
+    } else {
+      if (!note.trim()) { setError('Escribe el motivo'); return }
+      path = `/api/admin/loyalty/movements/${action.tx.id}/reverse`
+      body = { note: note.trim() }
+      message = `Se revertirá ${action.tx.type === 'topup' ? 'la carga' : 'el cobro'} de ${formatMoney(Math.abs(action.tx.amountCents))}. Quedará registrado en el historial.`
+    }
+    if (!(await ask({ title: 'Confirmar', message, confirmLabel: 'Confirmar' }))) return
+    setBusy(true)
+    try {
+      await api(path, { method: 'POST', token, body: JSON.stringify(body) })
+      onDone()
+    } catch (e: any) {
+      setError(e?.message ?? 'No se pudo registrar')
+      if (definitive(e)) setRequestId(crypto.randomUUID())
+    } finally { setBusy(false) }
+  }
+
+  const title = action.kind === 'topup' ? 'Recargar saldo' : action.kind === 'adjust' ? 'Ajustar saldo' : 'Revertir movimiento'
+  return (
+    <Overlay label={title} onClose={onClose}>
+      <h3 className="text-lg font-bold text-gray-900">{title}</h3>
+      <p className="text-sm text-gray-500 mt-1">{name}{'balanceCents' in action.card ? ` · Saldo actual ${formatMoney(action.card.balanceCents)}` : ''}</p>
+      <div className="mt-4 space-y-3">
+        {action.kind === 'topup' && <MoneyField label="Monto a recargar" value={amount} onChange={setAmount} autoFocus />}
+        {action.kind === 'adjust' && <MoneyField label="Monto (usa - para quitar)" value={amount} onChange={setAmount} signed autoFocus />}
+        {action.kind === 'reverse' && (
+          <p className="text-sm text-gray-700 bg-gray-50 rounded-lg px-3 py-2">
+            {action.tx.type === 'topup' ? 'Carga' : 'Cobro'} de {formatMoney(Math.abs(action.tx.amountCents))}. Revertir una carga solo quita lo que todavía queda de saldo.
+          </p>
+        )}
+        {action.kind !== 'topup' && (
+          <label className="block">
+            <span className="block text-sm font-medium text-gray-700 mb-1">Motivo (obligatorio)</span>
+            <input type="text" value={note} maxLength={300} onChange={(e) => setNote(e.target.value)} placeholder="Ej. Se cobró dos veces" className={inputClass} />
+          </label>
+        )}
+        {action.kind === 'topup' && <p className="text-xs text-amber-700 bg-amber-50 rounded-lg px-3 py-2">{CASH_NOTICE}</p>}
+        {error && <p className="text-sm text-red-600 bg-red-50 rounded-lg px-3 py-2" role="alert">{error}</p>}
+        <div className="flex gap-2 pt-1">
+          <button type="button" onClick={submit} disabled={busy} className={`${primaryBtn} flex-1`}>{busy ? 'Guardando…' : 'Continuar'}</button>
+          <button type="button" onClick={onClose} disabled={busy} className={`${secondaryBtn} flex-1`}>Cancelar</button>
+        </div>
+      </div>
+      {dialog}
+    </Overlay>
+  )
+}
+
+// ─── Void a card that still has money ───────────────────────────────────────
+
+const VOID_REASONS = [
+  { key: 'refunded', label: 'Le devolví el dinero al cliente' },
+  { key: 'transferred', label: 'Pasé el saldo a otra tarjeta' },
+  { key: 'accepted_loss', label: 'Dar de baja el saldo (el cliente lo pierde)' },
+] as const
+
+export function VoidWithBalanceModal({ token, card, onClose, onDone }: {
+  token: string; card: { id: string; customerName: string; balanceCents: number }; onClose: () => void; onDone: () => void
+}) {
+  const [reason, setReason] = useState<(typeof VOID_REASONS)[number]['key']>('refunded')
+  const [note, setNote] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  async function submit() {
+    setBusy(true); setError('')
+    try {
+      await api(`/api/admin/loyalty/cards/${card.id}/void`, { method: 'POST', token, body: JSON.stringify({ balance: { reason, note: note.trim() || undefined } }) })
+      onDone()
+    } catch (e: any) { setError(e?.message ?? 'No se pudo anular la tarjeta') } finally { setBusy(false) }
+  }
+  return (
+    <Overlay label="Anular tarjeta con saldo" onClose={onClose}>
+      <h3 className="text-lg font-bold text-gray-900">Anular tarjeta con saldo</h3>
+      <p className="text-sm text-gray-700 mt-2">
+        La tarjeta de <strong>{card.customerName}</strong> tiene <strong>{formatMoney(card.balanceCents)}</strong>. Al anularla el saldo queda en $0.00 y su pase deja de servir. Indica qué pasó con ese dinero:
+      </p>
+      <fieldset className="mt-3 space-y-2">
+        {VOID_REASONS.map((r) => (
+          <label key={r.key} className="flex items-center gap-3 min-h-[44px] border border-gray-200 rounded-lg px-3 text-sm text-gray-800 cursor-pointer">
+            <input type="radio" name="void-reason" checked={reason === r.key} onChange={() => setReason(r.key)} />
+            {r.label}
+          </label>
+        ))}
+      </fieldset>
+      <label className="block mt-3">
+        <span className="block text-sm font-medium text-gray-700 mb-1">Nota (opcional)</span>
+        <input type="text" value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} className={inputClass} />
+      </label>
+      {error && <p className="mt-3 text-sm text-red-600 bg-red-50 rounded-lg px-3 py-2" role="alert">{error}</p>}
+      <div className="flex gap-2 mt-4">
+        <button type="button" onClick={submit} disabled={busy} className="flex-1 min-h-[44px] bg-red-600 text-white rounded-lg px-4 text-sm font-medium hover:bg-red-700 disabled:opacity-50">{busy ? 'Anulando…' : 'Anular tarjeta'}</button>
+        <button type="button" onClick={onClose} disabled={busy} className={`${secondaryBtn} flex-1`}>Cancelar</button>
+      </div>
+    </Overlay>
+  )
+}

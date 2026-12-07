@@ -4,6 +4,7 @@ import { SAMPLE_CODE, SAMPLE_QR } from '@/lib/sample-qr'
 import { assetUrl } from '@/lib/assets'
 // Only the stamp module: the whole package would add Zod and every schema to the landing page (~17 KB).
 import { stampState, rewardProgress, resolveStampColors, buildStampsSvg, buildPassIconSvg } from '@storehub/schemas/loyalty-stamps'
+import { formatMoney } from '@storehub/schemas'
 
 // Same neutral defaults the real pass generator uses (apps/api .../pass-data.ts DEFAULT_BRANDING).
 const DEFAULTS = { bg: '#1f2937', fg: '#ffffff', label: '#cbd5e1' }
@@ -28,6 +29,9 @@ export interface PassPreviewProps {
   bare?: boolean
   /** Fixed platform. Without it the admin picks Apple or Android with the switch. */
   platform?: 'apple' | 'google'
+  /** 'gift' shows a money balance instead of stamps (default: stamps). */
+  cardType?: string
+  sampleBalanceCents?: number
 }
 
 function SampleQr({ size }: { size: number }) {
@@ -82,19 +86,21 @@ export function PassPreview(p: PassPreviewProps) {
   const name = p.businessName || 'Tu negocio'
   const reward = p.rewardDescription || 'Recompensa'
 
+  const money = p.cardType === 'gift'
   const state = stampState(p.samplePoints, p.rewardThreshold)
+  const stampsMode = !money && state.mode === 'stamps'
   const colors = resolveStampColors({ ...p.programBranding, bgColor: bg }, bg)
-  const stampsLabel = state.mode === 'stamps' ? `${state.filled} de ${state.total} sellos` : ''
-  const appleStrip = state.mode === 'stamps'
+  const stampsLabel = stampsMode ? `${state.filled} de ${state.total} sellos` : ''
+  const appleStrip = stampsMode
     ? buildStampsSvg({ filled: state.filled, total: state.total, colors, width: 375, height: 144, padX: 0.06, padY: 0.05 })
     : ''
-  const googleHero = state.mode === 'stamps'
+  const googleHero = stampsMode
     ? buildStampsSvg({ filled: state.filled, total: state.total, colors, width: 1032, height: 516, padY: 0.12 })
     : ''
   // Same rule as the real pass: progress toward the next prize + prizes waiting.
-  const progress = rewardProgress(p.samplePoints, p.rewardThreshold)
-  const counterLabel = state.mode === 'stamps' ? 'SELLOS' : 'PUNTOS'
-  const counterValue = progress ? `${progress.current} de ${progress.threshold}` : String(p.samplePoints)
+  const progress = money ? null : rewardProgress(p.samplePoints, p.rewardThreshold)
+  const counterLabel = money ? 'SALDO' : state.mode === 'stamps' ? 'SELLOS' : 'PUNTOS'
+  const counterValue = money ? formatMoney(p.sampleBalanceCents ?? 0) : progress ? `${progress.current} de ${progress.threshold}` : String(p.samplePoints)
 
   // Apple without logo: the real pass uses one pending stamp as logo (see renderAppleLogos).
   // Google without logo: the same stamp on the stamp background, shown inside a circle.
@@ -129,22 +135,22 @@ export function PassPreview(p: PassPreviewProps) {
             <Logo size={26} />
             <span className="text-sm font-semibold truncate">{name}</span>
           </div>
-          {state.mode === 'stamps' && <Stamps svg={appleStrip} label={stampsLabel} />}
-          {state.mode !== 'stamps' && (
+          {stampsMode && <Stamps svg={appleStrip} label={stampsLabel} />}
+          {!stampsMode && (
             <div className="px-4">
               <p className="text-[10px] tracking-wide" style={{ color: label }}>{counterLabel}</p>
-              <p className="text-4xl font-light leading-none mb-3">{counterValue}</p>
+              <p className="text-4xl font-light leading-none mb-3" data-testid="pass-counter">{counterValue}</p>
             </div>
           )}
           <div className="flex justify-between gap-3 px-4 pt-3 mb-4">
-            {state.mode === 'stamps' && (
+            {stampsMode && (
               <div>
                 <p className="text-[10px] tracking-wide" style={{ color: label }}>{counterLabel}</p>
                 <p className="text-sm" data-testid="pass-counter">{counterValue}</p>
               </div>
             )}
             {progress && (
-              <div className={state.mode === 'stamps' ? 'text-right' : ''}>
+              <div className={stampsMode ? 'text-right' : ''}>
                 <p className="text-[10px] tracking-wide" style={{ color: label }}>PREMIOS</p>
                 <p className="text-sm" data-testid="pass-prizes">{progress.prizes}</p>
               </div>
@@ -176,10 +182,10 @@ export function PassPreview(p: PassPreviewProps) {
             <p className="text-xs font-medium tracking-wider mt-1.5">{SAMPLE_CODE}</p>
           </div>
           <div className="px-4 pb-3 flex justify-between text-xs">
-            <div><p className="opacity-75">{state.mode === 'stamps' ? 'Sellos' : 'Puntos'}</p><p className="font-medium" data-testid="pass-counter">{counterValue}</p></div>
+            <div><p className="opacity-75">{money ? 'Saldo' : state.mode === 'stamps' ? 'Sellos' : 'Puntos'}</p><p className="font-medium" data-testid="pass-counter">{counterValue}</p></div>
             {progress && <div className="text-right"><p className="opacity-75">Premios</p><p className="font-medium" data-testid="pass-prizes">{progress.prizes}</p></div>}
           </div>
-          {state.mode === 'stamps' && <Stamps svg={googleHero} label={stampsLabel} />}
+          {stampsMode && <Stamps svg={googleHero} label={stampsLabel} />}
           {p.rewardThreshold ? (
             <div className="px-4 py-3 text-xs">
               <p className="opacity-75">Premio</p>
@@ -191,7 +197,9 @@ export function PassPreview(p: PassPreviewProps) {
       )}
 
       {!p.bare && <p className="text-xs text-gray-400 text-center">
-        {platform === 'apple'
+        {money
+          ? 'Vista aproximada con un saldo de ejemplo. El nombre del cliente va al reverso.'
+          : platform === 'apple'
           ? 'Vista aproximada con los puntos de bienvenida. El premio y el nombre del cliente van al reverso. Bajo el QR no hay texto.'
           : 'Vista aproximada con los puntos de bienvenida. Google solo aplica el color de fondo; el color del texto lo decide Google. Bajo el QR aparece el código de la tarjeta.'}
       </p>}

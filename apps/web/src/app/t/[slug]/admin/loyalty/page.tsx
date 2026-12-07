@@ -5,12 +5,14 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { getAuthStore } from '@/lib/store'
 import { api } from '@/lib/api'
 import { QrScanner } from './QrScanner'
-import QRCode from 'qrcode'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { PassPreview } from './PassPreview'
 import { LogoUploader } from '@/components/LogoUploader'
+import { HandoffModal } from './HandoffModal'
+import { GiftScanPanel, SellGiftCardModal, BalanceActionModal, VoidWithBalanceModal, CASH_NOTICE, type BalanceAction } from './GiftCardUi'
+import { formatMoney, parseMoneyToCents, giftConfigOf, isMoneyType, cardTypeOf, CARD_TYPE_LABELS, IMPLEMENTED_CARD_TYPES, defaultNotificationsFor, notificationVariablesFor, type CardType } from '@storehub/schemas'
 import { normalizeMxPhone, normalizeMemberCode, MAX_STAMPS, DEFAULT_STAMP_COLORS, STAMP_ICONS, DEFAULT_STAMP_ICON, getStampIcon,
-  resolveNotifications, resolveNoticeSendHour, DEFAULT_NOTICE_SEND_HOUR, renderNotification, DEFAULT_NOTIFICATIONS, NOTIFICATION_VARIABLES, NOTIFICATION_MESSAGE_MAX,
+  resolveNotifications, resolveNoticeSendHour, DEFAULT_NOTICE_SEND_HOUR, renderNotification, NOTIFICATION_VARIABLES, NOTIFICATION_MESSAGE_MAX,
   type LoyaltyNotifications, type NotificationContext } from '@storehub/schemas'
 
 type Tab = 'program' | 'cards' | 'scanner' | 'campaigns'
@@ -179,11 +181,11 @@ function ScannerTab({ token }: { token: string }) {
               <div key={m.id} className="flex items-center justify-between border border-gray-100 rounded-lg p-3">
                 <div>
                   <p className="font-medium text-gray-800">{m.customerName}</p>
-                  <p className="text-xs text-gray-400">{m.program?.name ? `${m.program.name} · ` : ''}{m.points} pts</p>
+                  <p className="text-xs text-gray-400">{m.program?.name ? `${m.program.name} · ` : ''}{m.program?.cardType === 'gift' ? `Saldo ${formatMoney(m.balanceCents ?? 0)}` : `${m.points} pts`}</p>
                 </div>
                 <button onClick={() => handleScan(m.id, 'phone')} disabled={busy}
                   className="text-sm bg-green-600 text-white rounded-lg px-3 py-1.5 hover:bg-green-700 disabled:opacity-50">
-                  Registrar visita
+                  {m.program?.cardType === 'gift' ? 'Ver saldo' : 'Registrar visita'}
                 </button>
               </div>
             ))}
@@ -194,7 +196,11 @@ function ScannerTab({ token }: { token: string }) {
       {busy && <p className="text-center text-gray-500">Registrando…</p>}
       {error && <p className="text-sm text-red-600 bg-red-50 rounded-lg px-3 py-2">{error}</p>}
 
-      {result && (
+      {result?.needsInput && result.cardType === 'gift' && (
+        <GiftScanPanel key={result.card.id} token={token} result={result} scannedCode={scannedCode}
+          onUpdated={(card) => setResult((prev: any) => ({ ...prev, card: { ...prev.card, ...card } }))} />
+      )}
+      {result && !result.needsInput && (
         <div className="bg-white rounded-xl border border-gray-100 p-5 text-center">
           <div className="text-3xl mb-2">{result.needsChoice ? '🎁' : result.alreadyScannedToday ? '🕐' : '✅'}</div>
           <h3 className="font-bold text-gray-800">{result.card.customerName}</h3>
@@ -342,83 +348,7 @@ function InstallBadges({ install }: { install: InstallInfo }) {
 }
 
 // ─── Cards tab ───────────────────────────────────────────────────────────────
-/**
- * "Entregar tarjeta": a single-use QR (10 min) that opens the same page as the recovery email, for
- * customers who need help at the counter. Polls the link state to show when the customer took it.
- */
-function HandoffModal({ token, card, onClose }: { token: string; card: any; onClose: () => void }) {
-  const [link, setLink] = useState<{ handoffId: string; expiresAt: string; qr: string } | null>(null)
-  const [status, setStatus] = useState<'loading' | 'pending' | 'used' | 'expired' | 'error'>('loading')
-  const [error, setError] = useState('')
-  const [now, setNow] = useState(Date.now())
-  const firstName = String(card.customerName ?? '').split(' ')[0]
-
-  const generate = async () => {
-    setStatus('loading'); setError('')
-    try {
-      const r = await api<{ handoffId: string; url: string; expiresAt: string }>(`/api/admin/loyalty/cards/${card.id}/handoff`, { method: 'POST', token })
-      const qr = await QRCode.toDataURL(r.url, { width: 640, margin: 1, errorCorrectionLevel: 'M' })
-      setLink({ handoffId: r.handoffId, expiresAt: r.expiresAt, qr }); setStatus('pending')
-    } catch (e: any) { setError(e?.message ?? 'No se pudo generar el código'); setStatus('error') }
-  }
-  useEffect(() => { generate() }, []) // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Countdown and polling while the QR is live.
-  useEffect(() => {
-    if (status !== 'pending' || !link) return
-    const tick = setInterval(() => setNow(Date.now()), 1000)
-    const poll = setInterval(async () => {
-      try {
-        const r = await api<{ status: 'pending' | 'used' | 'expired' }>(`/api/admin/loyalty/cards/${card.id}/handoff/${link.handoffId}`, { token })
-        if (r.status !== 'pending') setStatus(r.status)
-      } catch { /* transient: keep polling */ }
-    }, 3000)
-    return () => { clearInterval(tick); clearInterval(poll) }
-  }, [status, link, card.id, token])
-
-  const left = link ? Math.max(0, Math.floor((new Date(link.expiresAt).getTime() - now) / 1000)) : 0
-  useEffect(() => { if (status === 'pending' && link && left === 0) setStatus('expired') }, [left, status, link])
-  const mmss = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`
-
-  return (
-    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="Entregar tarjeta">
-      <div className="bg-white rounded-2xl shadow-xl w-full max-w-sm p-6 text-center">
-        <h3 className="text-lg font-bold text-gray-900">Entregar tarjeta a {firstName}</h3>
-        {status === 'loading' && <p className="text-sm text-gray-500 py-16">Generando código…</p>}
-        {status === 'error' && (
-          <div className="py-10 space-y-3">
-            <p className="text-sm text-red-600">{error}</p>
-            <button onClick={generate} className="text-sm underline text-gray-700">Intentar de nuevo</button>
-          </div>
-        )}
-        {status === 'pending' && link && (
-          <>
-            <p className="text-sm text-gray-500 mt-1">Pídele que lo escanee con la cámara de su celular.</p>
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={link.qr} alt="Código QR para agregar la tarjeta" className="w-64 h-64 mx-auto my-4" />
-            <p className="text-xs text-gray-400">Sirve una sola vez · caduca en <span className="font-medium text-gray-600">{mmss}</span></p>
-            <p className="text-xs text-gray-400 mt-1">Si le faltan datos (celular o fecha de nacimiento), se los pedirá antes de darle la tarjeta.</p>
-          </>
-        )}
-        {status === 'used' && (
-          <div className="py-10">
-            <p className="text-4xl mb-2">✅</p>
-            <p className="text-sm text-gray-700">Listo: {firstName} ya abrió su tarjeta. Si todavía no la ve en su Wallet, que toque "Agregar a Wallet" en su celular.</p>
-          </div>
-        )}
-        {status === 'expired' && (
-          <div className="py-10 space-y-3">
-            <p className="text-sm text-gray-600">El código caducó.</p>
-            <button onClick={generate} className="bg-gray-900 text-white text-sm rounded-lg px-4 py-2">Generar otro</button>
-          </div>
-        )}
-        <button onClick={onClose} className="mt-5 text-sm text-gray-500 hover:text-gray-700">Cerrar</button>
-      </div>
-    </div>
-  )
-}
-
-const TX_TYPE_LABEL: Record<string, string> = { earn: 'Visita', redeem: 'Canje', adjust: 'Ajuste' }
+const TX_TYPE_LABEL: Record<string, string> = { earn: 'Visita', redeem: 'Canje', adjust: 'Ajuste', topup: 'Carga', spend: 'Cobro con saldo', reversal: 'Reversa', cashback: 'Cashback', coupon_use: 'Cupón', discount_use: 'Descuento', expire: 'Vencimiento' }
 const CARD_STATUS_LABEL: Record<string, { text: string; style: string }> = {
   active: { text: 'Activa', style: 'bg-green-50 text-green-700' },
   blocked: { text: 'Bloqueada', style: 'bg-amber-50 text-amber-700' },
@@ -442,9 +372,10 @@ function formatDateTime(iso: string | null | undefined): string {
 }
 
 /** Customer detail: card data, installed-pass info, movement history (paginated) and the card actions. */
-function CardDetail({ token, cardId, onClose, onHandOff, onVoid, onBlock, onUnblock }: {
+function CardDetail({ token, cardId, onClose, onHandOff, onVoid, onBlock, onUnblock, onMoney }: {
   token: string; cardId: string; onClose: () => void
   onHandOff: (c: any) => void; onVoid: (c: any) => void; onBlock: (c: any) => void; onUnblock: (c: any) => void
+  onMoney: (a: BalanceAction) => void
 }) {
   const [page, setPage] = useState(1)
   const { data: card, isLoading, isError, isFetching } = useQuery({
@@ -456,6 +387,9 @@ function CardDetail({ token, cardId, onClose, onHandOff, onVoid, onBlock, onUnbl
   const totalPages = tx ? Math.max(1, Math.ceil(tx.total / tx.pageSize)) : 1
   const status = card ? (CARD_STATUS_LABEL[card.status] ?? CARD_STATUS_LABEL.active) : null
   const active = card?.status === 'active'
+  const money = isMoneyType(card?.program?.cardType)
+  const canCorrect = money && (card?.status === 'active' || card?.status === 'blocked')
+  const reversed = new Set<string>((tx?.items ?? []).filter((t: any) => t.reversesTxId).map((t: any) => t.reversesTxId))
   const Row = ({ label, children }: { label: string; children: React.ReactNode }) => (
     <div className="flex justify-between gap-4 py-1.5 text-sm border-b border-gray-50 last:border-0">
       <dt className="text-gray-500">{label}</dt>
@@ -494,15 +428,31 @@ function CardDetail({ token, cardId, onClose, onHandOff, onVoid, onBlock, onUnbl
               </div>
               <div>
                 <Row label="Programa">{card.program?.name ?? '—'}</Row>
-                <Row label="Puntos">{card.points}</Row>
-                <Row label="Premios disponibles">{card.prizesAvailable}</Row>
-                <Row label="Visitas">{card.totalVisits}</Row>
-                <Row label="Fecha de alta">{formatDateTime(card.createdAt)}</Row>
-                <Row label="Última visita">{formatDateTime(card.lastScanAt)}</Row>
+                {money ? (
+                  <>
+                    <Row label="Saldo"><span className="font-bold" data-testid="card-balance">{formatMoney(card.balanceCents ?? 0)}</span></Row>
+                    <Row label="Fecha de alta">{formatDateTime(card.createdAt)}</Row>
+                    <Row label="Último movimiento">{formatDateTime(card.lastScanAt)}</Row>
+                  </>
+                ) : (
+                  <>
+                    <Row label="Puntos">{card.points}</Row>
+                    <Row label="Premios disponibles">{card.prizesAvailable}</Row>
+                    <Row label="Visitas">{card.totalVisits}</Row>
+                    <Row label="Fecha de alta">{formatDateTime(card.createdAt)}</Row>
+                    <Row label="Última visita">{formatDateTime(card.lastScanAt)}</Row>
+                  </>
+                )}
               </div>
             </dl>
 
             <div className="mt-4 flex flex-wrap gap-2">
+              {money && active && (
+                <>
+                  <button onClick={() => onMoney({ kind: 'topup', card })} className="text-sm text-white bg-green-700 hover:bg-green-800 transition-colors rounded-lg px-3 min-h-[40px]">Recargar</button>
+                  <button onClick={() => onMoney({ kind: 'adjust', card })} className="text-sm text-gray-700 hover:bg-gray-50 transition-colors border border-gray-200 rounded-lg px-3 min-h-[40px]">Ajustar saldo</button>
+                </>
+              )}
               {active && (
                 <>
                   <button onClick={() => onHandOff(card)} className="text-sm text-white bg-gray-900 hover:bg-gray-800 transition-colors rounded-lg px-3 py-1.5">Entregar tarjeta</button>
@@ -525,10 +475,11 @@ function CardDetail({ token, cardId, onClose, onHandOff, onVoid, onBlock, onUnbl
                     <tr className="text-left text-xs text-gray-500 border-b border-gray-100">
                       <th className="py-1.5 pr-3 font-medium">Fecha</th>
                       <th className="py-1.5 pr-3 font-medium">Tipo</th>
-                      <th className="py-1.5 pr-3 font-medium text-right">Puntos</th>
+                      <th className="py-1.5 pr-3 font-medium text-right">{money ? 'Monto' : 'Puntos'}</th>
                       <th className="py-1.5 pr-3 font-medium text-right">Saldo</th>
                       <th className="py-1.5 pr-3 font-medium">Hecho por</th>
                       <th className="py-1.5 font-medium">Nota</th>
+                      {canCorrect && <th className="py-1.5 pl-3 font-medium"><span className="sr-only">Acciones</span></th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -538,12 +489,31 @@ function CardDetail({ token, cardId, onClose, onHandOff, onVoid, onBlock, onUnbl
                         <tr key={t.id} className="border-b border-gray-50 align-top">
                           <td className="py-1.5 pr-3 whitespace-nowrap text-gray-700">{formatDateTime(t.createdAt)}</td>
                           <td className="py-1.5 pr-3 whitespace-nowrap">{migrated ? 'Migración' : (TX_TYPE_LABEL[t.type] ?? t.type)}</td>
-                          <td className={`py-1.5 pr-3 text-right whitespace-nowrap font-medium ${t.points < 0 ? 'text-red-600' : t.points > 0 ? 'text-green-700' : 'text-gray-500'}`}>
-                            {t.points > 0 ? `+${t.points}` : t.points}
-                          </td>
-                          <td className="py-1.5 pr-3 text-right whitespace-nowrap text-gray-700">{t.balanceAfter}</td>
+                          {t.amountCents != null ? (
+                            <>
+                              <td className={`py-1.5 pr-3 text-right whitespace-nowrap font-medium ${t.amountCents < 0 ? 'text-red-600' : t.amountCents > 0 ? 'text-green-700' : 'text-gray-500'}`}>
+                                {t.amountCents > 0 ? `+${formatMoney(t.amountCents)}` : formatMoney(t.amountCents)}
+                              </td>
+                              <td className="py-1.5 pr-3 text-right whitespace-nowrap text-gray-700">{t.balanceAfterCents != null ? formatMoney(t.balanceAfterCents) : '—'}</td>
+                            </>
+                          ) : (
+                            <>
+                              <td className={`py-1.5 pr-3 text-right whitespace-nowrap font-medium ${t.points < 0 ? 'text-red-600' : t.points > 0 ? 'text-green-700' : 'text-gray-500'}`}>
+                                {t.points > 0 ? `+${t.points}` : t.points}
+                              </td>
+                              <td className="py-1.5 pr-3 text-right whitespace-nowrap text-gray-700">{t.balanceAfter}</td>
+                            </>
+                          )}
                           <td className="py-1.5 pr-3 text-gray-700">{t.performedByName ?? 'Sistema'}</td>
                           <td className="py-1.5 text-gray-500">{t.note || '—'}</td>
+                          {canCorrect && (
+                            <td className="py-1.5 pl-3 text-right">
+                              {(t.type === 'topup' || t.type === 'spend') && !reversed.has(t.id) && (
+                                <button onClick={() => onMoney({ kind: 'reverse', card, tx: { id: t.id, type: t.type, amountCents: t.amountCents } })}
+                                  className="text-xs text-gray-500 hover:text-red-600 border border-gray-200 rounded-lg px-2.5 min-h-[40px]">Revertir</button>
+                              )}
+                            </td>
+                          )}
                         </tr>
                       )
                     })}
@@ -579,11 +549,18 @@ function CardsTab({ token }: { token: string }) {
   const [toUnblock, setToUnblock] = useState<any | null>(null)
   const [toHandOff, setToHandOff] = useState<any | null>(null)
   const [detailId, setDetailId] = useState<string | null>(null)
+  const [selling, setSelling] = useState(false)
+  const [moneyAction, setMoneyAction] = useState<BalanceAction | null>(null)
+  const [toVoidWithBalance, setToVoidWithBalance] = useState<any | null>(null)
   const { data: programs } = useQuery({
     queryKey: ['loyalty-programs'],
     queryFn: () => api('/api/admin/loyalty/programs', { token }),
   })
   const multiple = (programs?.length ?? 0) > 1
+  const giftPrograms = (programs ?? []).filter((p: any) => p.cardType === 'gift' && p.active)
+  // A card with money cannot be voided with a plain confirmation: the administrator says what happens to the balance.
+  const askVoid = (c: any) => ((c.balanceCents ?? 0) > 0 ? setToVoidWithBalance(c) : setToVoid(c))
+  const refreshCards = () => { qc.invalidateQueries({ queryKey: ['loyalty-cards'] }); qc.invalidateQueries({ queryKey: ['loyalty-card'] }) }
   const { data, isLoading } = useQuery({
     queryKey: ['loyalty-cards', search, programFilter, installedFilter],
     queryFn: () => api(`/api/admin/loyalty/cards?search=${encodeURIComponent(search)}${programFilter ? `&program=${programFilter}` : ''}${installedFilter ? `&installed=${installedFilter}` : ''}`, { token }),
@@ -606,6 +583,11 @@ function CardsTab({ token }: { token: string }) {
 
   return (
     <div>
+      {giftPrograms.length > 0 && (
+        <button onClick={() => setSelling(true)} className="w-full sm:w-auto mb-3 min-h-[44px] bg-gray-900 text-white rounded-lg px-4 text-sm font-medium hover:bg-gray-800">
+          🎁 Vender tarjeta de regalo
+        </button>
+      )}
       <div className="flex flex-col sm:flex-row gap-2 mb-4">
         <input
           type="text" value={search} onChange={(e) => setSearch(e.target.value)}
@@ -656,8 +638,17 @@ function CardsTab({ token }: { token: string }) {
             </div>
             <div className="flex items-center gap-3">
               <div className="text-right">
-                <p className="font-bold text-gray-900">{c.points} pts</p>
-                <p className="text-xs text-gray-400">{c.totalVisits} visitas</p>
+                {isMoneyType(c.program?.cardType) ? (
+                  <>
+                    <p className="font-bold text-gray-900">{formatMoney(c.balanceCents ?? 0)}</p>
+                    <p className="text-xs text-gray-400">saldo</p>
+                  </>
+                ) : (
+                  <>
+                    <p className="font-bold text-gray-900">{c.points} pts</p>
+                    <p className="text-xs text-gray-400">{c.totalVisits} visitas</p>
+                  </>
+                )}
               </div>
               <div className="flex flex-col gap-1" onClick={(e) => e.stopPropagation()}>
                 {!voided && !blocked && (
@@ -669,7 +660,7 @@ function CardsTab({ token }: { token: string }) {
                       Entregar tarjeta
                     </button>
                     <button
-                      onClick={() => setToVoid(c)}
+                      onClick={() => askVoid(c)}
                       title="Anular tarjeta: invalida el pase; el cliente puede registrarse de nuevo"
                       className="text-xs text-gray-400 hover:text-red-500 transition-colors border border-gray-200 rounded-lg px-2.5 py-1">
                       Anular
@@ -699,8 +690,21 @@ function CardsTab({ token }: { token: string }) {
       {detailId && (
         <CardDetail
           token={token} cardId={detailId} onClose={() => setDetailId(null)}
-          onHandOff={setToHandOff} onVoid={setToVoid} onBlock={setToBlock} onUnblock={setToUnblock}
+          onHandOff={setToHandOff} onVoid={askVoid} onBlock={setToBlock} onUnblock={setToUnblock} onMoney={setMoneyAction}
         />
+      )}
+
+      {selling && (
+        <SellGiftCardModal token={token} programs={giftPrograms} onClose={() => setSelling(false)}
+          onSold={(card) => { setSelling(false); refreshCards(); setToHandOff(card) }} />
+      )}
+      {moneyAction && (
+        <BalanceActionModal token={token} action={moneyAction} onClose={() => setMoneyAction(null)}
+          onDone={() => { setMoneyAction(null); refreshCards() }} />
+      )}
+      {toVoidWithBalance && (
+        <VoidWithBalanceModal token={token} card={toVoidWithBalance} onClose={() => setToVoidWithBalance(null)}
+          onDone={() => { setToVoidWithBalance(null); refreshCards() }} />
       )}
 
       {toHandOff && <HandoffModal token={token} card={toHandOff} onClose={() => setToHandOff(null)} />}
@@ -995,18 +999,26 @@ function ProgramTab({ token }: { token: string }) {
               <div>
                 <p className="font-medium text-gray-800">
                   {p.name}
+                  {cardTypeOf(p.cardType) !== 'stamps' && <span className="ml-2 text-xs bg-blue-50 text-blue-700 rounded-full px-2 py-0.5">{CARD_TYPE_LABELS[cardTypeOf(p.cardType)]}</span>}
                   {!p.active && <span className="ml-2 text-xs bg-gray-100 text-gray-500 rounded-full px-2 py-0.5">inactivo</span>}
                 </p>
                 <p className="text-sm text-gray-400">
-                  {p.pointsPerVisit} pt/visita
-                  {p.rewardThreshold ? ` · ${p.rewardDescription ?? 'recompensa'} a los ${p.rewardThreshold}` : ''}
+                  {cardTypeOf(p.cardType) === 'gift'
+                    ? `Máximo ${formatMoney(giftConfigOf(p.typeConfig).maxOperationCents)} por operación${giftConfigOf(p.typeConfig).allowTopUp ? '' : ' · sin recargas'}`
+                    : <>{p.pointsPerVisit} pt/visita{p.rewardThreshold ? ` · ${p.rewardDescription ?? 'recompensa'} a los ${p.rewardThreshold}` : ''}</>}
                 </p>
               </div>
               <button onClick={() => setEditing(p)} className="text-sm text-gray-600 underline">Editar</button>
             </div>
             <div className="flex items-center gap-3 mt-3 pt-3 border-t border-gray-100 text-xs">
-              <a href={`/t/${slug}/loyalty?program=${p.id}`} target="_blank" rel="noopener noreferrer" className="text-gray-600 underline">Página de registro</a>
-              <a href={`/t/${slug}/loyalty-qr?program=${p.id}`} target="_blank" rel="noopener noreferrer" className="text-gray-600 underline">🖨️ Cartel con QR</a>
+              {cardTypeOf(p.cardType) === 'gift' ? (
+                <span className="text-gray-500">Estas tarjetas no se registran solas: se venden en la pestaña Tarjetas → «Vender tarjeta de regalo».</span>
+              ) : (
+                <>
+                <a href={`/t/${slug}/loyalty?program=${p.id}`} target="_blank" rel="noopener noreferrer" className="text-gray-600 underline">Página de registro</a>
+                <a href={`/t/${slug}/loyalty-qr?program=${p.id}`} target="_blank" rel="noopener noreferrer" className="text-gray-600 underline">🖨️ Cartel con QR</a>
+                </>
+              )}
             </div>
           </div>
         ))}
@@ -1025,7 +1037,8 @@ const NOTIFICATION_ROWS: { key: NotifKey; title: string; when: string; scheduled
 ]
 
 /** On/off + editable (prefilled) message per notice, with a live example of the final text. */
-function NotificationsSection({ value, onChange, example, sendHour, onSendHourChange, programId, token }: {
+function NotificationsSection({ value, onChange, example, sendHour, onSendHourChange, programId, token, cardType }: {
+  cardType: CardType
   value: LoyaltyNotifications
   onChange: (v: LoyaltyNotifications) => void
   example: NotificationContext
@@ -1041,14 +1054,23 @@ function NotificationsSection({ value, onChange, example, sendHour, onSendHourCh
     enabled: !!programId,
   })
   const patch = (key: NotifKey, p: Record<string, unknown>) => onChange({ ...value, [key]: { ...value[key], ...p } })
+  const money = isMoneyType(cardType)
+  const defaults = defaultNotificationsFor(cardType)
+  const variables = notificationVariablesFor(cardType)
+  // Money cards: "earn" is a load and "redeem" a spend; there is no prize notice.
+  const rows = (money
+    ? NOTIFICATION_ROWS.filter((r) => r.key !== 'prize').map((r) =>
+      r.key === 'earn' ? { ...r, title: 'Al cargar saldo', when: 'Cuando se carga o se recarga saldo en la tarjeta.' }
+        : r.key === 'redeem' ? { ...r, title: 'Al usar saldo', when: 'Cada vez que se usa saldo en caja.' } : r)
+    : NOTIFICATION_ROWS)
   return (
     <section className="bg-white rounded-xl border border-gray-100 p-5 space-y-4">
       <div>
         <h4 className="text-xs font-semibold uppercase tracking-wide text-gray-400">Notificaciones</h4>
         <p className="text-xs text-gray-400 mt-1">
           Llegan a la pantalla del celular con el nombre de tu negocio. Puedes usar{' '}
-          {NOTIFICATION_VARIABLES.map((v, i) => (
-            <span key={v.key} title={v.help}><code className="text-gray-600">{v.key}</code>{i < NOTIFICATION_VARIABLES.length - 1 ? ', ' : '.'}</span>
+          {variables.map((v, i) => (
+            <span key={v.key} title={v.help}><code className="text-gray-600">{v.key}</code>{i < variables.length - 1 ? ', ' : '.'}</span>
           ))}
         </p>
       </div>
@@ -1063,9 +1085,9 @@ function NotificationsSection({ value, onChange, example, sendHour, onSendHourCh
       <p className="text-xs text-gray-400 -mt-2">
         Los avisos programados solo llegan a quien tiene la tarjeta instalada en su celular. En Android llegan como mensaje de la tarjeta (Google permite 3 avisos con notificación por tarjeta al día; los demás quedan en la tarjeta sin notificar).
       </p>
-      {NOTIFICATION_ROWS.map(({ key, title, when, scheduled }) => {
+      {rows.map(({ key, title, when, scheduled }) => {
         const item = value[key]
-        const text = item.message.trim() ? item.message : DEFAULT_NOTIFICATIONS[key].message
+        const text = item.message.trim() ? item.message : defaults[key].message
         return (
           <div key={key} className="border-t border-gray-100 pt-4 space-y-2">
             <label className="flex items-start gap-2">
@@ -1095,7 +1117,7 @@ function NotificationsSection({ value, onChange, example, sendHour, onSendHourCh
                   onChange={(e) => patch(key, { message: e.target.value })} className={input} />
                 <div className="flex items-start justify-between gap-3 text-xs text-gray-400">
                   <span>Ejemplo: <span className="text-gray-600">{renderNotification(text, example)}</span></span>
-                  <button type="button" onClick={() => patch(key, { message: DEFAULT_NOTIFICATIONS[key].message })}
+                  <button type="button" onClick={() => patch(key, { message: defaults[key].message })}
                     className="shrink-0 hover:text-gray-600">Restablecer</button>
                 </div>
               </div>
@@ -1122,17 +1144,27 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
 }
 
 function ProgramForm({ token, program, onDone, onCancel }: { token: string; program: any | null; onDone: () => void; onCancel: () => void }) {
+  // The type is chosen when the program is created and never changes (its cards mean something different per type).
+  const [newType, setNewType] = useState<CardType>('stamps')
+  const cardType: CardType = program ? cardTypeOf(program.cardType) : newType
+  const gift = cardType === 'gift'
+  const giftRules = giftConfigOf(program?.typeConfig)
+  const [maxOperation, setMaxOperation] = useState((giftRules.maxOperationCents / 100).toFixed(2))
+  const [allowTopUp, setAllowTopUp] = useState(giftRules.allowTopUp)
   const [current, setCurrent] = useState<any>(program ? {
     name: program.name, active: program.active, pointsPerVisit: program.pointsPerVisit,
     welcomePoints: program.welcomePoints ?? 1,
     maxScansPerDay: program.maxScansPerDay ?? 1,
     rewardThreshold: program.rewardThreshold ?? '', rewardDescription: program.rewardDescription ?? '',
     branding: program.branding ?? {},
-    notifications: resolveNotifications(program.notifications),
+    notifications: resolveNotifications(program.notifications, cardTypeOf(program.cardType)),
     sendHour: resolveNoticeSendHour(program.notifications),
   } : { name: '', active: true, pointsPerVisit: 1, welcomePoints: 1, maxScansPerDay: 1, rewardThreshold: '', rewardDescription: '', branding: {},
     notifications: resolveNotifications({}), sendHour: DEFAULT_NOTICE_SEND_HOUR })
   const set = (patch: any) => setCurrent({ ...current, ...patch })
+  const pickType = (t: CardType) => { setNewType(t); set({ notifications: resolveNotifications({}, t) }) }
+  const maxOperationCents = parseMoneyToCents(maxOperation)
+  const giftInvalid = gift && (maxOperationCents === null || maxOperationCents < 100)
 
   // Store branding (for color inheritance in the preview). Same query key as the
   // admin layout, so it is normally already cached.
@@ -1146,6 +1178,8 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
       programName={current.name}
       programBranding={current.branding ?? {}}
       tenantBranding={info?.config?.branding ?? {}}
+      cardType={cardType}
+      sampleBalanceCents={25000}
       samplePoints={Number(current.welcomePoints) || 0}
       rewardThreshold={current.rewardThreshold === '' ? null : Number(current.rewardThreshold) || null}
       rewardDescription={current.rewardDescription === '' ? null : current.rewardDescription}
@@ -1167,6 +1201,8 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
           rewardDescription: current.rewardDescription === '' ? null : current.rewardDescription,
           branding: current.branding ?? {},
           notifications: { ...current.notifications, sendHour: current.sendHour },
+          cardType,
+          ...(gift ? { typeConfig: { maxOperationCents: maxOperationCents ?? 500000, allowTopUp } } : {}),
         }),
       },
     ),
@@ -1189,10 +1225,46 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
         {/* Rules */}
         <section className="bg-white rounded-xl border border-gray-100 p-5 space-y-4">
           <h4 className="text-xs font-semibold uppercase tracking-wide text-gray-400">Reglas</h4>
+          {!program && IMPLEMENTED_CARD_TYPES.length > 1 && (
+            <div>
+              <p className="text-sm font-medium text-gray-700 mb-2">Tipo de tarjeta</p>
+              <div role="radiogroup" aria-label="Tipo de tarjeta" className="grid sm:grid-cols-2 gap-2">
+                {IMPLEMENTED_CARD_TYPES.map((t) => (
+                  <button key={t} type="button" role="radio" aria-checked={newType === t} onClick={() => pickType(t)}
+                    className={`text-left min-h-[44px] rounded-lg border px-3 py-2 text-sm ${newType === t ? 'border-gray-900 bg-gray-50 font-medium' : 'border-gray-200 text-gray-600 hover:bg-gray-50'}`}>
+                    {t === 'stamps' ? '⭐ Sellos' : '🎁 Tarjeta de regalo'}
+                    <span className="block text-xs font-normal text-gray-400">{t === 'stamps' ? 'Visitas o compras que dan un premio.' : 'Saldo prepagado que se regala y se gasta en caja.'}</span>
+                  </button>
+                ))}
+              </div>
+              <p className="text-xs text-gray-400 mt-1">El tipo no se puede cambiar después.</p>
+            </div>
+          )}
+          {program && cardType !== 'stamps' && <p className="text-xs text-gray-500">Tipo: <strong>{CARD_TYPE_LABELS[cardType]}</strong> (no se puede cambiar).</p>}
           <Field label="Nombre del programa">
-            <input type="text" value={current.name} onChange={(e) => set({ name: e.target.value })} placeholder="Ej. Puntos del Café" className={input} />
+            <input type="text" value={current.name} onChange={(e) => set({ name: e.target.value })} placeholder={gift ? 'Ej. Tarjeta de regalo' : 'Ej. Puntos del Café'} className={input} />
           </Field>
-          <div className="grid sm:grid-cols-2 gap-4">
+          {gift && (
+            <div className="grid sm:grid-cols-2 gap-4">
+              <Field label="Monto máximo por operación" hint="Evita errores de captura: no se acepta cargar ni cobrar más que esto de una vez.">
+                <div className="relative">
+                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" aria-hidden="true">$</span>
+                  <input type="text" inputMode="decimal" value={maxOperation} onChange={(e) => setMaxOperation(e.target.value)} aria-label="Monto máximo por operación" className={`${input} pl-7`} />
+                </div>
+                {giftInvalid && <p className="text-xs text-red-600 mt-1">Escribe un monto válido, de $1.00 en adelante.</p>}
+              </Field>
+              <label className="flex items-center gap-2 text-sm text-gray-700 sm:pt-7">
+                <input type="checkbox" checked={allowTopUp} onChange={(e) => setAllowTopUp(e.target.checked)} />
+                Permitir recargar las tarjetas
+              </label>
+              <label className="flex items-center gap-2 text-sm text-gray-700">
+                <input type="checkbox" checked={current.active} onChange={(e) => set({ active: e.target.checked })} />
+                Programa activo
+              </label>
+              <p className="sm:col-span-2 text-xs text-amber-700 bg-amber-50 rounded-lg px-3 py-2">{CASH_NOTICE}</p>
+            </div>
+          )}
+          {!gift && <div className="grid sm:grid-cols-2 gap-4">
             <Field label="Meta de premio (puntos)" hint={showStamps ? `Se muestran ${thr} sellos en la tarjeta.` : `De 1 a ${MAX_STAMPS} se muestran sellos; más, solo el número.`}>
               <input type="number" min={1} value={current.rewardThreshold} onChange={(e) => set({ rewardThreshold: e.target.value })} placeholder="Ej. 10" className={input} />
             </Field>
@@ -1212,7 +1284,7 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
               <input type="checkbox" checked={current.active} onChange={(e) => set({ active: e.target.checked })} />
               Programa activo
             </label>
-          </div>
+          </div>}
         </section>
 
         {/* Appearance */}
@@ -1242,7 +1314,7 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
               <ColorField label="Etiquetas" value={current.branding?.labelColor ?? ''} onChange={(v) => brand({ labelColor: v || undefined })} />
             </div>
           </div>
-          <div className="border-t border-gray-100 pt-4">
+          {!gift && <div className="border-t border-gray-100 pt-4">
             <p className="text-sm font-medium text-gray-700 mb-1">Sellos</p>
             {showStamps ? (
               <div className="grid sm:grid-cols-[12rem_1fr] gap-4 items-start">
@@ -1267,7 +1339,7 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
             ) : (
               <p className="text-xs text-gray-400">Pon una meta de 1 a {MAX_STAMPS} puntos para mostrar sellos en la tarjeta.</p>
             )}
-          </div>
+          </div>}
         </section>
 
         {/* Notifications */}
@@ -1278,19 +1350,21 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
           onSendHourChange={(sendHour) => set({ sendHour })}
           programId={program?.id ?? null}
           token={token}
+          cardType={cardType}
           example={{
             customerName: 'Ana López',
             businessName: info?.config?.meta?.title || info?.name || 'Tu negocio',
             points: Math.max(0, Math.min(thr || 3, 3)),
             rewardThreshold: thr || null,
             rewardDescription: current.rewardDescription || null,
+            cardType, balanceCents: 25000, amountCents: 5000,
           }}
         />
 
         <div className="lg:hidden bg-white rounded-xl border border-gray-100 p-5">{preview}</div>
 
         <div className="flex items-center gap-3">
-          <button onClick={() => save.mutate()} disabled={save.isPending || !current.name.trim()}
+          <button onClick={() => save.mutate()} disabled={save.isPending || !current.name.trim() || giftInvalid}
             className="bg-gray-900 text-white rounded-lg px-5 py-2 text-sm font-medium hover:bg-gray-800 disabled:opacity-50">
             {save.isPending ? 'Guardando…' : 'Guardar'}
           </button>
