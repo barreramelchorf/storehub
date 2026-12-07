@@ -17,14 +17,14 @@ export const CASH_NOTICE = 'El dinero de las tarjetas de regalo no aparece en el
 /** Cashback: the balance is a discount the cashier applies by hand, so only the difference is charged. */
 export const CASHBACK_NOTICE = 'El saldo que usa el cliente no se registra en el corte de caja ni en las ventas: cobra solo la diferencia y regístrala como siempre.'
 
-const inputClass = 'w-full border border-gray-300 rounded-lg px-3 min-h-[44px] text-base focus:outline-none focus:ring-2 focus:ring-gray-400'
-const primaryBtn = 'min-h-[44px] bg-gray-900 text-white rounded-lg px-4 text-sm font-medium hover:bg-gray-800 disabled:opacity-50'
-const secondaryBtn = 'min-h-[44px] bg-white border border-gray-200 text-gray-700 rounded-lg px-4 text-sm hover:bg-gray-50 disabled:opacity-50'
+export const inputClass = 'w-full border border-gray-300 rounded-lg px-3 min-h-[44px] text-base focus:outline-none focus:ring-2 focus:ring-gray-400'
+export const primaryBtn = 'min-h-[44px] bg-gray-900 text-white rounded-lg px-4 text-sm font-medium hover:bg-gray-800 disabled:opacity-50'
+export const secondaryBtn = 'min-h-[44px] bg-white border border-gray-200 text-gray-700 rounded-lg px-4 text-sm hover:bg-gray-50 disabled:opacity-50'
 
 /** A definitive server answer (4xx) means nothing was written: the next attempt gets a new key. */
 const definitive = (e: any) => !!e?.status && e.status < 500
 
-function Overlay({ label, children, onClose }: { label: string; children: ReactNode; onClose: () => void }) {
+export function Overlay({ label, children, onClose }: { label: string; children: ReactNode; onClose: () => void }) {
   return (
     <div className="fixed inset-0 z-50 bg-black/50 flex items-start sm:items-center justify-center p-4 overflow-y-auto" role="dialog" aria-modal="true" aria-label={label} onClick={onClose}>
       <div className="bg-white rounded-2xl shadow-xl w-full max-w-md p-5 sm:p-6 my-auto" onClick={(e) => e.stopPropagation()}>{children}</div>

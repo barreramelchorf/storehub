@@ -36,8 +36,12 @@ export const LOGIN_LIMIT = { max: 10, timeWindow: '15 minutes' } as const
 /** Login attempts per client IP across ALL accounts (credential spraying). */
 export const LOGIN_IP_LIMIT = { max: 30, windowMs: 15 * 60_000 } as const
 
-/** Money operations at the counter (spend balance) per client IP: the shop's cashiers share one, so it is roomy. */
-export const OPERATE_LIMIT = { max: 120, timeWindow: '1 minute' } as const
+/**
+ * Card operations at the counter (spend balance, cashback purchase, coupon, discount) per client IP: the shop's cashiers
+ * share one, so it is roomy. 120 by default; OPERATE_IP_LIMIT_MAX overrides it (local Docker Compose, for the e2e suite).
+ */
+const operateMax = Number(process.env.OPERATE_IP_LIMIT_MAX)
+export const OPERATE_LIMIT = { max: Number.isInteger(operateMax) && operateMax > 0 ? operateMax : 120, timeWindow: '1 minute' } as const
 
 /**
  * Public card enrollment per client IP (a shop's WiFi shares one IP: keep it roomy). 60 by default; ENROLL_IP_LIMIT_MAX

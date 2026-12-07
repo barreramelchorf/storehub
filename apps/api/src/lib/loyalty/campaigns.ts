@@ -13,7 +13,7 @@
  *    offer of a newer one halfway through.
  */
 import { db, loyaltyCards, loyaltyCampaigns } from '@storehub/db'
-import { renderNotification, couponConfigOf, formatShortDate } from '@storehub/schemas'
+import { renderNotification, couponConfigOf, formatShortDate, discountConfigOf, discountText } from '@storehub/schemas'
 
 const TZ = process.env.BUSINESS_TIMEZONE ?? 'America/Mexico_City'
 /** Per-card coupon values for the campaign text ({usos}, {vence}). */
@@ -45,7 +45,8 @@ async function campaignContext(campaign: CampaignRow) {
   const program = await db.query.loyaltyPrograms.findFirst({ where: (p, { eq }) => eq(p.id, campaign.programId) })
   const tenant = await db.query.tenants.findFirst({ where: (t, { eq }) => eq(t.id, campaign.tenantId), columns: { name: true } })
   return { businessName: tenant?.name ?? program?.name ?? '', rewardThreshold: program?.rewardThreshold ?? null, rewardDescription: program?.rewardDescription ?? null, cardType: program?.cardType ?? 'stamps',
-    ...(program?.cardType === 'coupon' ? { couponDescription: couponConfigOf(program.typeConfig).description } : {}) }
+    ...(program?.cardType === 'coupon' ? { couponDescription: couponConfigOf(program.typeConfig).description } : {}),
+    ...(program?.cardType === 'discount' ? { discountText: discountText(discountConfigOf(program.typeConfig)) } : {}) }
 }
 
 /** Render and save the campaign text on every active card of the program (in pages, one UPDATE per page). */

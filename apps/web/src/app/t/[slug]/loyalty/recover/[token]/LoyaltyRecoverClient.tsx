@@ -25,6 +25,7 @@ interface RecoverResult {
   cardType?: string
   balanceCents?: number
   coupon?: { description: string; usesLeft: number; state: 'available' | 'used' | 'expired'; expiresText: string | null }
+  discount?: { text: string; expired: boolean; expiresText: string | null }
   appleUrl: string | null
   googleUrl: string | null
 }
@@ -164,7 +165,12 @@ export function LoyaltyRecoverClient({ slug, token, walletPendingMs }: { slug: s
       <div className="text-4xl mb-3">🎉</div>
       <h2 className="text-xl font-bold text-gray-800">¡Listo, {result.customerName.split(' ')[0]}!</h2>
       <p className="text-gray-500 mt-1 mb-1">{publicCardCopy(result.cardType).recovered}</p>
-      {result.coupon ? (
+      {result.discount ? (
+        <div className="mb-6">
+          <p className="text-2xl font-bold text-gray-900">{result.discount.text}</p>
+          <p className="text-sm text-gray-500 mt-1">{result.discount.expired ? 'Este descuento ya venció.' : result.discount.expiresText ? `Vigente hasta el ${result.discount.expiresText}.` : 'Vigente.'}</p>
+        </div>
+      ) : result.coupon ? (
         <div className="mb-6">
           <p className="text-2xl font-bold text-gray-900">{result.coupon.description}</p>
           <p className="text-sm text-gray-500 mt-1">

@@ -312,11 +312,12 @@ const requestIdField = z.string().uuid({ message: 'requestId inválido' })
 // Spend balance: ONLY with the member code the QR carries (like redeeming a prize).
 // op 'spend' (gift): `amount` is taken off the balance. op 'purchase' (cashback): `amount` is the purchase total, `useBalance`
 // the part paid with the balance; the cashback is earned on the rest.
-// op 'coupon': use one coupon (no amount).
+// op 'coupon': use one coupon (no amount). op 'discount': register a use of a discount card; `amount` (optional) is the
+// purchase total, to record what the customer saved.
 export const loyaltyOperateSchema = z.object({
   code: z.string().trim().refine((v) => normalizeMemberCode(v) !== null, { message: 'Escanea el QR de la tarjeta' }),
   requestId: requestIdField,
-  op: z.enum(['spend', 'purchase', 'coupon']),
+  op: z.enum(['spend', 'purchase', 'coupon', 'discount']),
   amount: moneyInput.optional(),
   useBalance: moneyInput.optional(),
 })
@@ -326,6 +327,14 @@ export const loyaltyGiftIssueSchema = z.object({
   requestId: requestIdField,
   amount: moneyInput,
   customerName: z.string().trim().max(100).optional(),
+  customerEmail: z.string().trim().toLowerCase().email('Correo inválido').max(200).optional().or(z.literal('')),
+  customerPhone: z.string().trim().max(20).optional().or(z.literal('')),
+})
+// Hand out a discount card from the panel (programs with enrollment 'staff', or any discount program).
+export const loyaltyDiscountIssueSchema = z.object({
+  programId: z.string().uuid(),
+  requestId: requestIdField,
+  customerName: z.string().trim().min(1, 'Escribe el nombre').max(100),
   customerEmail: z.string().trim().toLowerCase().email('Correo inválido').max(200).optional().or(z.literal('')),
   customerPhone: z.string().trim().max(20).optional().or(z.literal('')),
 })

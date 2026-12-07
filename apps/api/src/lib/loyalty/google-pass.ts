@@ -16,7 +16,7 @@
 import { SignJWT, importPKCS8 } from 'jose'
 import { getGoogleConfig, getWebServiceBaseUrl } from './config.js'
 import { type PassData, DEFAULT_BRANDING } from './pass-data.js'
-import { stampState, rewardProgress, isMoneyType, formatMoneyShort, formatPercentBp, formatShortDate } from '@storehub/schemas'
+import { stampState, rewardProgress, isMoneyType, formatMoneyShort, formatPercentBp, formatShortDate, cardTypeOf } from '@storehub/schemas'
 import type { ProgramPassData } from './pass-builder.js'
 import { googleFallbackLogoUrl, googleHeroUrl } from './wallet-assets.js'
 import { googleManagedLogoUrl } from './logo-images.js'
@@ -96,7 +96,7 @@ export async function resolveClassImages(data: ClassData): Promise<ClassImages> 
   return { logoUri: logoUrl ? absoluteImageUrl(logoUrl) : await googleFallbackLogoUrl(data.branding) }
 }
 export async function resolveObjectImages(data: PassData): Promise<ObjectImages> {
-  if (isMoneyType(data.cardType) || data.cardType === 'coupon') return { heroUri: null } // no stamp grid on these cards
+  if (cardTypeOf(data.cardType) !== 'stamps') return { heroUri: null } // the stamp grid is only for stamp cards (no type = stamps)
   return { heroUri: await googleHeroUrl(data.points, data.rewardThreshold, data.branding) }
 }
 
@@ -132,11 +132,16 @@ export function buildObjectPayload(
   // "points" and "secondary points" slots, shown at the top of the card).
   const money = isMoneyType(data.cardType)
   const coupon = data.cardType === 'coupon' ? data.coupon : undefined
+  const discount = data.cardType === 'discount' ? data.discount : undefined
+  const plain = !!coupon || !!discount
   const state = stampState(data.points, data.rewardThreshold)
-  const progress = money || coupon ? null : rewardProgress(data.points, data.rewardThreshold)
+  const progress = money || plain ? null : rewardProgress(data.points, data.rewardThreshold)
+  const expiresAt = coupon?.expiresAt ?? discount?.expiresAt ?? null
   // Money cards (gift): the balance as text in the same "points" slot, e.g. "$250" ("$1,250.50" has cents).
   // Coupon: uses left in the "points" slot (short: Google recommends ~7 characters), the offer in a text module.
-  const loyaltyPoints = coupon
+  const loyaltyPoints = discount
+    ? { label: 'Descuento', balance: { string: discount.percentText } }
+    : coupon
     ? { label: 'Usos', balance: { int: coupon.usesLeft } }
     : money
     ? { label: 'Saldo', balance: { string: formatMoneyShort(data.balanceCents) } }
@@ -148,6 +153,10 @@ export function buildObjectPayload(
     ? [{ id: 'offer', body: data.offer }]
     : []
   const textModulesData: Array<{ id: string; header: string; body: string }> = []
+  if (discount) {
+    if (discount.conditions) textModulesData.push({ id: 'conditions', header: 'Aplica', body: discount.conditions })
+    if (discount.expiresAt) textModulesData.push({ id: 'expires', header: 'Vence', body: formatShortDate(discount.expiresAt, process.env.BUSINESS_TIMEZONE ?? 'America/Mexico_City') })
+  }
   if (coupon) {
     textModulesData.push({ id: 'coupon', header: 'Cupón', body: coupon.description })
     if (coupon.expiresAt) textModulesData.push({ id: 'expires', header: 'Vence', body: formatShortDate(coupon.expiresAt, process.env.BUSINESS_TIMEZONE ?? 'America/Mexico_City') })
@@ -155,7 +164,7 @@ export function buildObjectPayload(
   if (money && data.cashbackPercentBp) {
     textModulesData.push({ id: 'cashback', header: 'Cashback', body: `Ganas ${formatPercentBp(data.cashbackPercentBp)} de tus compras en saldo para usar aquí.` })
   }
-  if (!money && !coupon && data.rewardThreshold && data.rewardThreshold > 0) {
+  if (!money && !plain && data.rewardThreshold && data.rewardThreshold > 0) {
     const unit = state.mode === 'stamps' ? (data.rewardThreshold === 1 ? 'sello' : 'sellos') : 'puntos'
     textModulesData.push({
       id: 'reward',
@@ -166,7 +175,7 @@ export function buildObjectPayload(
   // Per-card hero image with the stamp grid (Google shows object.heroImage, else the
   // class one). Content-addressed URL: a different drawing is a different URL, so Google
   // fetches the new picture instead of reusing a cached one.
-  const heroImage = !money && !coupon && state.mode === 'stamps' && images.heroUri
+  const heroImage = !money && !plain && state.mode === 'stamps' && images.heroUri
     ? { sourceUri: { uri: images.heroUri },
         contentDescription: { defaultValue: { language: 'es', value: `${state.filled} de ${state.total} sellos` } } }
     : undefined
@@ -175,7 +184,7 @@ export function buildObjectPayload(
     classId: classId(issuerId, programId),
     state: data.voided ? 'EXPIRED' : 'ACTIVE',
     // Coupon expiry: Google moves the pass to expired passes by itself after this moment.
-    ...(coupon?.expiresAt ? { validTimeInterval: { end: { date: coupon.expiresAt.toISOString() } } } : {}),
+    ...(expiresAt ? { validTimeInterval: { end: { date: expiresAt.toISOString() } } } : {}),
     // Expired demo card: null clears the name in Google (a PATCH merges, so omitting it would keep it).
     accountName: data.redacted ? null : data.customerName,
     // Shown as "Member ID" in the card details: the same short code as under the QR.

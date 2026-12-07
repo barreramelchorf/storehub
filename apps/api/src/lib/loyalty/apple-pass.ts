@@ -71,8 +71,10 @@ export async function buildApplePass(data: PassData): Promise<Buffer> {
   // Money cards (gift) have no stamps: no strip, a balance instead of the counter.
   const money = isMoneyType(data.cardType)
   const coupon = data.cardType === 'coupon' ? data.coupon : undefined
+  const discount = data.cardType === 'discount' ? data.discount : undefined
+  const plain = !!coupon || !!discount // no stamps, no prize
   const state = stampState(data.points, data.rewardThreshold)
-  const stripsPromise = !money && !coupon && state.mode === 'stamps'
+  const stripsPromise = !money && !plain && state.mode === 'stamps'
     ? renderAppleStrips(state.filled, state.total, stampColors)
     : Promise.resolve({})
   stripsPromise.catch(() => {}) // still awaited below; avoids an unhandled rejection while the logo downloads
@@ -123,7 +125,7 @@ export async function buildApplePass(data: PassData): Promise<Buffer> {
   // Notifications (changeMessage fires on ANY value change, up or down) are attached only
   // to the field that matters for the last movement: a scan that earned a prize announces
   // the prize; a normal scan announces the counter; a redemption/adjustment stays silent.
-  const progress = money || coupon ? null : rewardProgress(data.points, data.rewardThreshold)
+  const progress = money || plain ? null : rewardProgress(data.points, data.rewardThreshold)
   // Visit notices ("Al comprar" / "Al alcanzar la recompensa") go through the "notice" back field
   // below: iOS only shows a custom text via '%@' (a literal changeMessage shows the generic
   // "the card changed", seen on a real iPhone 2026-12-02), so the counters carry none.
@@ -132,7 +134,15 @@ export async function buildApplePass(data: PassData): Promise<Buffer> {
     label: state.mode === 'stamps' ? 'SELLOS' : 'PUNTOS',
     value: progress ? `${progress.current} de ${progress.threshold}` : data.points,
   }
-  if (coupon) {
+  if (discount) {
+    // The discount and, when set, its condition and the expiry (iOS marks it expired after expirationDate).
+    pass.primaryFields.push({ key: 'discount', label: 'DESCUENTO', value: discount.percentText })
+    if (discount.conditions) pass.secondaryFields.push({ key: 'conditions', label: 'APLICA', value: discount.conditions })
+    if (discount.expiresAt) {
+      pass.secondaryFields.push({ key: 'expires', label: 'VENCE', value: formatShortDate(discount.expiresAt, process.env.BUSINESS_TIMEZONE ?? 'America/Mexico_City') })
+      pass.setExpirationDate(discount.expiresAt)
+    }
+  } else if (coupon) {
     // What the coupon gives; uses (only when it has more than one) and expiry. No placeholder values: a field that has
     // nothing to say is not added. iOS marks the pass expired by itself after expirationDate.
     pass.primaryFields.push({ key: 'coupon', label: 'CUPÓN', value: coupon.description })
@@ -171,7 +181,7 @@ export async function buildApplePass(data: PassData): Promise<Buffer> {
   })
   const notice = noticeBackField(data.lastNotice)
   if (notice) pass.backFields.push(notice)
-  if (!money && !coupon && data.rewardThreshold && data.rewardThreshold > 0) {
+  if (!money && !plain && data.rewardThreshold && data.rewardThreshold > 0) {
     const unit = state.mode === 'stamps' ? (data.rewardThreshold === 1 ? 'sello' : 'sellos') : 'puntos'
     pass.backFields.push({
       key: 'reward',

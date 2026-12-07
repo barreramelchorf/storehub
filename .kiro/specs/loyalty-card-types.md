@@ -1,6 +1,6 @@
 # Tipos de tarjeta de lealtad (cupón, cashback, regalo, descuento)
 
-Estado: **decisiones cerradas (sección 10). Partes 1 (base + regalo), 2 (cashback) y 3 (cupón) construidas, en revisión** (2026-12-07). Partes 4 a 6 pendientes.
+Estado: **decisiones cerradas (sección 10). Partes 1 a 4 (base + regalo, cashback, cupón, descuento) construidas, en revisión** (2026-12-07). Partes 5 (vencimiento de saldo) y 6 (importación con saldo) pendientes.
 Rama: `feat/loyalty-card-types`. Origen: gap G1 de `analisis-loyalty-vs-woncards.md` (sección 1.1).
 
 ## 1. Alcance
@@ -287,3 +287,20 @@ Ajuste respecto al diseño: la operación de gasto no usa `purchase_cents` ni `p
   visita no se manda a cupones usados o vencidos.
 - `ENROLL_IP_LIMIT_MAX` (variable de entorno, default 60 = igual que antes) solo se sube en el `docker-compose.yml` local para que una
   corrida e2e no choque con el límite. El cluster no lo define.
+
+## 14. Parte 4 construida: descuento permanente (2026-12-07)
+
+- Programa `discount`: `typeConfig = { percentBp (obligatorio, 1..10000), conditions (opcional, 60), validity (la misma del cupón:
+  `validitySchema`), enrollment: public | staff }`. La vigencia vive en la tarjeta (`expires_at`, fijada al emitir).
+- `enrollment: 'staff'`: el programa no aparece en la página pública ni acepta registros; las tarjetas se entregan desde Tarjetas →
+  «Entregar tarjeta de descuento» (`POST /api/admin/loyalty/discount-cards`, `loyalty.manage`): nombre obligatorio, correo y celular
+  opcionales, una tarjeta por correo y por celular en el programa, una por `requestId` (fila del libro «Tarjeta de descuento entregada»,
+  tipo `adjust`, 0 puntos). Al terminar abre «Entregar tarjeta» (QR de un uso, se reutiliza).
+- Uso: `operate` con `op: 'discount'`, solo con QR, `requestId`, sin límite diario. El cajero aplica el descuento en la cuenta; aquí queda
+  registrado. Con el total opcional: `discount_use` guarda `purchase_cents` y `amount_cents` = el descuento dado (hacia abajo).
+  **En `discount_use`, `amount_cents` no es saldo** (`balance_after_cents` queda null y `balance_cents` no se toca). Vencido: 409 «No lo apliques».
+- Pase: Apple, DESCUENTO en el principal, APLICA y VENCE solo si existen, `expirationDate`. Google, «Descuento» en el lugar de los puntos,
+  módulos de texto y `validTimeInterval`. Cambiar el % o la condición re-emite los pases del programa, sin aviso (mismo trato que el
+  % de cashback; se agregó también para la oferta del cupón, que antes no re-emitía).
+- Avisos: «Al registrar un uso» (apagado por defecto), cumpleaños y última visita (no a descuentos vencidos). Variables `{descuento}`, `{vence}`.
+- `OPERATE_IP_LIMIT_MAX` (default 120, igual que antes) solo se sube en el `docker-compose.yml` local, como `ENROLL_IP_LIMIT_MAX`.

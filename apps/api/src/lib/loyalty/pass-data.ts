@@ -43,6 +43,8 @@ export interface PassData {
   /** Cashback cards: the percent earned on purchases, in basis points (500 = 5 %). Printed on the pass. */
   cashbackPercentBp?: number
   /** Coupon cards: what it gives, uses left of the total, expiry and state. */
+  /** Discount cards: the percent and condition, and the card's expiry. */
+  discount?: { percentText: string; conditions: string; expiresAt: Date | null }
   coupon?: { description: string; usesLeft: number; totalUses: number; expiresAt: Date | null; state: 'available' | 'used' | 'expired' }
   /** Points needed for the reward (optional). */
   rewardThreshold?: number | null

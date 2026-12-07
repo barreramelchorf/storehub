@@ -499,6 +499,9 @@ Los tipos nuevos se construyen para **solo lealtad**; esto es lo que falta para 
 - **Cupón en una venta del POS:** hoy el cajero lo usa en el escáner de Lealtad y aplica el descuento a mano en la venta; ligarlo a la venta
   (como el premio en $0) y devolverlo al cancelarla queda para la integración.
 
+- **Descuento en una venta del POS:** hoy el cajero ve el % en el escáner de Lealtad y lo aplica a mano en la venta (el uso queda
+  registrado aparte). Con el POS, el descuento se aplicaría en el servidor como las campañas de porcentaje y quedaría ligado a la venta.
+
 Detalles menores de los tipos (solo lealtad), por si se vuelven un problema:
 - El cartel con QR de un cupón agotado o terminado sigue mostrando el QR; la página que abre ya dice que se acabó.
 - Las campañas llegan también a cupones usados (el pase sigue instalado, marcado inválido); filtrarlos sería una regla por tipo en

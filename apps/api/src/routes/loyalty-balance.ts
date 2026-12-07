@@ -1,7 +1,8 @@
 /**
  * Money operations of gift cards (.kiro/specs/loyalty-card-types.md). Tenant-scoped, JWT + permissions.
  *  - POST /api/admin/loyalty/operate                  loyalty.scan    gift: spend the balance; cashback: register a purchase;
- *                                                                     coupon: use the coupon
+ *                                                                     coupon: use the coupon; discount: register a use
+ *  - POST /api/admin/loyalty/discount-cards           loyalty.manage  hand out a discount card from the panel
  *                                                                     (only with the QR's member code)
  *  - POST /api/admin/loyalty/gift-cards               loyalty.manage  sell a gift card (creates the card with its balance)
  *  - POST /api/admin/loyalty/cards/:id/topup          loyalty.manage  reload
@@ -19,11 +20,12 @@ import { and, eq } from 'drizzle-orm'
 import {
   loyaltyOperateSchema, loyaltyGiftIssueSchema, loyaltyTopUpSchema, loyaltyReverseSchema, loyaltyBalanceAdjustSchema,
   normalizeMemberCode, normalizeMxPhone, parseMoneyToCents, parseSignedMoneyToCents, amountProblem, giftConfigOf, cashbackConfigOf, cashbackOutcome, maxOperationOf,
-  cardTypeOf, formatMoney, formatPercentBp, MAX_MONEY_BALANCE_CENTS, couponConfigOf, formatShortDate, type CardType,
+  cardTypeOf, formatMoney, formatPercentBp, MAX_MONEY_BALANCE_CENTS, couponConfigOf, formatShortDate, discountConfigOf, discountText, validityExpiry,
+  loyaltyDiscountIssueSchema, type CardType,
 } from '@storehub/schemas'
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission } from '../middleware/permissions.js'
-import { loadBalance, spendBalance, adjustBalance, reverseMovement, redeemCoupon, reverseCouponUse, type MoneyFailure, type CouponFailure } from '../lib/loyalty/movements.js'
+import { loadBalance, spendBalance, adjustBalance, reverseMovement, redeemCoupon, reverseCouponUse, useDiscount, type MoneyFailure, type CouponFailure } from '../lib/loyalty/movements.js'
 import { scanCardView } from '../lib/loyalty/card-view.js'
 import { generateMemberCode } from '../lib/loyalty/card-visuals.js'
 import { pushDispatcher } from '../lib/loyalty/push-dispatcher.js'
@@ -94,6 +96,7 @@ export async function loyaltyBalanceRoutes(app: FastifyInstance) {
     const code = normalizeMemberCode(parsed.data.code)!
     const { requestId, op } = parsed.data
     if (op === 'coupon') return useCoupon(request, reply, tenantId, code, requestId)
+    if (op === 'discount') return useDiscountCard(request, reply, tenantId, code, requestId, parsed.data.amount)
     const cents = parseMoneyToCents(parsed.data.amount)
     if (cents === null || cents <= 0) return reply.code(400).send({ error: amountProblem(cents, 0) ?? 'Monto inválido' })
     const useCents = parsed.data.useBalance === undefined || parsed.data.useBalance === '' ? 0 : parseMoneyToCents(parsed.data.useBalance)
@@ -243,9 +246,123 @@ export async function loyaltyBalanceRoutes(app: FastifyInstance) {
       if (same) return reply.code(same.status).send(same.body)
       return reply.code(409).send({ error: 'Esta operación ya se registró. Vuelve a escanear la tarjeta.' })
     }
-    if (out.cardId) pushDispatcher.updateCard(out.cardId, undefined, { redeemed: true, couponUsed: true })
+    if (out.cardId) pushDispatcher.updateCard(out.cardId, undefined, { redeemed: true, ownMove: true })
     return reply.code(out.status).send(out.body)
   }
+
+  // ─── Discount: register a use (cashier, QR only) ───────────────────────────
+  // The discount itself is applied by the cashier at the till; this records it. The purchase total is optional: with it,
+  // the history shows what the customer saved. No daily limit (each purchase is a use).
+  async function useDiscountCard(request: any, reply: any, tenantId: string, code: string, requestId: string, amount: unknown) {
+    const purchase = amount === undefined || amount === '' || amount === null ? null : parseMoneyToCents(amount)
+    if (purchase !== null && purchase <= 0) return reply.code(400).send({ error: 'El monto de la compra debe ser mayor a cero' })
+    if (amount !== undefined && amount !== '' && amount !== null && purchase === null) return reply.code(400).send({ error: 'Escribe un monto válido (hasta 2 decimales, por ejemplo 150.50)' })
+    if (purchase !== null && purchase > MAX_MONEY_BALANCE_CENTS) return reply.code(400).send({ error: 'Monto inválido' })
+    const replay = async () => {
+      const prev = await earlier(tenantId, requestId)
+      if (!prev) return null
+      if (prev.type !== 'discount_use' || (prev.purchaseCents ?? null) !== purchase) return { status: 409, body: { error: 'Esta operación ya se registró con otros datos. Vuelve a escanear la tarjeta.' } }
+      const body = await replayBody(tenantId, prev)
+      return body ? { status: 200, body: { ...body, operation: { type: 'discount', purchaseCents: prev.purchaseCents, savingsCents: prev.amountCents } } } : null
+    }
+    const first = await replay()
+    if (first) return reply.code(first.status).send(first.body)
+    let out: Out
+    try {
+      out = await db.transaction(async (tx) => {
+        const [card] = await tx.select().from(loyaltyCards)
+          .where(and(eq(loyaltyCards.memberCode, code), eq(loyaltyCards.tenantId, tenantId))).for('update')
+        if (!card) return { status: 404, body: { error: 'Tarjeta no encontrada' } }
+        if (await usedInTx(tx, tenantId, requestId)) return { status: 0, body: {}, duplicate: true }
+        const g = await moneyProgramFor(tx, card, ['discount'])
+        if (!g.program) return { status: 409, body: { error: g.error } }
+        const cfg = discountConfigOf(g.program.typeConfig)
+        const done = await useDiscount(tx, card, { userId: request.user.id, requestId, percentBp: cfg.percentBp, note: discountText(cfg), purchaseCents: purchase })
+        if (!done.ok) {
+          const when = card.expiresAt ? ` (el ${formatShortDate(card.expiresAt, TZ)})` : ''
+          return { status: 409, body: { error: `Este descuento ya venció${when}. No lo apliques.`, card: scanCardView(card) } }
+        }
+        return { status: 200, cardId: card.id, kind: 'redeemed' as const, body: { card: scanCardView(done.updated), operation: { type: 'discount', purchaseCents: purchase, savingsCents: done.savingsCents }, replay: false } }
+      })
+    } catch (e) {
+      if (isPgCode(e, '23505')) {
+        const same = await replay()
+        if (same) return reply.code(same.status).send(same.body)
+      }
+      throw e
+    }
+    if (out.duplicate) {
+      const same = await replay()
+      if (same) return reply.code(same.status).send(same.body)
+      return reply.code(409).send({ error: 'Esta operación ya se registró. Vuelve a escanear la tarjeta.' })
+    }
+    if (out.cardId) pushDispatcher.updateCard(out.cardId, undefined, { redeemed: true, ownMove: true })
+    return reply.code(out.status).send(out.body)
+  }
+
+  // ─── Hand out a discount card (staff) ──────────────────────────────────────
+  // For programs whose cards are given by the business (enrollment 'staff'), and also usable for public ones (a customer
+  // at the counter). Same duplicate rule as the public page: one card per email and per phone in the program (voided
+  // cards do not count). The "Tarjeta entregada" ledger row carries the requestId, so a double tap creates one card.
+  app.post('/api/admin/loyalty/discount-cards', { preHandler: requirePermission('loyalty.manage') }, async (request, reply) => {
+    const parsed = loyaltyDiscountIssueSchema.safeParse(request.body)
+    if (!parsed.success) return reply.code(400).send({ error: parsed.error.errors[0]?.message ?? 'Datos inválidos' })
+    const tenantId = request.tenant.id
+    const { programId, requestId } = parsed.data
+    const email = parsed.data.customerEmail ? parsed.data.customerEmail.toLowerCase() : null
+    const phone = parsed.data.customerPhone ? normalizeMxPhone(parsed.data.customerPhone) : null
+    if (parsed.data.customerPhone && !phone) return reply.code(400).send({ error: 'Teléfono inválido: deben ser 10 dígitos' })
+    const program = await db.query.loyaltyPrograms.findFirst({ where: (p, { eq, and }) => and(eq(p.id, programId), eq(p.tenantId, tenantId)) })
+    if (!program || cardTypeOf(program.cardType) !== 'discount') return reply.code(404).send({ error: 'Programa de descuento no encontrado' })
+    if (!program.active) return reply.code(409).send({ error: 'Programa inactivo' })
+
+    const prev = await earlier(tenantId, requestId)
+    if (prev) {
+      const card = await db.query.loyaltyCards.findFirst({ where: (c, { eq, and }) => and(eq(c.id, prev.cardId), eq(c.tenantId, tenantId)) })
+      if (!card || card.programId !== programId) return reply.code(409).send({ error: 'Esta entrega ya se registró con otros datos. Vuelve a empezar.' })
+      return reply.send({ card: scanCardView(card), replay: true })
+    }
+    const cfg = discountConfigOf(program.typeConfig)
+    const now = new Date()
+    if (cfg.validity.mode === 'until' && (validityExpiry(cfg.validity, now, TZ)?.getTime() ?? 0) < now.getTime()) {
+      return reply.code(409).send({ error: 'La vigencia de este programa ya terminó. Cambia la fecha en el programa para entregar más tarjetas.' })
+    }
+    if (email || phone) {
+      const dup = await db.query.loyaltyCards.findFirst({
+        where: (c, { eq, ne, and, or, sql }) => and(eq(c.programId, programId), ne(c.status, 'voided'), or(
+          ...(email ? [sql`lower(${c.customerEmail}) = ${email}`] : []),
+          ...(phone ? [sql`right(regexp_replace(coalesce(${c.customerPhone}, ''), '[^0-9]', '', 'g'), 10) = ${phone}`] : []),
+        )),
+        columns: { id: true, status: true },
+      })
+      if (dup) return reply.code(409).send({ error: dup.status === 'blocked' ? 'Este cliente está bloqueado en este programa.' : 'Ese correo o celular ya tiene una tarjeta en este programa. Búscala en Tarjetas y usa «Entregar tarjeta».', existingCardId: dup.id })
+    }
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const card = await db.transaction(async (tx) => {
+          const [row] = await tx.insert(loyaltyCards).values({
+            tenantId, programId, customerName: parsed.data.customerName, customerEmail: email, customerPhone: phone,
+            serialNumber: crypto.randomUUID(), memberCode: generateMemberCode(), authToken: crypto.randomBytes(24).toString('hex'),
+            expiresAt: validityExpiry(cfg.validity, now, TZ),
+          }).returning()
+          await tx.insert(loyaltyTransactions).values({
+            tenantId, cardId: row.id, type: 'adjust', points: 0, balanceAfter: 0, performedBy: request.user.id,
+            note: 'Tarjeta de descuento entregada', requestId,
+          })
+          return row
+        })
+        return reply.code(201).send({ card: scanCardView(card), replay: false })
+      } catch (e) {
+        if (attempt < 4 && String((e as { message?: string })?.message).includes('loyalty_cards_member_code')) continue
+        if (isPgCode(e, '23505')) {
+          const again = await earlier(tenantId, requestId)
+          const card = again ? await db.query.loyaltyCards.findFirst({ where: (c, { eq }) => eq(c.id, again.cardId) }) : null
+          if (card) return reply.send({ card: scanCardView(card), replay: true })
+        }
+        throw e
+      }
+    }
+  })
 
   // ─── Sell a gift card (staff) ────────────────────────────────────────────
   app.post('/api/admin/loyalty/gift-cards', { preHandler: requirePermission('loyalty.manage') }, async (request, reply) => {

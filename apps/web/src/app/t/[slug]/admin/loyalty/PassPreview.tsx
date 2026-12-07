@@ -37,6 +37,9 @@ export interface PassPreviewProps {
   /** Coupon programs: what the coupon gives and its uses. */
   couponDescription?: string
   couponUses?: number
+  /** Discount programs: percent (basis points) and condition. */
+  discountPercentBp?: number
+  discountConditions?: string
 }
 
 function SampleQr({ size }: { size: number }) {
@@ -93,8 +96,9 @@ export function PassPreview(p: PassPreviewProps) {
 
   const money = isMoneyType(p.cardType)
   const coupon = p.cardType === 'coupon'
+  const discount = p.cardType === 'discount'
   const state = stampState(p.samplePoints, p.rewardThreshold)
-  const stampsMode = !money && !coupon && state.mode === 'stamps'
+  const stampsMode = !money && !coupon && !discount && state.mode === 'stamps'
   const colors = resolveStampColors({ ...p.programBranding, bgColor: bg }, bg)
   const stampsLabel = stampsMode ? `${state.filled} de ${state.total} sellos` : ''
   const appleStrip = stampsMode
@@ -104,9 +108,9 @@ export function PassPreview(p: PassPreviewProps) {
     ? buildStampsSvg({ filled: state.filled, total: state.total, colors, width: 1032, height: 516, padY: 0.12 })
     : ''
   // Same rule as the real pass: progress toward the next prize + prizes waiting.
-  const progress = money || coupon ? null : rewardProgress(p.samplePoints, p.rewardThreshold)
-  const counterLabel = coupon ? 'CUPÓN' : money ? 'SALDO' : state.mode === 'stamps' ? 'SELLOS' : 'PUNTOS'
-  const counterValue = coupon ? (p.couponDescription ?? 'Tu cupón') : money ? formatMoney(p.sampleBalanceCents ?? 0) : progress ? `${progress.current} de ${progress.threshold}` : String(p.samplePoints)
+  const progress = money || coupon || discount ? null : rewardProgress(p.samplePoints, p.rewardThreshold)
+  const counterLabel = discount ? 'DESCUENTO' : coupon ? 'CUPÓN' : money ? 'SALDO' : state.mode === 'stamps' ? 'SELLOS' : 'PUNTOS'
+  const counterValue = discount ? formatPercentBp(p.discountPercentBp ?? 1000) : coupon ? (p.couponDescription ?? 'Tu cupón') : money ? formatMoney(p.sampleBalanceCents ?? 0) : progress ? `${progress.current} de ${progress.threshold}` : String(p.samplePoints)
 
   // Apple without logo: the real pass uses one pending stamp as logo (see renderAppleLogos).
   // Google without logo: the same stamp on the stamp background, shown inside a circle.
@@ -155,6 +159,12 @@ export function PassPreview(p: PassPreviewProps) {
                 <p className="text-sm" data-testid="pass-counter">{counterValue}</p>
               </div>
             )}
+            {discount && p.discountConditions ? (
+              <div>
+                <p className="text-[10px] tracking-wide" style={{ color: label }}>APLICA</p>
+                <p className="text-sm">{p.discountConditions}</p>
+              </div>
+            ) : null}
             {coupon && (p.couponUses ?? 1) > 1 ? (
               <div>
                 <p className="text-[10px] tracking-wide" style={{ color: label }}>USOS</p>
@@ -200,10 +210,16 @@ export function PassPreview(p: PassPreviewProps) {
             <p className="text-xs font-medium tracking-wider mt-1.5">{SAMPLE_CODE}</p>
           </div>
           <div className="px-4 pb-3 flex justify-between text-xs">
-            <div><p className="opacity-75">{coupon ? 'Usos' : money ? 'Saldo' : state.mode === 'stamps' ? 'Sellos' : 'Puntos'}</p><p className="font-medium" data-testid="pass-counter">{coupon ? (p.couponUses ?? 1) : counterValue}</p></div>
+            <div><p className="opacity-75">{discount ? 'Descuento' : coupon ? 'Usos' : money ? 'Saldo' : state.mode === 'stamps' ? 'Sellos' : 'Puntos'}</p><p className="font-medium" data-testid="pass-counter">{coupon ? (p.couponUses ?? 1) : counterValue}</p></div>
             {progress && <div className="text-right"><p className="opacity-75">Premios</p><p className="font-medium" data-testid="pass-prizes">{progress.prizes}</p></div>}
           </div>
           {stampsMode && <Stamps svg={googleHero} label={stampsLabel} />}
+          {discount && p.discountConditions ? (
+            <div className="px-4 py-3 text-xs">
+              <p className="opacity-75">Aplica</p>
+              <p className="font-medium">{p.discountConditions}</p>
+            </div>
+          ) : null}
           {coupon ? (
             <div className="px-4 py-3 text-xs">
               <p className="opacity-75">Cupón</p>
@@ -227,7 +243,9 @@ export function PassPreview(p: PassPreviewProps) {
       )}
 
       {!p.bare && <p className="text-xs text-gray-400 text-center">
-        {coupon
+        {discount
+          ? 'Vista aproximada. Si el programa tiene vigencia, la tarjeta muestra la fecha y Wallet la marca como vencida al pasarla.'
+          : coupon
           ? 'Vista aproximada de un cupón recién entregado. Cuando se usa, el pase queda inválido en el celular; al vencer, Wallet lo marca como vencido.'
           : money
           ? 'Vista aproximada con un saldo de ejemplo. El nombre del cliente va al reverso.'

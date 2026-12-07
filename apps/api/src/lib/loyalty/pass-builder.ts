@@ -5,7 +5,7 @@
 import { db } from '@storehub/db'
 import type { PassData, PassBranding } from './pass-data.js'
 import { isRedactedDemoCard } from './demo-logic.js'
-import { earnedPrizeNow, resolveNotifications, renderNotification, cardTypeOf, cashbackConfigOf, couponConfigOf, couponState, formatShortDate } from '@storehub/schemas'
+import { earnedPrizeNow, resolveNotifications, renderNotification, cardTypeOf, cashbackConfigOf, couponConfigOf, couponState, formatShortDate, discountConfigOf, discountText, formatPercentBp } from '@storehub/schemas'
 
 const TZ = process.env.BUSINESS_TIMEZONE ?? 'America/Mexico_City'
 
@@ -114,6 +114,8 @@ export async function buildPassData(card: CardRow, offer?: string | null, extra:
   // Notification texts (program settings, with the card's data filled in).
   const cardType = cardTypeOf(program.cardType)
   const balanceCents = fullCard?.balanceCents ?? 0
+  const discountCfg = cardType === 'discount' ? discountConfigOf(program.typeConfig) : null
+  const discount = discountCfg ? { percentText: formatPercentBp(discountCfg.percentBp), conditions: discountCfg.conditions, expiresAt: fullCard?.expiresAt ?? null } : undefined
   const couponCfg = cardType === 'coupon' ? couponConfigOf(program.typeConfig) : null
   const coupon = couponCfg ? {
     description: couponCfg.description, usesLeft: fullCard?.usesLeft ?? 0, totalUses: couponCfg.uses, expiresAt: fullCard?.expiresAt ?? null,
@@ -125,6 +127,7 @@ export async function buildPassData(card: CardRow, offer?: string | null, extra:
     rewardThreshold: program.rewardThreshold, rewardDescription: program.rewardDescription,
     cardType, balanceCents, amountCents: extra.amountCents,
     ...(coupon ? { couponDescription: coupon.description, usesLeft: coupon.usesLeft, expiresText: coupon.expiresAt ? formatShortDate(coupon.expiresAt, TZ) : null } : {}),
+    ...(discountCfg ? { discountText: discountText(discountCfg), expiresText: fullCard?.expiresAt ? formatShortDate(fullCard.expiresAt, TZ) : null } : {}),
   }
   const notices = {
     earn: settings.earn.enabled ? renderNotification(settings.earn.message, ctx) : null,
@@ -145,6 +148,7 @@ export async function buildPassData(card: CardRow, offer?: string | null, extra:
     balanceCents,
     ...(cardType === 'cashback' ? { cashbackPercentBp: cashbackConfigOf(program.typeConfig).percentBp } : {}),
     ...(coupon ? { coupon } : {}),
+    ...(discount ? { discount } : {}),
     rewardThreshold: program.rewardThreshold,
     rewardDescription: program.rewardDescription,
     offer: redacted ? null : resolvedOffer,

@@ -10,7 +10,7 @@
  */
 import { db, loyaltyNoticeLog } from '@storehub/db'
 import { sql, eq, and } from 'drizzle-orm'
-import { resolveNotifications, resolveNoticeSendHour, renderNotification, cardTypeOf, couponConfigOf, formatShortDate } from '@storehub/schemas'
+import { resolveNotifications, resolveNoticeSendHour, renderNotification, cardTypeOf, couponConfigOf, formatShortDate, discountConfigOf, discountText } from '@storehub/schemas'
 import { localNow, birthdayMonthDaysToday, birthdayPeriod, isBirthdayToday, isSendTime, type NoticeKind } from './scheduled-notices-logic.js'
 import { sendCardUpdate } from './push-dispatcher.js'
 import { getGoogleConfig } from './config.js'
@@ -72,7 +72,9 @@ export async function runNoticesTick(opts: { enqueue: (job: NoticeJob) => Promis
     if (settings.inactive.enabled) {
       // Period = local date of the last visit (enrollment if they never came): a new absence, a new period.
       // Coupons: only while the coupon can still be used ("todavía tienes tu cupón" to a used or expired one is wrong).
-      const usable = p.card_type === 'coupon' ? sql`and coalesce(c.uses_left, 0) > 0 and (c.expires_at is null or c.expires_at > (now() at time zone 'UTC'))` : sql``
+      // Discounts: only while not expired ("recuerda que tienes 10 % de descuento" on an expired card is wrong).
+      const usable = p.card_type === 'coupon' ? sql`and coalesce(c.uses_left, 0) > 0 and (c.expires_at is null or c.expires_at > (now() at time zone 'UTC'))`
+        : p.card_type === 'discount' ? sql`and (c.expires_at is null or c.expires_at > (now() at time zone 'UTC'))` : sql``
       const rows = (await db.execute(sql`
         select c.id, c.birth_date::text as birth_date,
           ${reachable()} as installed,
@@ -116,6 +118,7 @@ export async function deliverNotice(job: NoticeJob, opts: { isLastAttempt?: bool
       customerName: card.customerName, businessName: tenant?.name ?? program.name, points: card.points,
       rewardThreshold: program.rewardThreshold, rewardDescription: program.rewardDescription,
       cardType: cardTypeOf(program.cardType), balanceCents: card.balanceCents,
+      ...(cardTypeOf(program.cardType) === 'discount' ? { discountText: discountText(discountConfigOf(program.typeConfig)), expiresText: card.expiresAt ? formatShortDate(card.expiresAt, NOTICE_TIME_ZONE) : null } : {}),
       ...(cardTypeOf(program.cardType) === 'coupon' ? { couponDescription: couponConfigOf(program.typeConfig).description, usesLeft: card.usesLeft, expiresText: card.expiresAt ? formatShortDate(card.expiresAt, NOTICE_TIME_ZONE) : null } : {}),
     })
     await sendCardUpdate(card.id, undefined, { noticeText: text })
