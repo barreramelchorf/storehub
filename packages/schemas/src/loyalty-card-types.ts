@@ -8,7 +8,7 @@ export const CARD_TYPES = ['stamps', 'coupon', 'cashback', 'gift', 'discount'] a
 export type CardType = (typeof CARD_TYPES)[number]
 
 /** Types the product can create today. The database already accepts all of CARD_TYPES (each part adds its own). */
-export const IMPLEMENTED_CARD_TYPES: readonly CardType[] = ['stamps', 'coupon', 'cashback', 'gift']
+export const IMPLEMENTED_CARD_TYPES: readonly CardType[] = ['stamps', 'coupon', 'cashback', 'gift', 'discount']
 
 export const CARD_TYPE_LABELS: Record<CardType, string> = {
   stamps: 'Sellos', coupon: 'Cupón', cashback: 'Cashback', gift: 'Tarjeta de regalo', discount: 'Descuento',
@@ -24,9 +24,21 @@ export function cardTypeOf(t: string | null | undefined): CardType {
   return (CARD_TYPES as readonly string[]).includes(t ?? '') ? (t as CardType) : 'stamps'
 }
 
-/** Whether customers can register by themselves from the public page (QR). Gift cards are issued by staff only. */
-export function allowsPublicEnrollment(t: string | null | undefined): boolean {
-  return cardTypeOf(t) !== 'gift'
+/**
+ * Whether customers can register by themselves from the public page (QR). Gift cards are issued by staff only; a discount
+ * program says it in its rules (`enrollment`). Every other type: yes.
+ */
+export function allowsPublicEnrollment(t: string | null | undefined, typeConfig?: unknown): boolean {
+  const type = cardTypeOf(t)
+  if (type === 'gift') return false
+  if (type === 'discount') return (typeConfig as { enrollment?: string } | null | undefined)?.enrollment !== 'staff'
+  return true
+}
+
+/** Whether staff hand out the cards of the program from the panel (gift cards, discount cards issued by staff). */
+export function issuedByStaff(t: string | null | undefined, typeConfig?: unknown): boolean {
+  const type = cardTypeOf(t)
+  return (type === 'gift' || type === 'discount') && !allowsPublicEnrollment(type, typeConfig)
 }
 
 // ─── Money (cents, never floats) ───────────────────────────────────────────
@@ -136,17 +148,21 @@ export function cashbackOutcome(cfg: Pick<CashbackConfig, 'percentBp' | 'minPurc
 // ─── Coupon ───────────────────────────────────────────────────────────────
 
 const YMD = /^\d{4}-\d{2}-\d{2}$/
+/** Validity of a coupon or discount card: none, N days after it is issued, or until a fixed last day (store time). */
+export const validitySchema = z.discriminatedUnion('mode', [
+  z.object({ mode: z.literal('none') }),
+  z.object({ mode: z.literal('days'), days: z.number().int().min(1).max(3650) }),
+  z.object({ mode: z.literal('until'), until: z.string().regex(YMD, 'Fecha inválida') }),
+])
+export type Validity = z.infer<typeof validitySchema>
+
 export const couponConfigSchema = z.object({
   // What the coupon gives, printed on the pass and shown to the cashier ("2x1 en cafés").
   description: z.string().trim().min(1, 'Escribe qué da el cupón').max(60, 'Máximo 60 caracteres'),
   // Uses per card (1 = single use).
   uses: z.number().int().min(1).max(10).default(1),
   // none = no expiry; days = N days after the customer registers; until = a fixed last day (YYYY-MM-DD, store time).
-  validity: z.discriminatedUnion('mode', [
-    z.object({ mode: z.literal('none') }),
-    z.object({ mode: z.literal('days'), days: z.number().int().min(1).max(3650) }),
-    z.object({ mode: z.literal('until'), until: z.string().regex(YMD, 'Fecha inválida') }),
-  ]).default({ mode: 'none' }),
+  validity: validitySchema.default({ mode: 'none' }),
   // Most coupons the program can hand out (null = no limit). Voided cards do not count.
   maxCards: z.number().int().min(1).max(1_000_000).nullable().default(null),
 })
@@ -178,20 +194,63 @@ export function businessYmd(d: Date, timeZone: string): string {
   return d.toLocaleDateString('en-CA', { timeZone })
 }
 
+/** When a card issued at `issuedAt` expires (end of its last business day), or null when it does not. */
+export function validityExpiry(validity: Validity, issuedAt: Date, timeZone: string): Date | null {
+  if (validity.mode === 'none') return null
+  if (validity.mode === 'until') return businessDayEnd(validity.until, timeZone)
+  const [y, m, d] = businessYmd(issuedAt, timeZone).split('-').map(Number)
+  const last = new Date(Date.UTC(y, m - 1, d + validity.days))
+  return businessDayEnd(last.toISOString().slice(0, 10), timeZone)
+}
+
+/** Whether a fixed last day has passed (the program cannot hand out new cards). */
+export function validityEnded(validity: Validity, now: Date, timeZone: string): boolean {
+  return validity.mode === 'until' && businessDayEnd(validity.until, timeZone).getTime() < now.getTime()
+}
+
 /** When a coupon issued at `issuedAt` expires (end of its last business day), or null when it does not. */
 export function couponExpiry(cfg: CouponConfig, issuedAt: Date, timeZone: string): Date | null {
-  if (cfg.validity.mode === 'none') return null
-  if (cfg.validity.mode === 'until') return businessDayEnd(cfg.validity.until, timeZone)
-  const [y, m, d] = businessYmd(issuedAt, timeZone).split('-').map(Number)
-  const last = new Date(Date.UTC(y, m - 1, d + cfg.validity.days))
-  return businessDayEnd(last.toISOString().slice(0, 10), timeZone)
+  return validityExpiry(cfg.validity, issuedAt, timeZone)
 }
 
 /** Why the program cannot hand out more coupons right now (Spanish, for the customer), or null. */
 export function couponClosedReason(cfg: CouponConfig, issuedCount: number, now: Date, timeZone: string): string | null {
-  if (cfg.validity.mode === 'until' && businessDayEnd(cfg.validity.until, timeZone).getTime() < now.getTime()) return 'Esta promoción ya terminó.'
+  if (validityEnded(cfg.validity, now, timeZone)) return 'Esta promoción ya terminó.'
   if (cfg.maxCards !== null && issuedCount >= cfg.maxCards) return 'Ya se entregaron todos los cupones de esta promoción.'
   return null
+}
+
+// ─── Discount ─────────────────────────────────────────────────────────────
+
+export const discountConfigSchema = z.object({
+  // Discount for card holders, in basis points (1000 = 10 %).
+  percentBp: z.number().int().min(1, 'El descuento debe ser mayor a 0').max(10_000, 'El descuento no puede pasar de 100 %'),
+  // Optional condition printed with it ("en bebidas", "de lunes a jueves"). The cashier applies it.
+  conditions: z.string().trim().max(60, 'Máximo 60 caracteres').default(''),
+  validity: validitySchema.default({ mode: 'none' }),
+  // public = customers register from the QR page; staff = only from the panel ("Entregar tarjeta de descuento").
+  enrollment: z.enum(['public', 'staff']).default('public'),
+})
+export type DiscountConfig = z.infer<typeof discountConfigSchema>
+
+export function discountConfigOf(raw: unknown): DiscountConfig {
+  const parsed = discountConfigSchema.safeParse(raw ?? {})
+  return parsed.success ? parsed.data : discountConfigSchema.parse({ percentBp: 1000 })
+}
+
+/** "10 % de descuento en bebidas". */
+export function discountText(cfg: Pick<DiscountConfig, 'percentBp' | 'conditions'>): string {
+  return `${formatPercentBp(cfg.percentBp)} de descuento${cfg.conditions ? ` ${cfg.conditions}` : ''}`
+}
+
+/** Discount on a purchase, rounded DOWN to the cent (never more than the stated percent). */
+export function discountSavings(purchaseCents: number, percentBp: number): number {
+  return percentOfCents(purchaseCents, percentBp)
+}
+
+/** A discount card is usable while active and not expired. */
+export function discountExpired(card: { expiresAt: Date | string | null }, now: Date = new Date()): boolean {
+  return !!card.expiresAt && new Date(card.expiresAt).getTime() < now.getTime()
 }
 
 export type CouponState = 'available' | 'used' | 'expired'
@@ -215,6 +274,11 @@ export type TypeConfigResult = { ok: true; config: Record<string, unknown> } | {
 export function validateTypeConfig(cardType: CardType, raw: unknown): TypeConfigResult {
   if (!IMPLEMENTED_CARD_TYPES.includes(cardType)) return { ok: false, error: 'Este tipo de tarjeta todavía no está disponible' }
   if (cardType === 'stamps') return { ok: true, config: {} }
+  if (cardType === 'discount') {
+    const c = discountConfigSchema.safeParse(raw ?? {})
+    if (!c.success) return { ok: false, error: c.error.errors[0]?.message ?? 'Reglas del descuento inválidas' }
+    return { ok: true, config: c.data }
+  }
   if (cardType === 'coupon') {
     const c = couponConfigSchema.safeParse(raw ?? {})
     if (!c.success) return { ok: false, error: c.error.errors[0]?.message ?? 'Reglas del cupón inválidas' }
@@ -250,6 +314,7 @@ export function maxOperationOf(cardType: string | null | undefined, raw: unknown
 /** Texts of the public pages (registration, recovery) by card type. */
 export function publicCardCopy(cardType: string | null | undefined) {
   const t = cardTypeOf(cardType)
+  if (t === 'discount') return { tagline: 'Regístrate y obtén tu descuento.', use: 'Muéstrala en caja para recibir tu descuento.', recovered: 'Aquí está tu tarjeta de descuento.' }
   if (t === 'coupon') return { tagline: 'Regístrate y recibe tu cupón.', use: 'Muéstrala en caja para usar tu cupón.', recovered: 'Aquí está tu cupón.' }
   if (t === 'cashback') return { tagline: 'Gana cashback en cada compra.', use: 'Muéstrala en caja para ganar cashback y usar tu saldo.', recovered: 'Recuperamos tu tarjeta con tu saldo intacto.' }
   if (t === 'gift') return { tagline: 'Tarjeta de regalo.', use: 'Muéstrala en caja para usar tu saldo.', recovered: 'Aquí está tu tarjeta de regalo.' }

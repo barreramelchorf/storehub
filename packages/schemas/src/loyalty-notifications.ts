@@ -72,8 +72,18 @@ export const COUPON_NOTIFICATIONS: LoyaltyNotifications = {
   inactive: { enabled: false, days: 30, message: '{nombre}, todavía tienes tu cupón: {cupon}. ¡Te esperamos!' },
 }
 
+/** Discount: `redeem` = a use registered at the counter. */
+export const DISCOUNT_NOTIFICATIONS: LoyaltyNotifications = {
+  earn: { enabled: false, message: 'Sin uso en tarjetas de descuento.' },
+  prize: { enabled: false, message: 'Sin uso en tarjetas de descuento.' },
+  redeem: { enabled: false, message: '¡Gracias por tu visita, {nombre}! Tu {descuento} te espera la próxima vez.' },
+  birthday: { enabled: false, message: '¡Feliz cumpleaños, {nombre}! En {negocio} te esperamos para celebrarte.' },
+  inactive: { enabled: false, days: 30, message: '{nombre}, recuerda que tienes {descuento} en {negocio}.' },
+}
+
 /** Default notification texts of a card type. */
 export function defaultNotificationsFor(cardType?: string | null): LoyaltyNotifications {
+  if (cardType === 'discount') return DISCOUNT_NOTIFICATIONS
   if (cardType === 'coupon') return COUPON_NOTIFICATIONS
   if (cardType === 'cashback') return CASHBACK_NOTIFICATIONS
   return isMoneyType(cardType) ? GIFT_NOTIFICATIONS : DEFAULT_NOTIFICATIONS
@@ -105,7 +115,16 @@ export const COUPON_NOTIFICATION_VARIABLES = [
   { key: '{vence}', help: 'fecha de vencimiento, ej. "31 dic 2026"' },
 ] as const
 
+/** Variables of discount cards. */
+export const DISCOUNT_NOTIFICATION_VARIABLES = [
+  { key: '{nombre}', help: 'nombre del cliente' },
+  { key: '{negocio}', help: 'nombre de tu negocio' },
+  { key: '{descuento}', help: 'ej. "10 % de descuento en bebidas"' },
+  { key: '{vence}', help: 'fecha de vencimiento, ej. "31 dic 2026"' },
+] as const
+
 export function notificationVariablesFor(cardType?: string | null) {
+  if (cardType === 'discount') return DISCOUNT_NOTIFICATION_VARIABLES
   if (cardType === 'coupon') return COUPON_NOTIFICATION_VARIABLES
   return isMoneyType(cardType) ? MONEY_NOTIFICATION_VARIABLES : NOTIFICATION_VARIABLES
 }
@@ -146,6 +165,8 @@ export interface NotificationContext {
   couponDescription?: string
   usesLeft?: number | null
   expiresText?: string | null
+  /** Discount cards: the discount already written ("10 % de descuento en bebidas"). */
+  discountText?: string
 }
 
 /**
@@ -176,6 +197,13 @@ export function displayFirstName(fullName: string): string {
 
 /** Replace the {variables} of a message with the card's data. Unknown {words} stay as typed. */
 export function renderNotification(template: string, ctx: NotificationContext): string {
+  if (cardTypeOf(ctx.cardType) === 'discount') {
+    const values: Record<string, string> = {
+      nombre: displayFirstName(ctx.customerName), negocio: ctx.businessName, descuento: ctx.discountText ?? 'tu descuento',
+      vence: ctx.expiresText ?? 'sin fecha de vencimiento', progreso: '', faltan: '', premio: ctx.discountText ?? 'tu descuento', saldo: '', monto: '', cupon: '', usos: '',
+    }
+    return template.replace(/\{(\w+)\}/g, (m, k: string) => (k in values ? values[k] : m)).replace(/\s{2,}/g, ' ').trim()
+  }
   if (cardTypeOf(ctx.cardType) === 'coupon') {
     const n = ctx.usesLeft ?? 0
     const coupon: Record<string, string> = {

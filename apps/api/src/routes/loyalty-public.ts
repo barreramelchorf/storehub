@@ -10,7 +10,8 @@ import type { FastifyInstance } from 'fastify'
 import crypto from 'node:crypto'
 import { db, loyaltyCards, loyaltyPrograms, loyaltyRecoveryTokens, loyaltyTransactions } from '@storehub/db'
 import { eq, and, gt, desc, isNull, ne, sql } from 'drizzle-orm'
-import { loyaltyEnrollSchema, loyaltyRecoverRequestSchema, loyaltyRecoverCompleteSchema, missingCardData, allowsPublicEnrollment, cardTypeOf, cashbackConfigOf, formatPercentBp, couponConfigOf, couponExpiry, couponClosedReason, couponState, formatShortDate } from '@storehub/schemas'
+import { loyaltyEnrollSchema, loyaltyRecoverRequestSchema, loyaltyRecoverCompleteSchema, missingCardData, allowsPublicEnrollment, cardTypeOf, cashbackConfigOf, formatPercentBp, couponConfigOf, couponExpiry, couponClosedReason, couponState, formatShortDate,
+  discountConfigOf, discountText, discountExpired, validityExpiry, validityEnded } from '@storehub/schemas'
 import { ENROLL_IP_LIMIT, RECOVER_IP_LIMIT } from '../lib/rate-limits.js'
 import { duplicateAction, welcomePointsFor, shouldSendRecovery } from '../lib/loyalty/enroll-logic.js'
 import { buildApplePass } from '../lib/loyalty/apple-pass.js'
@@ -51,13 +52,13 @@ async function resolveProgram(tenantId: string, programId?: string) {
       where: (p, { eq, and }) => and(eq(p.id, programId), eq(p.tenantId, tenantId), eq(p.active, true)),
     })
     // Gift cards are sold by staff: the public page never enrolls into them.
-    return found && allowsPublicEnrollment(found.cardType) ? found : null
+    return found && allowsPublicEnrollment(found.cardType, found.typeConfig) ? found : null
   }
   // Only programs customers can join by themselves count: a store that adds a gift program keeps its single
   // stamps program resolving from the old links and QR codes (without the program id).
   const active = (await db.query.loyaltyPrograms.findMany({
     where: (p, { eq, and }) => and(eq(p.tenantId, tenantId), eq(p.active, true)),
-  })).filter((p) => allowsPublicEnrollment(p.cardType))
+  })).filter((p) => allowsPublicEnrollment(p.cardType, p.typeConfig))
   return active.length === 1 ? active[0] : null
 }
 
@@ -65,6 +66,9 @@ async function resolveProgram(tenantId: string, programId?: string) {
 /** Coupon cards: what the customer sees on the recovery page. Empty for other types. */
 async function couponViewOf(card: typeof loyaltyCards.$inferSelect) {
   const program = await db.query.loyaltyPrograms.findFirst({ where: (p, { eq }) => eq(p.id, card.programId), columns: { cardType: true, typeConfig: true } })
+  if (cardTypeOf(program?.cardType) === 'discount') {
+    return { discount: { text: discountText(discountConfigOf(program?.typeConfig)), expired: discountExpired(card), expiresText: card.expiresAt ? formatShortDate(card.expiresAt, TZ) : null } }
+  }
   if (cardTypeOf(program?.cardType) !== 'coupon') return {}
   const cfg = couponConfigOf(program?.typeConfig)
   return { coupon: { description: cfg.description, usesLeft: card.usesLeft ?? 0, state: couponState(card), expiresText: card.expiresAt ? formatShortDate(card.expiresAt, TZ) : null } }
@@ -76,8 +80,8 @@ async function programTypeOf(card: typeof loyaltyCards.$inferSelect) {
 }
 
 async function missingFor(card: typeof loyaltyCards.$inferSelect) {
-  const program = await db.query.loyaltyPrograms.findFirst({ where: (p, { eq }) => eq(p.id, card.programId), columns: { cardType: true } })
-  return allowsPublicEnrollment(program?.cardType) ? missingCardData(card) : { phone: false, birthDate: false }
+  const program = await db.query.loyaltyPrograms.findFirst({ where: (p, { eq }) => eq(p.id, card.programId), columns: { cardType: true, typeConfig: true } })
+  return allowsPublicEnrollment(program?.cardType, program?.typeConfig) ? missingCardData(card) : { phone: false, birthDate: false }
 }
 
 async function toCardRow(id: string): Promise<CardRow | null> {
@@ -155,10 +159,12 @@ export async function loyaltyPublicRoutes(app: FastifyInstance) {
       cardType: cardTypeOf(program.cardType),
       // Cashback and coupon programs show their rule instead of a prize goal.
       highlight: cardTypeOf(program.cardType) === 'cashback' ? `💰 Gana ${formatPercentBp(cashbackConfigOf(program.typeConfig).percentBp)} de cashback en cada compra`
-        : cardTypeOf(program.cardType) === 'coupon' ? `🎟 ${couponConfigOf(program.typeConfig).description}` : null,
+        : cardTypeOf(program.cardType) === 'coupon' ? `🎟 ${couponConfigOf(program.typeConfig).description}`
+        : cardTypeOf(program.cardType) === 'discount' ? `🏷 ${discountText(discountConfigOf(program.typeConfig))}` : null,
       // A coupon promotion that ended or ran out of coupons: the page says so instead of showing the form.
       closedReason: cardTypeOf(program.cardType) === 'coupon'
-        ? couponClosedReason(couponConfigOf(program.typeConfig), await issuedCoupons(db, program.id), new Date(), TZ) : null,
+        ? couponClosedReason(couponConfigOf(program.typeConfig), await issuedCoupons(db, program.id), new Date(), TZ)
+        : cardTypeOf(program.cardType) === 'discount' && validityEnded(discountConfigOf(program.typeConfig).validity, new Date(), TZ) ? 'Esta promoción ya terminó.' : null,
       rewardDescription: program.rewardDescription,
       rewardThreshold: program.rewardThreshold,
       branding: {
@@ -178,8 +184,8 @@ export async function loyaltyPublicRoutes(app: FastifyInstance) {
     }
     const programs = (await db.query.loyaltyPrograms.findMany({
       where: (p, { eq, and }) => and(eq(p.tenantId, request.tenant.id), eq(p.active, true)),
-      columns: { id: true, name: true, rewardDescription: true, rewardThreshold: true, cardType: true },
-    })).filter((p) => allowsPublicEnrollment(p.cardType)).map(({ cardType: _t, ...p }) => p)
+      columns: { id: true, name: true, rewardDescription: true, rewardThreshold: true, cardType: true, typeConfig: true },
+    })).filter((p) => allowsPublicEnrollment(p.cardType, p.typeConfig)).map(({ cardType: _t, typeConfig: _c, ...p }) => p)
     return { programs, businessName: request.tenant.name }
   })
 
@@ -261,6 +267,8 @@ export async function loyaltyPublicRoutes(app: FastifyInstance) {
     // two registrations at the same time cannot go over the program's limit; the expiry is fixed on the card when issued.
     const isCoupon = cardTypeOf(program.cardType) === 'coupon'
     const couponCfg = isCoupon ? couponConfigOf(program.typeConfig) : null
+    const discountCfg = cardTypeOf(program.cardType) === 'discount' ? discountConfigOf(program.typeConfig) : null
+    if (discountCfg && validityEnded(discountCfg.validity, new Date(), TZ)) return reply.code(409).send({ error: 'Esta promoción ya terminó.' })
     let card: typeof loyaltyCards.$inferSelect | undefined
     let closed: string | null = null
     try {
@@ -274,6 +282,7 @@ export async function loyaltyPublicRoutes(app: FastifyInstance) {
         points: welcome,
         totalVisits: welcome > 0 ? 1 : 0,
         ...(couponCfg ? { usesLeft: couponCfg.uses, expiresAt: couponExpiry(couponCfg, new Date(), TZ) } : {}),
+        ...(discountCfg ? { expiresAt: validityExpiry(discountCfg.validity, new Date(), TZ) } : {}),
       }, couponCfg ? async (tx) => {
         await tx.select({ id: loyaltyPrograms.id }).from(loyaltyPrograms).where(eq(loyaltyPrograms.id, program.id)).for('update')
         return couponClosedReason(couponCfg, await issuedCoupons(tx, program.id), new Date(), TZ)

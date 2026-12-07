@@ -58,6 +58,19 @@ describe('pase de Google: tarjetas de sellos (sin cambios) y de regalo', () => {
     // Used: the builder marks it voided -> expired passes.
     expect(buildObjectPayload({ ...data, voided: true }, 'ISS', 'prog', { heroUri: null }).state).toBe('EXPIRED')
   })
+  it('descuento: el % en el lugar de los puntos, condición y vencimiento solo si existen', () => {
+    const exp = new Date('2027-07-01T05:59:59.999Z')
+    const data = { ...base, cardType: 'discount', balanceCents: 0, points: 5, offer: null, discount: { percentText: '12.5 %', conditions: 'en bebidas', expiresAt: exp } } as any
+    const p = buildObjectPayload(data, 'ISS', 'prog', { heroUri: null })
+    expect(p.loyaltyPoints).toEqual({ label: 'Descuento', balance: { string: '12.5 %' } })
+    expect(p.textModulesData).toEqual([{ id: 'conditions', header: 'Aplica', body: 'en bebidas' }, { id: 'expires', header: 'Vence', body: '30 jun 2027' }])
+    expect(p.validTimeInterval).toEqual({ end: { date: '2027-07-01T05:59:59.999Z' } })
+    expect(p).not.toHaveProperty('secondaryLoyaltyPoints')
+    expect(p).not.toHaveProperty('heroImage')
+    const plain = buildObjectPayload({ ...data, discount: { percentText: '10 %', conditions: '', expiresAt: null } }, 'ISS', 'prog', { heroUri: null })
+    expect(plain).not.toHaveProperty('textModulesData')
+    expect(plain).not.toHaveProperty('validTimeInterval')
+  })
   it('regalo con centavos y tarjeta anulada', () => {
     const p = buildObjectPayload({ ...base, cardType: 'gift', balanceCents: 5, points: 0, offer: null, voided: true } as any, 'ISS', 'prog', { heroUri: null })
     expect(p.loyaltyPoints.balance).toEqual({ string: '$0.05' })

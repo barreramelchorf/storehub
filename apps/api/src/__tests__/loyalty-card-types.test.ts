@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   parseMoneyToCents, parseSignedMoneyToCents, formatMoney, formatMoneyShort, percentOfCents, amountProblem, validateTypeConfig,
   giftConfigOf, allowsPublicEnrollment, cardTypeOf, isMoneyType, resolveNotifications, renderNotification, notificationVariablesFor,
-  DEFAULT_NOTIFICATIONS, loyaltyProgramSchema, couponConfigOf, couponExpiry, couponClosedReason, couponState, businessDayEnd, businessYmd, formatShortDate, notificationVariablesFor as varsFor, parsePercentToBp, formatPercentBp, cashbackOutcome, cashbackConfigOf, maxOperationOf, publicCardCopy,
+  DEFAULT_NOTIFICATIONS, loyaltyProgramSchema, couponConfigOf, couponExpiry, couponClosedReason, couponState, businessDayEnd, businessYmd, formatShortDate, notificationVariablesFor as varsFor, discountConfigOf, discountText, discountSavings, discountExpired, validityEnded, issuedByStaff, IMPLEMENTED_CARD_TYPES, parsePercentToBp, formatPercentBp, cashbackOutcome, cashbackConfigOf, maxOperationOf, publicCardCopy,
 } from '@storehub/schemas'
 import { resolveProgramType } from '../lib/loyalty/program-type.js'
 
@@ -53,10 +53,17 @@ describe('tipos de tarjeta', () => {
     expect(cardTypeOf('gift')).toBe('gift')
     expect(isMoneyType('gift') && isMoneyType('cashback') && !isMoneyType('stamps') && !isMoneyType('coupon')).toBe(true)
   })
-  it('la tarjeta de regalo no se inscribe desde la página pública', () => {
+  it('la tarjeta de regalo no se inscribe desde la página pública; el descuento según su regla', () => {
     expect(allowsPublicEnrollment('stamps')).toBe(true)
     expect(allowsPublicEnrollment(null)).toBe(true)
     expect(allowsPublicEnrollment('gift')).toBe(false)
+    expect(allowsPublicEnrollment('discount', { percentBp: 1000 })).toBe(true)
+    expect(allowsPublicEnrollment('discount', { percentBp: 1000, enrollment: 'staff' })).toBe(false)
+    expect(issuedByStaff('gift')).toBe(true)
+    expect(issuedByStaff('discount', { enrollment: 'staff' })).toBe(true)
+    expect(issuedByStaff('discount', {})).toBe(false)
+    expect(issuedByStaff('coupon')).toBe(false)
+    expect([...IMPLEMENTED_CARD_TYPES].sort()).toEqual(['cashback', 'coupon', 'discount', 'gift', 'stamps'])
   })
   it('reglas: sellos sin reglas, regalo con topes por defecto, tipos no construidos rechazados', () => {
     expect(validateTypeConfig('stamps', { loQueSea: 1 })).toEqual({ ok: true, config: {} })
@@ -64,7 +71,6 @@ describe('tipos de tarjeta', () => {
     expect(validateTypeConfig('gift', { maxOperationCents: 100000, allowTopUp: false })).toEqual({ ok: true, config: { maxOperationCents: 100000, allowTopUp: false } })
     expect(validateTypeConfig('gift', { maxOperationCents: 5 }).ok).toBe(false)
     expect(validateTypeConfig('gift', { maxOperationCents: 1.5 }).ok).toBe(false)
-    expect(validateTypeConfig('discount', {}).ok).toBe(false)
     expect(giftConfigOf({ maxOperationCents: 'x' })).toEqual({ maxOperationCents: 500000, allowTopUp: true })
   })
   it('el programa acepta el tipo y lo deja opcional (programas existentes siguen igual)', () => {
@@ -234,5 +240,41 @@ describe('cupón', () => {
   it('el programa de cupón se crea sin sellos ni meta', () => {
     const r = resolveProgramType(null, { welcomePoints: 2, rewardThreshold: 5, cardType: 'coupon', typeConfig: { description: 'Postre gratis' } })
     expect(r).toMatchObject({ ok: true, cardType: 'coupon', welcomePoints: 0, rewardThreshold: null, typeConfig: { description: 'Postre gratis', uses: 1 } })
+  })
+})
+
+describe('descuento', () => {
+  const MX = 'America/Mexico_City'
+  it('reglas: % obligatorio; condición opcional (60); vigencia como el cupón; quién la entrega', () => {
+    expect(validateTypeConfig('discount', { percentBp: 1000 })).toEqual({ ok: true, config: { percentBp: 1000, conditions: '', validity: { mode: 'none' }, enrollment: 'public' } })
+    for (const bad of [{}, { percentBp: 0 }, { percentBp: 10001 }, { percentBp: 1000, conditions: 'x'.repeat(61) }, { percentBp: 1000, enrollment: 'otro' }, { percentBp: 1000, validity: { mode: 'days', days: 0 } }]) {
+      expect(validateTypeConfig('discount', bad).ok, JSON.stringify(bad)).toBe(false)
+    }
+    expect(validateTypeConfig('discount', { percentBp: 1500, conditions: ' en bebidas ', enrollment: 'staff', validity: { mode: 'until', until: '2027-06-30' } }))
+      .toEqual({ ok: true, config: { percentBp: 1500, conditions: 'en bebidas', enrollment: 'staff', validity: { mode: 'until', until: '2027-06-30' } } })
+  })
+  it('texto, ahorro hacia abajo y vencimiento', () => {
+    expect(discountText(discountConfigOf({ percentBp: 1000 }))).toBe('10 % de descuento')
+    expect(discountText(discountConfigOf({ percentBp: 1250, conditions: 'en bebidas' }))).toBe('12.5 % de descuento en bebidas')
+    expect(discountSavings(20000, 1000)).toBe(2000)
+    expect(discountSavings(999, 1250)).toBe(124) // 124.875 -> 124: nunca más del porcentaje
+    expect(discountExpired({ expiresAt: null })).toBe(false)
+    expect(discountExpired({ expiresAt: '2020-01-01T00:00:00Z' })).toBe(true)
+    expect(validityEnded({ mode: 'until', until: '2020-01-31' }, new Date(), MX)).toBe(true)
+    expect(validityEnded({ mode: 'days', days: 1 }, new Date(), MX)).toBe(false)
+  })
+  it('avisos y variables propios; las de otros tipos no dejan texto suelto', () => {
+    const n = resolveNotifications({}, 'discount')
+    expect([n.earn.enabled, n.prize.enabled, n.redeem.enabled]).toEqual([false, false, false])
+    const ctx = { customerName: 'luis', businessName: 'Xalli', points: 0, cardType: 'discount', discountText: '10 % de descuento en bebidas', expiresText: null }
+    expect(renderNotification(n.inactive.message, ctx)).toBe('Luis, recuerda que tienes 10 % de descuento en bebidas en Xalli.')
+    expect(renderNotification('{descuento} {vence}{saldo}{cupon}{faltan}', ctx)).toBe('10 % de descuento en bebidas sin fecha de vencimiento')
+    expect(varsFor('discount').map((v) => v.key)).toEqual(['{nombre}', '{negocio}', '{descuento}', '{vence}'])
+    expect(publicCardCopy('discount').use).toBe('Muéstrala en caja para recibir tu descuento.')
+  })
+  it('el programa de descuento se crea sin sellos ni meta', () => {
+    expect(resolveProgramType(null, { welcomePoints: 1, rewardThreshold: 3, cardType: 'discount', typeConfig: { percentBp: 1000 } }))
+      .toMatchObject({ ok: true, cardType: 'discount', welcomePoints: 0, rewardThreshold: null, typeConfig: { percentBp: 1000, enrollment: 'public' } })
+    expect(resolveProgramType(null, { welcomePoints: 1, cardType: 'discount' })).toMatchObject({ ok: false, status: 400 })
   })
 })

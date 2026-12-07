@@ -19,7 +19,7 @@ import { db, loyaltyPrograms, loyaltyCards, loyaltyTransactions, loyaltyCampaign
 import { eq, and, sql, gt, isNull, inArray, desc } from 'drizzle-orm'
 import crypto from 'node:crypto'
 import { HANDOFF_TTL_MS, handoffStatus, handoffBlockedReason } from '../lib/loyalty/card-handoff.js'
-import { loyaltyProgramSchema, loyaltyScanSchema, loyaltyRedeemSchema, loyaltyAdjustSchema, loyaltyCampaignSchema, normalizeMxPhone, normalizeMemberCode, cardTypeOf, isMoneyType, giftConfigOf, cashbackConfigOf, couponConfigOf, couponState, loyaltyVoidSchema, formatMoney } from '@storehub/schemas'
+import { loyaltyProgramSchema, loyaltyScanSchema, loyaltyRedeemSchema, loyaltyAdjustSchema, loyaltyCampaignSchema, normalizeMxPhone, normalizeMemberCode, cardTypeOf, isMoneyType, giftConfigOf, cashbackConfigOf, couponConfigOf, couponState, discountConfigOf, discountExpired, discountText, loyaltyVoidSchema, formatMoney } from '@storehub/schemas'
 import { adjustBalance } from '../lib/loyalty/movements.js'
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission } from '../middleware/permissions.js'
@@ -37,8 +37,10 @@ function passLookChanged(
   after: { name: string; rewardThreshold: number | null; rewardDescription: string | null; branding: unknown; cardType?: string; typeConfig?: unknown },
 ): boolean {
   if (!before) return false
-  // The cashback percent is printed on the pass (the other rules of a type are not).
+  // Rules printed on the pass: the cashback percent; the discount percent and its condition; the coupon offer.
   if (after.cardType === 'cashback' && cashbackConfigOf(before.typeConfig).percentBp !== cashbackConfigOf(after.typeConfig).percentBp) return true
+  if (after.cardType === 'discount' && discountText(discountConfigOf(before.typeConfig)) !== discountText(discountConfigOf(after.typeConfig))) return true
+  if (after.cardType === 'coupon' && couponConfigOf(before.typeConfig).description !== couponConfigOf(after.typeConfig).description) return true
   return before.name !== after.name
     || before.rewardThreshold !== after.rewardThreshold
     || before.rewardDescription !== after.rewardDescription
@@ -524,7 +526,7 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
         // A purchase registered minutes ago is shown to the cashier (the same purchase twice is the usual slip).
         const [recent] = await tx.select({ createdAt: loyaltyTransactions.createdAt, type: loyaltyTransactions.type, amountCents: loyaltyTransactions.amountCents, purchaseCents: loyaltyTransactions.purchaseCents })
           .from(loyaltyTransactions)
-          .where(and(eq(loyaltyTransactions.cardId, card.id), gt(loyaltyTransactions.createdAt, new Date(now.getTime() - 10 * 60_000)), inArray(loyaltyTransactions.type, ['cashback', 'spend'])))
+          .where(and(eq(loyaltyTransactions.cardId, card.id), gt(loyaltyTransactions.createdAt, new Date(now.getTime() - 10 * 60_000)), inArray(loyaltyTransactions.type, ['cashback', 'spend', 'discount_use'])))
           .orderBy(desc(loyaltyTransactions.createdAt)).limit(1)
         return {
           status: 200,
@@ -534,7 +536,9 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
             programName: program.name,
             needsInput: true,
             canSpend: parsed.data.via === 'qr' && !isUuid && !!code,
-            config: cardTypeOf(program.cardType) === 'cashback' ? cashbackConfigOf(program.typeConfig) : cardTypeOf(program.cardType) === 'coupon' ? couponConfigOf(program.typeConfig) : giftConfigOf(program.typeConfig),
+            config: cardTypeOf(program.cardType) === 'cashback' ? cashbackConfigOf(program.typeConfig) : cardTypeOf(program.cardType) === 'coupon' ? couponConfigOf(program.typeConfig)
+              : cardTypeOf(program.cardType) === 'discount' ? discountConfigOf(program.typeConfig) : giftConfigOf(program.typeConfig),
+            ...(cardTypeOf(program.cardType) === 'discount' ? { discountExpired: discountExpired(card, now) } : {}),
             ...(cardTypeOf(program.cardType) === 'coupon' ? { couponState: couponState(card, now) } : {}),
             recent: recent ?? null,
           },

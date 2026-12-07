@@ -214,3 +214,30 @@ export async function reverseCouponUse(tx: Tx, card: Card, original: LedgerRow, 
   })
   return { ok: true, updated, txId: row.id }
 }
+
+// ─── Discount movements ──────────────────────────────────────────────────────
+// A discount card holds no value: a use only records that the cashier gave the discount (visits, last visit, reports).
+// Ledger row: type discount_use, points 0. When the cashier typed the purchase total: purchase_cents = that total and
+// amount_cents = the discount given (rounded down). NOTE: for discount_use, amount_cents is NOT a balance movement
+// (balance_after_cents stays null and the card's balance_cents is never touched).
+
+/** Record one use of a discount card. Refuses when the card expired at `now`. */
+export async function useDiscount(tx: Tx, card: Card, o: { userId: string; requestId?: string | null; percentBp: number; note: string; purchaseCents?: number | null; now?: Date }): Promise<{ ok: true; updated: Card; txId: string; savingsCents: number | null } | { ok: false; reason: 'expired' }> {
+  const now = o.now ?? new Date()
+  if (card.expiresAt && card.expiresAt.getTime() < now.getTime()) return { ok: false, reason: 'expired' }
+  const savings = o.purchaseCents ? Math.floor((o.purchaseCents * o.percentBp) / 10_000) : null
+  const [updated] = await tx.update(loyaltyCards).set({
+    totalVisits: sql`${loyaltyCards.totalVisits} + 1`,
+    lastScanAt: sql`greatest(${loyaltyCards.lastScanAt}, ${now.toISOString()}::timestamp)`,
+  }).where(eq(loyaltyCards.id, card.id)).returning()
+  const [row] = await tx.insert(loyaltyTransactions).values({
+    tenantId: card.tenantId, cardId: card.id, type: 'discount_use', points: 0, balanceAfter: updated.points,
+    purchaseCents: o.purchaseCents ?? null, amountCents: savings,
+    performedBy: o.userId, note: o.note, requestId: o.requestId ?? null, createdAt: sql`clock_timestamp()`,
+  }).returning({ id: loyaltyTransactions.id })
+  await tx.insert(auditLog).values({
+    tenantId: card.tenantId, userId: o.userId, eventType: 'loyalty_discount_use', entityType: 'loyalty_card', entityId: card.id,
+    payload: { txId: row.id, requestId: o.requestId ?? null, percentBp: o.percentBp, purchaseCents: o.purchaseCents ?? null, savingsCents: savings },
+  })
+  return { ok: true, updated, txId: row.id, savingsCents: savings }
+}
