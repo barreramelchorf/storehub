@@ -15,6 +15,8 @@ export const JOBS = {
   programRefresh: 'loyalty-program-refresh',
   // Ask Google which cards are really on Android (display only; backfills cards from before migration 0037).
   googleReconcile: 'loyalty-google-reconcile',
+  // Landing demo: void demo cards after 24 h and delete the old ones (lib/loyalty/demo-expire.ts).
+  demoExpire: 'loyalty-demo-expire',
 } as const
 
 export const QUEUES: QueueDefinition[] = [
@@ -23,4 +25,5 @@ export const QUEUES: QueueDefinition[] = [
   { name: JOBS.campaignSend, retryLimit: 10, retryDelaySeconds: 15, heartbeatSeconds: 60, expireInSeconds: 6 * 3600 },
   { name: JOBS.programRefresh, retryLimit: 3, retryDelaySeconds: 30, heartbeatSeconds: 60, expireInSeconds: 3600 },
   { name: JOBS.googleReconcile, retryLimit: 0, heartbeatSeconds: 60, expireInSeconds: 3600 },
+  { name: JOBS.demoExpire, retryLimit: 0, heartbeatSeconds: 60, expireInSeconds: 1800 },
 ]

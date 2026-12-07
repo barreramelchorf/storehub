@@ -61,7 +61,7 @@ export async function runNoticesTick(opts: { enqueue: (job: NoticeJob) => Promis
       const rows = (await db.execute(sql`
         select c.id, ${reachable()} as installed
         from loyalty_cards c
-        where c.program_id = ${p.id} and c.status = 'active' and c.birth_date is not null and (${match})
+        where c.program_id = ${p.id} and c.status = 'active' and c.demo_expires_at is null and c.birth_date is not null and (${match})
           and not exists (select 1 from loyalty_notice_log l where l.card_id = c.id and l.kind = 'birthday' and l.period = ${period})`)) as unknown as Array<{ id: string; installed: boolean }>
       for (const r of rows) {
         const logId = await record(p, r.id, 'birthday', period, r.installed)
@@ -76,7 +76,7 @@ export async function runNoticesTick(opts: { enqueue: (job: NoticeJob) => Promis
           ${reachable()} as installed,
           to_char((coalesce(c.last_scan_at, c.created_at) at time zone 'UTC') at time zone ${NOTICE_TIME_ZONE}, 'YYYY-MM-DD') as period
         from loyalty_cards c
-        where c.program_id = ${p.id} and c.status = 'active'
+        where c.program_id = ${p.id} and c.status = 'active' and c.demo_expires_at is null
           and coalesce(c.last_scan_at, c.created_at) <= (now() at time zone 'UTC') - make_interval(days => ${settings.inactive.days})
           and not exists (
             select 1 from loyalty_notice_log l where l.card_id = c.id and l.kind = 'inactive'

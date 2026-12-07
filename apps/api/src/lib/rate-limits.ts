@@ -125,3 +125,52 @@ export function ipLimitHook(limiter: WindowLimiter) {
     })
   }
 }
+
+/**
+ * Landing demo (routes/loyalty-demo.ts), per client IP. Creating a card is stricter than real enrollment per hour
+ * and all demo routes are capped further by per-card and global limits in lib/loyalty/demo-logic.ts (those hold across
+ * API replicas, because they are counted in the database).
+ */
+// The max values can be raised by environment for local e2e runs (docker-compose.yml); production uses these defaults.
+const envInt = (name: string, fallback: number) => {
+  const n = Number(process.env[name])
+  return Number.isInteger(n) && n > 0 ? n : fallback
+}
+export const DEMO_CREATE_IP_LIMIT = { max: envInt('DEMO_CREATE_IP_MAX', 20), timeWindow: '1 hour' } as const
+export const DEMO_ACTION_IP_LIMIT = { max: envInt('DEMO_ACTION_IP_MAX', 120), timeWindow: '1 hour' } as const
+/** Status polling by the page (every few seconds while the visitor installs the card). */
+export const DEMO_STATUS_IP_LIMIT = { max: envInt('DEMO_STATUS_IP_MAX', 600), timeWindow: '1 hour' } as const
+
+/**
+ * Rate-limit key of a client address. IPv4 as is. IPv6: the /64 prefix, because one connection usually owns a whole /64
+ * (millions of addresses) and counting each address alone would make the limit meaningless. IPv4-mapped IPv6
+ * (::ffff:1.2.3.4) counts as that IPv4; a zone id (fe80::1%eth0) is ignored.
+ */
+export function ipLimitKey(ip: string): string {
+  let a = String(ip ?? '').trim().toLowerCase()
+  const zone = a.indexOf('%')
+  if (zone >= 0) a = a.slice(0, zone)
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(a)
+  if (mapped) return mapped[1]
+  if (!a.includes(':')) return a
+  // Expand "::" so the first four groups are always the same four positions.
+  let head: string[]
+  let tail: string[] = []
+  if (a.includes('::')) {
+    const [h, t] = a.split('::')
+    head = h ? h.split(':') : []
+    tail = t ? t.split(':') : []
+    while (head.length + tail.length < 8) tail.unshift('0')
+  } else {
+    head = a.split(':')
+  }
+  const groups = [...head, ...tail].slice(0, 4).map((g) => g.replace(/^0+(?=.)/, '') || '0')
+  while (groups.length < 4) groups.push('0')
+  return `${groups.join(':')}::/64`
+}
+
+/** keyGenerator for the demo routes: same limiter plugin as the rest of the API, counting IPv6 by /64. */
+export const demoIpKey = (request: Pick<FastifyRequest, 'ip'>) => ipLimitKey(request.ip)
+export const DEMO_CREATE_RATE = { ...DEMO_CREATE_IP_LIMIT, keyGenerator: demoIpKey }
+export const DEMO_ACTION_RATE = { ...DEMO_ACTION_IP_LIMIT, keyGenerator: demoIpKey }
+export const DEMO_STATUS_RATE = { ...DEMO_STATUS_IP_LIMIT, keyGenerator: demoIpKey }

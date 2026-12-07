@@ -16,6 +16,7 @@ export function appleInstalledSql(): SQL {
 
 /** SQL: a campaign / program re-issue can reach the card on some platform. */
 export function reachableSql(googleConfigured = !!getGoogleConfig()): SQL {
-  return sql`(${appleInstalledSql()} or ${googleMaybeInstalledSql(googleConfigured)})`
+  // Landing demo cards (demo_expires_at set) never receive campaigns or re-issues: they only move with their own visit/redeem.
+  return sql`(${loyaltyCards.demoExpiresAt} is null and (${appleInstalledSql()} or ${googleMaybeInstalledSql(googleConfigured)}))`
 }
 

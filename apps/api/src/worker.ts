@@ -5,12 +5,14 @@
  *  - scheduled loyalty notices (birthday, last visit) — see .kiro/specs/loyalty-scheduled-notices.md;
  *  - campaign broadcasts and program re-issues (queued by the API) — lib/loyalty/campaigns.ts;
  *  - Google Wallet install reconcile (hourly) — lib/loyalty/google-reconcile.ts.
+ *  - Landing demo cards: void after 24 h, delete later (every 10 minutes) — lib/loyalty/demo-expire.ts.
  */
 import { createPgBossQueue } from './lib/jobs/queue.js'
 import { JOBS, QUEUES } from './lib/jobs/definitions.js'
 import { runNoticesTick, deliverNotice, type NoticeJob } from './lib/loyalty/scheduled-notices.js'
 import { processCampaign, failCampaign, refreshProgramCards } from './lib/loyalty/campaigns.js'
 import { reconcileGoogleInstalls } from './lib/loyalty/google-reconcile.js'
+import { expireDemoCards } from './lib/loyalty/demo-expire.js'
 
 const log = (msg: string, extra: Record<string, unknown> = {}) => console.log(JSON.stringify({ time: new Date().toISOString(), msg, ...extra }))
 
@@ -48,8 +50,12 @@ await queue.work<{ programId: string }>(JOBS.programRefresh, async ({ programId 
 await queue.work<Record<string, never>>(JOBS.googleReconcile, async () => {
   await reconcileGoogleInstalls({ log, shouldStop })
 })
+await queue.work<Record<string, never>>(JOBS.demoExpire, async () => {
+  await expireDemoCards({ log, shouldStop })
+})
 await queue.schedule(JOBS.noticesTick, process.env.LOYALTY_NOTICES_CRON ?? '*/15 * * * *')
 await queue.schedule(JOBS.googleReconcile, process.env.LOYALTY_GOOGLE_RECONCILE_CRON ?? '7 * * * *')
+await queue.schedule(JOBS.demoExpire, process.env.LOYALTY_DEMO_EXPIRE_CRON ?? '*/10 * * * *')
 // First reconcile right away (backfill after migration 0037 without waiting for the hour).
 await queue.send(JOBS.googleReconcile, {})
 log('worker started', { jobs: QUEUES.map((q) => q.name) })

@@ -158,7 +158,8 @@ export function buildObjectPayload(
     id: objectId(issuerId, data.cardId),
     classId: classId(issuerId, programId),
     state: data.voided ? 'EXPIRED' : 'ACTIVE',
-    accountName: data.customerName,
+    // Expired demo card: null clears the name in Google (a PATCH merges, so omitting it would keep it).
+    accountName: data.redacted ? null : data.customerName,
     // Shown as "Member ID" in the card details: the same short code as under the QR.
     accountId: data.memberCode,
     loyaltyPoints,
@@ -168,7 +169,7 @@ export function buildObjectPayload(
     barcode: { type: 'QR_CODE', value: data.memberCode, alternateText: data.memberCode },
     ...(heroImage ? { heroImage } : {}),
     ...(textModulesData.length > 0 ? { textModulesData } : {}),
-    ...(messages.length > 0 ? { messages } : {}),
+    ...(data.redacted ? { messages: null } : messages.length > 0 ? { messages } : {}),
   }
 }
 

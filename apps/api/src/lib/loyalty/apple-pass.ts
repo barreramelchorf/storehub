@@ -41,6 +41,11 @@ export const PLACEHOLDER_PNG = Buffer.from(
  * notify it (a "—" reached a real iPhone, 2026-12-02). The field then first appears WITH the
  * notice of the first visit, which is the notification we want.
  */
+/** "Miembro" back field with the customer's name. None on the last pass of an expired demo card (no personal data left). */
+export function memberBackField(data: Pick<PassData, 'customerName' | 'redacted'>) {
+  return data.redacted ? null : { key: 'member', label: 'Miembro', value: data.customerName }
+}
+
 export function noticeBackField(lastNotice: string | null | undefined) {
   if (!lastNotice || lastNotice.trim().length === 0) return null
   return { key: 'notice', label: 'Último aviso', value: lastNotice, changeMessage: '%@' }
@@ -104,6 +109,8 @@ export async function buildApplePass(data: PassData): Promise<Buffer> {
       logoText: data.businessName,
       // Voided pass (card revoked) → Wallet marks it invalid.
       ...(data.voided ? { voided: true } : {}),
+      // Landing demo cards only: Wallet marks the pass expired by itself, even if the phone never reconnects.
+      ...(data.expiresAt ? { expirationDate: data.expiresAt.toISOString() } : {}),
     },
   )
 
@@ -154,11 +161,8 @@ export async function buildApplePass(data: PassData): Promise<Buffer> {
       value: `${data.rewardDescription ?? 'Recompensa'} (${data.rewardThreshold} ${unit})`,
     })
   }
-  pass.backFields.push({
-    key: 'member',
-    label: 'Miembro',
-    value: data.customerName,
-  })
+  const member = memberBackField(data)
+  if (member) pass.backFields.push(member)
   pass.backFields.push({
     key: 'program',
     label: 'Programa',

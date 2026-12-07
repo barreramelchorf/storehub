@@ -21,6 +21,10 @@ export interface AppResourcesArgs {
   nextPublicApiUrl?: string;
   /** Max ms the "Agregar a Wallet" button shows "Preparando…" (web WALLET_PENDING_MS). Unset = web default. */
   walletPendingMs?: number;
+  /** Landing page WhatsApp number (web LANDING_WHATSAPP). Unset or empty = the page shows no WhatsApp button. */
+  landingWhatsapp?: string;
+  /** Slug of the landing demo store (API DEMO_TENANT_SLUG). */
+  demoTenantSlug?: string;
   platformApiKey: pulumi.Input<string>;
   // worker is optional: falls back to the API's resources.
   containers: { api: { resources: any }; web: { resources: any }; migrate: { resources: any }; worker?: { resources: any } };
@@ -95,6 +99,7 @@ export function createAppResources(args: AppResourcesArgs) {
       // Point terminal simulator — controlled per-stack via config (pointMock)
       POINT_MOCK: args.pointMock ? "true" : "false",
       DEFAULT_TENANT_SLUG: args.defaultTenantSlug ?? "",
+      DEMO_TENANT_SLUG: args.demoTenantSlug ?? "demo-storehub",
       PORT: "3001",
       // Loyalty / Wallet non-secret config (IDs, names, tuning). Empty string
       // when unset → config.ts treats empty as "not configured" and degrades.
@@ -229,6 +234,7 @@ export function createAppResources(args: AppResourcesArgs) {
               { name: "NEXT_PUBLIC_API_URL", value: args.nextPublicApiUrl ?? "" },
               // Read by the server at request time (not inlined at build), so each stack can set its own value.
               ...(args.walletPendingMs !== undefined ? [{ name: "WALLET_PENDING_MS", value: String(args.walletPendingMs) }] : []),
+              ...(args.landingWhatsapp ? [{ name: "LANDING_WHATSAPP", value: args.landingWhatsapp }] : []),
               { name: "NEXT_PUBLIC_DOMAIN_MAP", value: (args.customDomains ?? []).map(cd => `${cd.host}=${cd.tenantSlug}`).join(',') },
               { name: "NEXT_PUBLIC_PLATFORM_HOST", value: args.ingressHost ?? `storehub.${args.platformDomain}` },
               { name: "HOSTNAME", value: "0.0.0.0" },

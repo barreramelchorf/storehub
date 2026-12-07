@@ -66,6 +66,9 @@ const app = createAppResources({
   ghcrToken,
   nextPublicApiUrl: config.get("nextPublicApiUrl") ?? "",
   walletPendingMs: config.getNumber("walletPendingMs"),
+  // Landing (.kiro/specs/landing.md): WhatsApp number shown on the page (unset = no button) and the demo store slug.
+  landingWhatsapp: config.get("landingWhatsapp"),
+  demoTenantSlug: config.get("demoTenantSlug") ?? "demo-storehub",
   platformApiKey: config.requireSecret("platformApiKey"),
   defaultTenantSlug: config.get("defaultTenantSlug") ?? "",
   resendApiKey: config.getSecret("resendApiKey"),

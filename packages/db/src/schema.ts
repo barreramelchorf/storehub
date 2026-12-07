@@ -329,6 +329,10 @@ export const loyaltyCards = pgTable('loyalty_cards', {
   // New cards: false / now() (no Google object can exist yet). Rows from before 0037 keep NULL = not checked.
   googleHasUsers: boolean('google_has_users').default(false),
   googleCheckedAt: timestamp('google_checked_at').defaultNow(),
+  // Landing demo (migration 0040): NULL on real cards. A demo card expires at demo_expires_at; demo_token_hash is the
+  // SHA-256 of the token that proves the card belongs to the visitor's browser. See .kiro/specs/landing.md.
+  demoExpiresAt: timestamp('demo_expires_at'),
+  demoTokenHash: text('demo_token_hash'),
   createdAt: timestamp('created_at').notNull().defaultNow(),
 }, (t) => [
   index('loyalty_cards_tenant_idx').on(t.tenantId),
