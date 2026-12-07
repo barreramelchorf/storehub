@@ -169,6 +169,10 @@ describe('logo: guardar en la tienda (Configuración)', () => {
     expect(await storeLogo()).toBeUndefined()
     expect((await putSettings({ logoUrl: mine.body.url })).status).toBe(200)
     await putSettings({ logoUrl: null })
+    // Our path on another host is saved as the relative path (the store page never points elsewhere).
+    expect((await putSettings({ logoUrl: `https://otro.example${mine.body.url}` })).status).toBe(200)
+    expect(await storeLogo()).toBe(mine.body.url)
+    await putSettings({ logoUrl: null })
   })
   it('un cajero no puede cambiar la configuración (ni el logo)', async () => {
     const cur = await settings().get('/api/admin/settings')
