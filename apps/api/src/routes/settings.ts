@@ -5,7 +5,7 @@ import { authenticate } from '../middleware/auth.js'
 import { requirePermission } from '../middleware/permissions.js'
 import { managedLogoProblem } from '../lib/branding/logo-store.js'
 import { onStoreLogoChanged, pruneLogosSafely } from '../lib/branding/logo-events.js'
-import { parseManagedLogoUrl } from '../lib/branding/logo-image.js'
+import { parseManagedLogoUrl, logoFileUrl } from '../lib/branding/logo-image.js'
 
 export async function settingsRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate)
@@ -45,7 +45,10 @@ export async function settingsRoutes(app: FastifyInstance) {
           if (!parseManagedLogoUrl(incomingLogo)) return { error: 'El logo debe subirse desde el panel (Configuración → Logo de la tienda).' }
           const problem = await managedLogoProblem(incomingLogo, tenantId)
           if (problem) return { error: problem }
-          nextLogo = incomingLogo
+          // Always store the relative path: an absolute URL with our path on another host would
+          // otherwise reach the store page <img> as it is.
+          const m = parseManagedLogoUrl(incomingLogo)!
+          nextLogo = logoFileUrl(m.tenantId, m.hash, 'master')
         }
         const { logoUrl: _ignored, ...branding } = (config.branding ?? {}) as Record<string, unknown>
         updates.config = { ...config, ...(Object.keys(branding).length > 0 || nextLogo ? { branding: { ...branding, ...(nextLogo ? { logoUrl: nextLogo } : {}) } } : {}) }
