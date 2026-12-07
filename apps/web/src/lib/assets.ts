@@ -6,7 +6,7 @@
  */
 export function assetUrl(url: string | null | undefined): string {
   if (!url) return ''
-  if (/^https?:\/\//i.test(url)) return url
+  if (/^(https?:\/\/|blob:|data:)/i.test(url)) return url // blob:/data: = a picture still in the browser (cropper preview)
   const base = process.env.NEXT_PUBLIC_API_URL ?? ''
   return `${base}${url.startsWith('/') ? '' : '/'}${url}`
 }
