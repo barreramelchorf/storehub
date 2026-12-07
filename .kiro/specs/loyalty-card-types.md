@@ -1,6 +1,6 @@
 # Tipos de tarjeta de lealtad (cupón, cashback, regalo, descuento)
 
-Estado: **PROPUESTA, esperando decisiones de Fernando (sección 9). No hay código todavía.** Fecha: 2026-12-06.
+Estado: **decisiones cerradas (sección 10). Parte 1 (base + regalo) construida, en revisión** (2026-12-06). Partes 2 a 6 pendientes.
 Rama: `feat/loyalty-card-types`. Origen: gap G1 de `analisis-loyalty-vs-woncards.md` (sección 1.1).
 
 ## 1. Alcance
@@ -129,7 +129,7 @@ Acción "Aplicar a tarjetas ya emitidas" (`loyalty.manage`):
 
 ### Apple (verificado en la guía oficial)
 La guía de creación de pases de Apple define el estilo `storeCard` para "tarjetas de lealtad, de descuento, de puntos y **de regalo**", y pide mostrar el saldo en el pase cuando la cuenta lo tiene; `coupon` es para cupones y ofertas especiales (borde perforado e imagen strip); `generic` para lo que no encaja. Fuente: [Pass Design and Creation, Apple](https://developer.apple.com/library/archive/documentation/UserExperience/Conceptual/PassKit_PG/Creating.html).
-**Propuesta:** `storeCard` para los cinco tipos (un solo constructor, la misma lógica de web service, `voided`, `expirationDate`). El estilo `coupon` es más fiel al cupón pero añade otro diseño que mantener; se deja como mejora (D1). Campo de saldo: `currencyCode: 'MXN'` y `changeMessage` con `%@` en el mismo patrón que el contador de puntos (a confirmar contra el *PassKit Package Format Reference* al construir; no lo verifiqué en esta sesión).
+**Propuesta:** `storeCard` para los cinco tipos (un solo constructor, la misma lógica de web service, `voided`, `expirationDate`). El estilo `coupon` es más fiel al cupón pero añade otro diseño que mantener; se deja como mejora (D1). Campo de saldo (construido): texto (`$1,250.50`) en el campo principal `balance`, sin `currencyCode` ni `changeMessage`; los avisos de movimiento van por el campo "Último aviso" como los demás (un `changeMessage` sobre el valor muestra el aviso genérico en iOS).
 Regla de producción: **no se agrega ningún campo con valor de relleno** y no se toca el pase de sellos. Los pases de tipos nuevos nacen con su contenido completo; los pases de sellos ya instalados no cambian. Prueba obligatoria: el `pass.json` de una tarjeta de sellos es idéntico antes y después del cambio (snapshot).
 
 ### Google (verificado en la documentación oficial)
@@ -243,3 +243,13 @@ Hasta que respondas no escribo código.
 D1 `storeCard` + `LoyaltyClass` para todos. D2 vencimiento opcional, default sin vencimiento, editable con advertencia (4.6). D3 **no se toca el POS** (caso 30). D4 solo `loyalty.manage` carga y revierte. D5 el dinero de regalo/cashback queda fuera del arqueo y de ventas en esta fase: aviso fijo en el panel de esos programas, sin cambios en caja. D6 sin cambio (add-on sobre lealtad). D7 cashback inmediato. D8 topes $5,000 regalo y $2,000 cashback. D9 regalo sin correo permitido. D10 orden de partes de la sección 8.
 
 P1 la recarga renueva la vigencia de toda la tarjeta. P2 diseño de 4.6 (mínimo hoy + 30 días con aviso a los pases; botón rojo para saltarlo bajo responsabilidad del negocio). Formatos de uso: solo POS, solo lealtad, lealtad + POS; esta fase es solo lealtad y lo pendiente del POS está en `TECH_DEBT.md`.
+
+## 11. Parte 1 construida (2026-12-06)
+
+Hecho: migraciones 0040 (valores del enum) y 0041 (columnas), tipo de programa (se elige al crear y no cambia: más estricto que
+"mientras no haya tarjetas"), libro con dinero, `movements.ts` (`loadBalance`, `spendBalance`, `adjustBalance`, `reverseMovement`),
+rutas en `routes/loyalty-balance.ts`, escaneo de solo lectura para tipos distintos de sellos, vender/recargar/ajustar/revertir/anular con
+saldo, borrado bloqueado, pases Apple y Google con saldo, avisos por tipo, pantallas del panel y del escáner.
+Solo `stamps` y `gift` se pueden crear (`IMPLEMENTED_CARD_TYPES`); la base de datos ya acepta los cinco. Columnas `uses_left` y `expires_at`
+ya existen pero ninguna parte las usa todavía (cupón, descuento y vencimiento).
+Ajuste respecto al diseño: la operación de gasto no usa `purchase_cents` ni `parent_tx_id` (llegan con cashback, parte 2).

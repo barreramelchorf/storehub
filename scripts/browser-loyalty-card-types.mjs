@@ -1,0 +1,473 @@
+// Browser pass for the loyalty card types (gift card), against the local Docker Compose stack with the PRODUCTION web image.
+// Until the shared browser suite (apps/web/e2e-browser) exists, this is the headless script AGENTS.md accepts.
+//
+//   npm i --prefix /tmp/pptr puppeteer-core qrcode            # once, outside the repo
+//   docker build -f docker/web.Dockerfile --target production -t storehub-tipos-web-prod .
+//   docker run -d --name storehub-tipos-web-prod --network storehub-tipos_default -p 43215:3000 \
+//     -e API_URL=http://api:3001 -e NEXT_PUBLIC_API_URL=http://demo-cafe.localhost:43212 storehub-tipos-web-prod
+//   node scripts/browser-loyalty-card-types.mjs
+// In real deployments the ingress sends /api/* to the API and the rest to the web. Locally the script starts that small
+// proxy itself on :43214 (-> web :43215, API :43212), so the browser talks to one origin like in production.
+//
+// It creates its own store (slug e2e-ui-*, users @e2e-ui.invalid, cards @loyalty-test.invalid), drives the real UI, and deletes
+// the store at the end. Refuses to run against anything but localhost. The QR is read from a fake camera (a .y4m video of the
+// card's QR), so the real scanner code path is exercised.
+import { createRequire } from 'node:module'
+import { writeFileSync, mkdirSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import http from 'node:http'
+
+const require = createRequire(`${process.env.PPTR_DIR ?? '/tmp/pptr'}/`)
+const puppeteer = require('puppeteer-core')
+const QRCode = require('qrcode')
+
+const WEB = process.env.WEB_URL ?? 'http://localhost:43214'
+const WEB_UPSTREAM = Number(process.env.WEB_UPSTREAM_PORT ?? 43215)
+const API = process.env.API_URL ?? 'http://localhost:43212'
+const PG = process.env.PG_CONTAINER ?? 'storehub-tipos-postgres-1'
+const CHROME = process.env.CHROME_PATH ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+const PLATFORM_KEY = process.env.PLATFORM_API_KEY ?? 'dev-platform-key-not-a-secret'
+const SHOTS = process.env.SHOTS_DIR ?? '/tmp/tipos-shots'
+for (const u of [WEB, API]) if (!['localhost', '127.0.0.1'].includes(new URL(u).hostname)) throw new Error('Only localhost')
+mkdirSync(SHOTS, { recursive: true })
+
+function startProxy() {
+  const apiPort = Number(new URL(API).port)
+  const port = Number(new URL(WEB).port)
+  return new Promise((resolve) => {
+    const srv = http.createServer((req, resp) => {
+      const toApi = req.url.startsWith('/api/')
+      const up = http.request({ host: '127.0.0.1', port: toApi ? apiPort : WEB_UPSTREAM, method: req.method, path: req.url, headers: req.headers }, (r) => { resp.writeHead(r.statusCode, r.headers); r.pipe(resp) })
+      up.on('error', () => { resp.statusCode = 502; resp.end() })
+      req.pipe(up)
+    })
+    srv.listen(port, '127.0.0.1', () => resolve(srv))
+  })
+}
+
+const PASSWORD = 'E2e-Test-Pass1!'
+const slug = `e2e-ui-${Date.now().toString(36)}`
+const adminEmail = `admin@${slug}.invalid`
+const cashierEmail = `cashier@${slug}.invalid`
+const results = []
+let currentName = ''
+let activePage = null
+
+// ─── Small helpers ──────────────────────────────────────────────────────────
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+async function api(method, path, { token, body, platform } = {}) {
+  const res = await fetch(`${API}${path}`, {
+    method,
+    headers: { 'content-type': 'application/json', 'x-tenant-slug': slug, ...(token ? { authorization: `Bearer ${token}` } : {}), ...(platform ? { 'x-platform-key': PLATFORM_KEY } : {}) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  const text = await res.text()
+  let json = null
+  try { json = text ? JSON.parse(text) : null } catch { /* text */ }
+  return { status: res.status, body: json ?? text }
+}
+const psql = (q) => execFileSync('docker', ['exec', PG, 'psql', '-U', 'storehub', '-At', '-c', q]).toString().trim()
+
+async function step(name, fn) {
+  currentName = name
+  try { await fn(); results.push({ name, ok: true }); console.log(`  ✓ ${name}`) }
+  catch (e) {
+    results.push({ name, ok: false, error: String(e?.message ?? e) }); console.log(`  ✗ ${name}\n      ${String(e?.message ?? e).split('\n')[0]}`)
+    await activePage?.screenshot({ path: `${SHOTS}/fail-${results.length}.png` }).catch(() => {})
+  }
+}
+const assert = (cond, msg) => { if (!cond) throw new Error(msg) }
+
+const bodyText = (page) => page.evaluate(() => document.body.innerText)
+async function waitText(page, text, timeout = 12000) {
+  try { await page.waitForFunction((t) => document.body.innerText.includes(t), { timeout }, text) }
+  catch { throw new Error(`No apareció "${text}". Texto visible: ${(await bodyText(page)).replace(/\s+/g, ' ').slice(0, 300)}`) }
+}
+async function waitGone(page, text, timeout = 12000) {
+  try { await page.waitForFunction((t) => !document.body.innerText.includes(t), { timeout }, text) }
+  catch { throw new Error(`Sigue visible "${text}"`) }
+}
+async function clickText(page, text, { tag = 'button', exact = false, last = false } = {}) {
+  const h = await page.evaluateHandle((t, tag, exact, last) => {
+    const els = [...document.querySelectorAll(tag)].filter((e) => !e.disabled && (exact ? e.textContent.trim() === t : e.textContent.includes(t)) && e.offsetParent !== null)
+    return last ? els[els.length - 1] : els[0]
+  }, text, tag, exact, last)
+  const el = h.asElement()
+  if (!el) throw new Error(`No hay <${tag}> con "${text}". Texto visible: ${(await bodyText(page)).replace(/\s+/g, ' ').slice(0, 200)}`)
+  await el.click()
+}
+async function typeInto(page, selector, value) {
+  await page.waitForSelector(selector, { timeout: 8000 })
+  await page.$eval(selector, (e) => { e.focus(); e.select() }) // select ALL of it (a triple click stops at the dot)
+  await page.keyboard.press('Backspace')
+  await page.type(selector, value)
+}
+const byLabel = (label) => `input[aria-label="${label}"]`
+async function height(page, text, tag = 'button') {
+  return page.evaluate((t, tag) => { const e = [...document.querySelectorAll(tag)].find((x) => x.textContent.includes(t) && x.offsetParent !== null); return e ? e.getBoundingClientRect().height : -1 }, text, tag)
+}
+async function shot(page, name) { await page.screenshot({ path: `${SHOTS}/${name}.png`, fullPage: false }) }
+async function notStuck(page, label) {
+  await sleep(1500)
+  const t = await bodyText(page)
+  assert(!t.includes('Cargando...'), `${label}: se quedó en "Cargando..."`)
+  assert(!/Application error|Internal Server Error|This page could not be found/i.test(t), `${label}: página de error`)
+}
+
+function trackDialogs(page, sink) { page.on('dialog', async (d) => { sink.push(`${d.type()}: ${d.message()}`); await d.dismiss() }) }
+
+// QR as a fake camera: a y4m video (grayscale frames of the QR with a quiet zone).
+function writeQrVideo(text, file) {
+  const qr = QRCode.create(text, { errorCorrectionLevel: 'M' })
+  const n = qr.modules.size
+  const W = 640, H = 480
+  const scale = Math.floor(Math.min(W, H) / (n + 8))
+  const off = { x: Math.floor((W - n * scale) / 2), y: Math.floor((H - n * scale) / 2) }
+  const Y = Buffer.alloc(W * H, 235)
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
+    if (!qr.modules.data[r * n + c]) continue
+    for (let dy = 0; dy < scale; dy++) for (let dx = 0; dx < scale; dx++) Y[(off.y + r * scale + dy) * W + off.x + c * scale + dx] = 16
+  }
+  const chroma = Buffer.alloc((W / 2) * (H / 2), 128)
+  const frame = Buffer.concat([Buffer.from('FRAME\n'), Y, chroma, chroma])
+  const header = Buffer.from(`YUV4MPEG2 W${W} H${H} F10:1 Ip A1:1 C420jpeg\n`)
+  writeFileSync(file, Buffer.concat([header, ...Array.from({ length: 30 }, () => frame)]))
+}
+
+async function launch(extra = []) {
+  return puppeteer.launch({
+    executablePath: CHROME, headless: 'new',
+    args: ['--no-sandbox', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', ...extra],
+  })
+}
+async function login(page, email) {
+  await page.goto(`${WEB}/t/${slug}/admin/login`, { waitUntil: 'networkidle2' })
+  await typeInto(page, 'input[type="text"]', email)
+  await typeInto(page, 'input[type="password"]', PASSWORD)
+  await clickText(page, 'Entrar')
+  await page.waitForFunction(() => !location.pathname.endsWith('/login'), { timeout: 15000 })
+  await sleep(800)
+}
+async function logout(page) { await clickText(page, 'Cerrar sesión'); await page.waitForFunction(() => location.pathname.endsWith('/login'), { timeout: 10000 }) }
+async function navLinks(page) {
+  return page.evaluate((slug) => [...new Set([...document.querySelectorAll('aside a, nav a')].map((a) => a.getAttribute('href')).filter((h) => h && h.startsWith(`/t/${slug}/admin`) && !h.endsWith('/profile')))], slug)
+}
+
+// ─── Run ────────────────────────────────────────────────────────────────────
+let adminToken = ''
+let tenantId = ''
+const created = { giftProgram: '', stampsProgram: '', cardA: '', cardB: '', codeA: '' }
+const dialogs = []
+let browser, browser2, proxy
+
+try {
+  proxy = await startProxy()
+  // Setup through the API: a store with loyalty and multi-program, one admin and one cashier.
+  const t = await api('POST', '/api/platform/tenants', { platform: true, body: { name: 'E2E UI', slug, adminEmail, adminPassword: PASSWORD } })
+  assert(t.status === 201 || t.status === 200, `crear tienda: ${t.status} ${JSON.stringify(t.body)}`)
+  tenantId = t.body.tenant.id
+  await api('PUT', `/api/platform/tenants/${tenantId}`, { platform: true, body: { loyaltyEnabled: true, multiProgramEnabled: true } })
+  adminToken = (await api('POST', '/api/auth/login', { body: { email: adminEmail, password: PASSWORD } })).body.accessToken
+  const roles = (await api('GET', '/api/admin/roles', { token: adminToken })).body
+  const cashierRole = roles.find((r) => r.name === 'cajero')
+  const cu = await api('POST', '/api/admin/users', { token: adminToken, body: { email: cashierEmail, password: PASSWORD, roleId: cashierRole.id } })
+  assert(cu.status === 201 || cu.status === 200, `crear cajero: ${cu.status}`)
+  // New users must change their password at first login (a separate flow, covered elsewhere): skip it for this pass.
+  psql(`update users set must_change_password = false where tenant_id = '${tenantId}'`)
+
+  browser = await launch()
+  const page = await browser.newPage()
+  await page.setViewport({ width: 1280, height: 900 })
+  trackDialogs(page, dialogs)
+  activePage = page
+
+  console.log('\nAdministrador (escritorio, imagen de producción de la web)')
+  await step('inicia sesión como administrador', async () => { await login(page, adminEmail); assert(page.url().includes('/admin'), 'no entró al panel') })
+  await step('abre cada sección del menú y la recarga con la sesión abierta sin quedarse en "Cargando..."', async () => {
+    const links = await navLinks(page)
+    assert(links.length >= 5, `pocas secciones en el menú: ${links.length}`)
+    for (const href of links) {
+      await page.goto(`${WEB}${href}`, { waitUntil: 'networkidle2' })
+      await notStuck(page, href)
+      await page.reload({ waitUntil: 'networkidle2' })
+      await notStuck(page, `${href} (recarga)`)
+    }
+  })
+
+  await page.goto(`${WEB}/t/${slug}/admin/loyalty`, { waitUntil: 'networkidle2' })
+  await step('programa de sellos: se crea con el formulario de siempre (sin cambios)', async () => {
+    await clickText(page, 'Programa', { exact: false })
+    await waitText(page, 'Nuevo programa')
+    await clickText(page, '+ Nuevo programa')
+    await waitText(page, 'Tipo de tarjeta')
+    await typeInto(page, 'input[placeholder="Ej. Puntos del Café"]', 'Sellos UI')
+    await typeInto(page, 'input[placeholder="Ej. 10"]', '3')
+    await typeInto(page, 'input[placeholder="Ej. Café gratis"]', 'Café')
+    await clickText(page, 'Guardar')
+    await waitText(page, 'pt/visita')
+    const t = await bodyText(page)
+    assert(t.includes('Sellos UI') && t.includes('Café a los 3'), 'el programa de sellos no se listó como siempre')
+    created.stampsProgram = psql(`select id from loyalty_programs where tenant_id='${tenantId}' and card_type='stamps'`)
+    assert(created.stampsProgram, 'no quedó guardado como sellos')
+  })
+  await step('tarjeta de regalo: el selector de tipo muestra solo lo que aplica y se guarda con sus reglas', async () => {
+    await clickText(page, '+ Nuevo programa')
+    await waitText(page, 'Tipo de tarjeta')
+    await clickText(page, 'Tarjeta de regalo', { tag: 'button' })
+    await waitText(page, 'Monto máximo por operación')
+    let t = await bodyText(page)
+    assert(!t.includes('Meta de premio') && !t.includes('Puntos de bienvenida'), 'el formulario de regalo muestra campos de sellos')
+    assert(t.includes('Al cargar saldo') && t.includes('Al usar saldo') && !t.includes('Al alcanzar la recompensa'), 'avisos del tipo incorrectos')
+    assert(t.includes('{saldo}') && t.includes('{monto}') && !t.includes('{faltan}'), 'variables del tipo incorrectas')
+    assert(t.includes('no aparece en el corte de caja'), 'falta el aviso del corte de caja')
+    assert(t.includes('$250.00'), 'la vista previa no muestra un saldo')
+    await shot(page, '01-programa-regalo')
+    await typeInto(page, 'input[placeholder="Ej. Tarjeta de regalo"]', 'Regalo UI')
+    await typeInto(page, byLabel('Monto máximo por operación'), '1000')
+    await clickText(page, 'Guardar')
+    await waitText(page, 'Máximo $1,000.00 por operación')
+    t = await bodyText(page)
+    assert(t.includes('Tarjeta de regalo') && t.includes('Estas tarjetas no se registran solas'), 'la lista no explica cómo se venden')
+    created.giftProgram = psql(`select id from loyalty_programs where tenant_id='${tenantId}' and card_type='gift'`)
+    assert(created.giftProgram, 'no quedó guardado como regalo')
+  })
+  await step('el programa de regalo no ofrece registro público y el de sellos sí; el tipo no se puede cambiar', async () => {
+    const t = await bodyText(page)
+    assert((t.match(/Página de registro/g) ?? []).length === 1, 'solo el programa de sellos debe tener página de registro')
+    await clickText(page, 'Editar', { last: true })
+    await waitText(page, 'no se puede cambiar')
+    assert(!(await bodyText(page)).includes('Tipo de tarjeta\nSellos'), 'no debe haber selector de tipo al editar')
+    await clickText(page, 'Volver')
+    await waitText(page, 'Nuevo programa')
+  })
+  await step('la página pública: el programa de sellos se registra, el de regalo no está disponible', async () => {
+    const ok = await fetch(`${WEB}/t/${slug}/loyalty?program=${created.stampsProgram}`)
+    assert(ok.status === 200, `registro de sellos: ${ok.status}`)
+    const p2 = await browser.newPage()
+    await p2.goto(`${WEB}/t/${slug}/loyalty?program=${created.giftProgram}`, { waitUntil: 'networkidle2' })
+    await sleep(1000)
+    const t = await bodyText(p2)
+    await p2.close()
+    assert(/no disponible|no está disponible/i.test(t) && !/Correo/i.test(t), `la página de regalo no debe pedir datos: ${t.slice(0, 200)}`)
+  })
+
+  await step('vender una tarjeta de regalo: valida el monto, confirma con ConfirmDialog y abre "Entregar tarjeta"', async () => {
+    await page.goto(`${WEB}/t/${slug}/admin/loyalty`, { waitUntil: 'networkidle2' })
+    await clickText(page, 'Tarjetas')
+    await waitText(page, 'Vender tarjeta de regalo')
+    await clickText(page, 'Vender tarjeta de regalo')
+    await waitText(page, 'Monto de la tarjeta')
+    assert((await bodyText(page)).includes('corte de caja'), 'falta el aviso del corte de caja al vender')
+    await typeInto(page, byLabel('Monto de la tarjeta'), 'abc')
+    await clickText(page, 'Crear tarjeta', { exact: true })
+    await waitText(page, 'Escribe un monto válido')
+    await typeInto(page, byLabel('Monto de la tarjeta'), '1000.50')
+    await clickText(page, 'Crear tarjeta', { exact: true })
+    await waitText(page, 'El monto máximo por operación es $1,000.00')
+    await typeInto(page, byLabel('Monto de la tarjeta'), '250')
+    await typeInto(page, 'input[placeholder="Quién la recibe"]', 'Cliente UI')
+    await page.type('input[type="tel"]', '5512345678')
+    await page.type('input[type="email"]', 'regalo-ui@loyalty-test.invalid')
+    await clickText(page, 'Crear tarjeta', { exact: true })
+    await waitText(page, 'Se creará una tarjeta con $250.00')
+    await shot(page, '02-confirmar-venta')
+    await clickText(page, 'Crear tarjeta', { last: true })
+    await waitText(page, 'Entregar tarjeta a Cliente')
+    await page.waitForSelector('img[alt="Código QR para agregar la tarjeta"]', { timeout: 10000 }).catch(() => { throw new Error('no se mostró el QR de entrega') })
+    await shot(page, '03-entregar')
+    await clickText(page, 'Cerrar', { exact: true })
+    created.cardA = psql(`select id from loyalty_cards where tenant_id='${tenantId}' and customer_name='Cliente UI'`)
+    created.codeA = psql(`select member_code from loyalty_cards where id='${created.cardA}'`)
+    assert(created.cardA && created.codeA, 'la tarjeta no quedó creada')
+    assert(psql(`select balance_cents from loyalty_cards where id='${created.cardA}'`) === '25000', 'saldo inicial incorrecto')
+  })
+  await step('el detalle muestra saldo e historial; recargar, ajustar y revertir actualizan el saldo y el libro', async () => {
+    await waitText(page, '$250.00')
+    await clickText(page, 'Cliente UI', { tag: 'p' })
+    await waitText(page, 'Historial de movimientos')
+    let t = await bodyText(page)
+    assert(t.includes('Saldo') && t.includes('$250.00') && t.includes('Carga'), 'el detalle no muestra saldo y carga')
+    await clickText(page, 'Recargar')
+    await typeInto(page, byLabel('Monto a recargar'), '1000.01')
+    await clickText(page, 'Continuar')
+    await waitText(page, 'Se sumarán $1,000.01')
+    await clickText(page, 'Confirmar', { last: true })
+    await waitText(page, 'El monto máximo por operación')
+    await typeInto(page, byLabel('Monto a recargar'), '50')
+    await clickText(page, 'Continuar')
+    await waitText(page, 'Quedará con $300.00')
+    await clickText(page, 'Confirmar', { last: true })
+    await page.waitForFunction(() => document.querySelector('[data-testid="card-balance"]')?.textContent === '$300.00', { timeout: 10000 })
+    await clickText(page, 'Ajustar saldo')
+    await typeInto(page, byLabel('Monto (usa - para quitar)'), '-25')
+    await clickText(page, 'Continuar')
+    await waitText(page, 'Escribe el motivo del ajuste')
+    await typeInto(page, 'input[placeholder="Ej. Se cobró dos veces"]', 'Cobro duplicado')
+    await clickText(page, 'Continuar')
+    await waitText(page, 'Quedará con $275.00')
+    await clickText(page, 'Confirmar', { last: true })
+    await page.waitForFunction(() => document.querySelector('[data-testid="card-balance"]')?.textContent === '$275.00', { timeout: 10000 })
+    // Undo the $50 reload.
+    const idx = await page.evaluate(() => [...document.querySelectorAll('tbody tr')].findIndex((r) => r.innerText.includes('Carga') && r.innerText.includes('+$50.00')))
+    assert(idx >= 0, 'no se encontró la carga de $50')
+    await page.evaluate((i) => [...document.querySelectorAll('tbody tr')][i].querySelector('button').click(), idx)
+    await waitText(page, 'Revertir movimiento')
+    await typeInto(page, 'input[placeholder="Ej. Se cobró dos veces"]', 'Se cobró dos veces')
+    await clickText(page, 'Continuar')
+    await waitText(page, 'Se revertirá la carga de $50.00')
+    await clickText(page, 'Confirmar', { last: true })
+    await page.waitForFunction(() => document.querySelector('[data-testid="card-balance"]')?.textContent === '$225.00', { timeout: 10000 })
+    t = await bodyText(page)
+    assert(t.includes('Reversa'), 'el historial no muestra la reversa')
+    const left = await page.evaluate(() => [...document.querySelectorAll('tbody tr')].filter((r) => r.innerText.includes('+$50.00') && r.querySelector('button')).length)
+    assert(left === 0, 'la carga revertida aún ofrece "Revertir"')
+    await shot(page, '04-detalle')
+    assert(psql(`select balance_cents from loyalty_cards where id='${created.cardA}'`) === '22500', 'saldo final del libro incorrecto')
+    const ledger = psql(`select coalesce(sum(amount_cents),0) from loyalty_transactions where card_id='${created.cardA}'`)
+    assert(ledger === '22500', `el libro (${ledger}) no explica el saldo`)
+    await clickText(page, 'Cerrar', { exact: true })
+  })
+  await step('anular una tarjeta con saldo pide decidir qué pasa con el dinero y lo deja en $0', async () => {
+    await clickText(page, 'Vender tarjeta de regalo')
+    await typeInto(page, byLabel('Monto de la tarjeta'), '80')
+    await typeInto(page, 'input[placeholder="Quién la recibe"]', 'Cliente Anulable')
+    await clickText(page, 'Crear tarjeta', { exact: true })
+    await clickText(page, 'Crear tarjeta', { last: true })
+    await waitText(page, 'Entregar tarjeta a Cliente')
+    await clickText(page, 'Cerrar', { exact: true })
+    await waitText(page, 'Cliente Anulable')
+    await clickText(page, 'Cliente Anulable', { tag: 'p' })
+    await waitText(page, 'Historial de movimientos')
+    await clickText(page, 'Anular', { exact: true, last: true })
+    await waitText(page, 'Anular tarjeta con saldo')
+    const t = await bodyText(page)
+    assert(t.includes('$80.00') && t.includes('Le devolví el dinero al cliente'), 'faltan las opciones del saldo')
+    await shot(page, '05-anular-con-saldo')
+    await clickText(page, 'Dar de baja el saldo', { tag: 'label' })
+    await clickText(page, 'Anular tarjeta', { last: true })
+    await waitText(page, 'Anulada')
+    await page.waitForFunction(() => document.querySelector('[data-testid="card-balance"]')?.textContent === '$0.00', { timeout: 10000 })
+    assert(psql(`select status || ':' || balance_cents from loyalty_cards where customer_name='Cliente Anulable'`) === 'voided:0', 'no quedó anulada con saldo 0')
+    await clickText(page, 'Cerrar', { exact: true })
+  })
+
+  console.log('\nCerrar sesión y entrar como cajero (con la API lenta)')
+  await step('cierra sesión; el cajero entra con respuestas lentas y no ve datos del administrador', async () => {
+    await logout(page)
+    await page.setRequestInterception(true)
+    page.on('request', async (req) => {
+      if (req.url().includes('/api/admin/loyalty/')) await sleep(1500)
+      req.continue()
+    })
+    await login(page, cashierEmail)
+    await page.goto(`${WEB}/t/${slug}/admin/loyalty`, { waitUntil: 'networkidle2' })
+    await sleep(2500)
+    const t = await bodyText(page)
+    assert(!t.includes('Cliente UI') && !t.includes('Regalo UI') && !t.includes('Sellos UI'), 'el cajero ve datos del administrador')
+    assert(t.includes('Iniciar escáner') && !t.includes('Programa\n') && !t.includes('Vender tarjeta'), 'el cajero debe ver solo el escáner')
+    const tabs = await page.evaluate(() => [...document.querySelectorAll('button')].map((b) => b.textContent.trim()).filter((x) => /Tarjetas|Campañas|Programa/.test(x)))
+    assert(tabs.length === 0, `pestañas de administración visibles para el cajero: ${tabs}`)
+    await page.setRequestInterception(false)
+    page.removeAllListeners('request')
+  })
+  await step('el cajero ve solo sus secciones y cada una carga también al recargar', async () => {
+    const links = await navLinks(page)
+    assert(links.length >= 1 && links.every((h) => !/users|settings|audit|analytics|approvals|documents/.test(h)), `secciones inesperadas: ${links}`)
+    for (const href of links) {
+      await page.goto(`${WEB}${href}`, { waitUntil: 'networkidle2' })
+      await notStuck(page, href)
+      await page.reload({ waitUntil: 'networkidle2' })
+      await notStuck(page, `${href} (recarga)`)
+    }
+    // A tab only an administrator has: the API refuses it too.
+    const login2 = await api('POST', '/api/auth/login', { body: { email: cashierEmail, password: PASSWORD } })
+    const r = await api('GET', '/api/admin/loyalty/cards', { token: login2.body.accessToken })
+    assert(r.status === 403, `el cajero pudo listar tarjetas: ${r.status}`)
+  })
+  await logout(page)
+  await page.close()
+  await browser.close()
+
+  // Second browser: mobile cashier with the fake camera reading card A's QR.
+  console.log('\nCajero en celular con cámara simulada (QR de la tarjeta de regalo)')
+  writeQrVideo(created.codeA, '/tmp/tipos-qr-a.y4m')
+  browser2 = await launch(['--use-file-for-fake-video-capture=/tmp/tipos-qr-a.y4m'])
+  const m = await browser2.newPage()
+  await m.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true })
+  trackDialogs(m, dialogs)
+  activePage = m
+  await step('búsqueda por celular: se ve el saldo, pero no se puede gastar', async () => {
+    await login(m, cashierEmail)
+    await m.goto(`${WEB}/t/${slug}/admin/loyalty`, { waitUntil: 'networkidle2' })
+    await typeInto(m, 'input[type="tel"]', '55 1234 5678')
+    await clickText(m, 'Buscar')
+    await waitText(m, 'Saldo $225.00')
+    await clickText(m, 'Ver saldo')
+    await waitText(m, 'solo se puede consultar')
+    const t = await bodyText(m)
+    assert(!t.includes('Usar saldo') && !t.includes('Registrar visita'), 'por celular no debe ofrecer cobrar')
+    await shot(m, '06-celular-consulta')
+    assert(psql(`select balance_cents from loyalty_cards where id='${created.cardA}'`) === '22500', 'consultar cambió el saldo')
+  })
+  await step('QR con la cámara: muestra el saldo; valida montos; cobra con confirmación; usar todo deja $0', async () => {
+    await m.goto(`${WEB}/t/${slug}/admin/loyalty`, { waitUntil: 'networkidle2' })
+    await clickText(m, 'Iniciar escáner')
+    await m.waitForSelector('[data-testid="gift-balance"]', { timeout: 25000 })
+    assert((await m.$eval('[data-testid="gift-balance"]', (e) => e.textContent)) === '$225.00', 'saldo leído incorrecto')
+    await shot(m, '07-celular-escaneo')
+    assert((await height(m, 'Usar saldo')) >= 40 && (await height(m, 'Usar todo')) >= 40, `botones táctiles menores de 40 px (${await height(m, 'Usar saldo')}, ${await height(m, 'Usar todo')})`)
+    await typeInto(m, byLabel('Monto a descontar'), '400')
+    await clickText(m, 'Usar saldo', { exact: true })
+    await waitText(m, 'no alcanza para $400.00')
+    await typeInto(m, byLabel('Monto a descontar'), '1,000')
+    await clickText(m, 'Usar saldo', { exact: true })
+    await waitText(m, 'no alcanza')
+    await typeInto(m, byLabel('Monto a descontar'), '30.5')
+    await clickText(m, 'Usar saldo', { exact: true })
+    await waitText(m, 'Se descontarán $30.50')
+    await shot(m, '08-celular-confirmar')
+    await clickText(m, 'Descontar', { last: true })
+    await waitText(m, 'Se descontaron $30.50. Saldo: $194.50')
+    assert(psql(`select balance_cents from loyalty_cards where id='${created.cardA}'`) === '19450', 'el saldo de la base no coincide')
+    await clickText(m, 'Usar todo')
+    assert((await m.$eval(byLabel('Monto a descontar'), (e) => e.value)) === '194.50', 'usar todo no puso el saldo')
+    await clickText(m, 'Usar saldo', { exact: true })
+    await clickText(m, 'Descontar', { last: true })
+    await waitText(m, 'Saldo: $0.00')
+    await typeInto(m, byLabel('Monto a descontar'), '1')
+    await clickText(m, 'Usar saldo', { exact: true })
+    await waitText(m, 'no alcanza')
+    assert(psql(`select balance_cents from loyalty_cards where id='${created.cardA}'`) === '0', 'el saldo debía quedar en 0')
+    const rows = psql(`select count(*) from loyalty_transactions where card_id='${created.cardA}' and type='spend'`)
+    assert(rows === '2', `se esperaban 2 cobros, hay ${rows}`)
+    await shot(m, '09-celular-cero')
+  })
+  await step('el administrador ve los cobros del cajero en el historial y el libro cuadra', async () => {
+    const ledgerSum = psql(`select coalesce(sum(amount_cents),0) from loyalty_transactions where card_id='${created.cardA}'`)
+    assert(ledgerSum === '0', `el libro suma ${ledgerSum} y el saldo es 0`)
+    const d = await api('GET', `/api/admin/loyalty/cards/${created.cardA}`, { token: (await api('POST', '/api/auth/login', { body: { email: adminEmail, password: PASSWORD } })).body.accessToken })
+    const spends = d.body.transactions.items.filter((x) => x.type === 'spend').map((x) => x.amountCents).sort((a, b) => a - b)
+    assert(JSON.stringify(spends) === JSON.stringify([-19450, -3050]), `cobros en el detalle: ${spends}`)
+  })
+  await step('ningún diálogo nativo del navegador (alert/confirm) apareció en toda la prueba', async () => {
+    assert(dialogs.length === 0, `diálogos nativos: ${dialogs.join(' | ')}`)
+  })
+  await m.close()
+} catch (e) {
+  results.push({ name: `error general en "${currentName}"`, ok: false, error: String(e?.stack ?? e) })
+  console.log(`  ✗ error general: ${String(e?.message ?? e)}`)
+} finally {
+  await browser?.close().catch(() => {})
+  await browser2?.close().catch(() => {})
+  proxy?.close()
+  // Cleanup: the store and everything under it (cascade). Counts proof that nothing is left.
+  if (tenantId) {
+    try {
+      psql(`delete from tenants where id='${tenantId}'`)
+      console.log(`\nLimpieza: tiendas restantes con ese id = ${psql(`select count(*) from tenants where id='${tenantId}'`)}; tarjetas @loyalty-test.invalid de la prueba = ${psql(`select count(*) from loyalty_cards where tenant_id='${tenantId}'`)}`)
+    } catch (e) { console.log('Limpieza falló:', e.message) }
+  }
+}
+const failed = results.filter((r) => !r.ok)
+console.log(`\n${results.length - failed.length}/${results.length} casos pasaron. Capturas en ${SHOTS}`)
+if (failed.length) { for (const f of failed) console.log(`FALLÓ: ${f.name}\n  ${f.error}`); process.exit(1) }
