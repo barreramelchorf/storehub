@@ -2,7 +2,8 @@
  * Worker process: background and scheduled jobs. Same image as the API, separate entrypoint
  * (`tsx apps/api/src/worker.ts`), one replica. No HTTP server.
  * Jobs (queues in lib/jobs/definitions.ts):
- *  - scheduled loyalty notices (birthday, last visit) — see .kiro/specs/loyalty-scheduled-notices.md;
+ *  - scheduled loyalty notices (birthday, last visit, balance expiring) — see .kiro/specs/loyalty-scheduled-notices.md;
+ *  - balance expiry of gift / cashback cards (same tick) — lib/loyalty/balance-expiry.ts;
  *  - campaign broadcasts and program re-issues (queued by the API) — lib/loyalty/campaigns.ts;
  *  - Google Wallet install reconcile (hourly) — lib/loyalty/google-reconcile.ts.
  *  - Landing demo cards: void after 24 h, delete later (every 10 minutes) — lib/loyalty/demo-expire.ts.
@@ -13,6 +14,7 @@ import { runNoticesTick, deliverNotice, type NoticeJob } from './lib/loyalty/sch
 import { processCampaign, failCampaign, refreshProgramCards } from './lib/loyalty/campaigns.js'
 import { reconcileGoogleInstalls } from './lib/loyalty/google-reconcile.js'
 import { expireDemoCards } from './lib/loyalty/demo-expire.js'
+import { sweepExpiredBalances } from './lib/loyalty/balance-expiry.js'
 
 const log = (msg: string, extra: Record<string, unknown> = {}) => console.log(JSON.stringify({ time: new Date().toISOString(), msg, ...extra }))
 
@@ -26,6 +28,8 @@ const shouldStop = () => stopping
 const queue = createPgBossQueue({ connectionString: url, onError: (err) => log('queue error', { error: String((err as Error)?.message ?? err) }) })
 await queue.start(QUEUES)
 await queue.work<Record<string, never>>(JOBS.noticesTick, async () => {
+  // Expire due balances first, so a reminder never goes out for money that already expired.
+  await sweepExpiredBalances({ log, shouldStop })
   await runNoticesTick({ enqueue: (job) => queue.send(JOBS.noticeSend, job), log })
 })
 await queue.work<NoticeJob>(JOBS.noticeSend, async (job, ctx) => {

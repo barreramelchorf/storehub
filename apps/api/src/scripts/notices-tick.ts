@@ -5,6 +5,10 @@
  * Idempotent: the notice log guarantees one notice per card, kind and period.
  */
 import { runNoticesTick, deliverNotice, type NoticeJob } from '../lib/loyalty/scheduled-notices.js'
+import { sweepExpiredBalances } from '../lib/loyalty/balance-expiry.js'
+
+// Same order as the worker's tick: expire due balances, then the notices.
+const expired = await sweepExpiredBalances()
 
 const due: NoticeJob[] = []
 const totals = await runNoticesTick({ enqueue: async (job) => { due.push(job) } })
@@ -13,5 +17,5 @@ for (const job of due) {
   const r = await deliverNotice(job, { isLastAttempt: true })
   results[r] = (results[r] ?? 0) + 1
 }
-console.log(JSON.stringify({ ...totals, delivered: results }))
+console.log(JSON.stringify({ ...totals, delivered: results, expired }))
 process.exit(0)

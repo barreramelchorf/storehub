@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   parseMoneyToCents, parseSignedMoneyToCents, formatMoney, formatMoneyShort, percentOfCents, amountProblem, validateTypeConfig,
   giftConfigOf, allowsPublicEnrollment, cardTypeOf, isMoneyType, resolveNotifications, renderNotification, notificationVariablesFor,
-  DEFAULT_NOTIFICATIONS, loyaltyProgramSchema, couponConfigOf, couponExpiry, couponClosedReason, couponState, businessDayEnd, businessYmd, formatShortDate, notificationVariablesFor as varsFor, discountConfigOf, discountText, discountSavings, discountExpired, validityEnded, issuedByStaff, IMPLEMENTED_CARD_TYPES, parsePercentToBp, formatPercentBp, cashbackOutcome, cashbackConfigOf, maxOperationOf, publicCardCopy,
+  DEFAULT_NOTIFICATIONS, loyaltyProgramSchema, couponConfigOf, couponExpiry, couponClosedReason, couponState, businessDayEnd, businessYmd, formatShortDate, notificationVariablesFor as varsFor, discountConfigOf, discountText, discountSavings, discountExpired, validityEnded, issuedByStaff, IMPLEMENTED_CARD_TYPES, addMonthsYmd, addDaysYmd, balanceExpiryAt, balanceExpiryMonthsOf, expiryApplyProblem, parsePercentToBp, formatPercentBp, cashbackOutcome, cashbackConfigOf, maxOperationOf, publicCardCopy,
 } from '@storehub/schemas'
 import { resolveProgramType } from '../lib/loyalty/program-type.js'
 
@@ -67,11 +67,11 @@ describe('tipos de tarjeta', () => {
   })
   it('reglas: sellos sin reglas, regalo con topes por defecto, tipos no construidos rechazados', () => {
     expect(validateTypeConfig('stamps', { loQueSea: 1 })).toEqual({ ok: true, config: {} })
-    expect(validateTypeConfig('gift', undefined)).toEqual({ ok: true, config: { maxOperationCents: 500000, allowTopUp: true } })
-    expect(validateTypeConfig('gift', { maxOperationCents: 100000, allowTopUp: false })).toEqual({ ok: true, config: { maxOperationCents: 100000, allowTopUp: false } })
+    expect(validateTypeConfig('gift', undefined)).toEqual({ ok: true, config: { maxOperationCents: 500000, allowTopUp: true, expiresMonths: null } })
+    expect(validateTypeConfig('gift', { maxOperationCents: 100000, allowTopUp: false })).toEqual({ ok: true, config: { maxOperationCents: 100000, allowTopUp: false, expiresMonths: null } })
     expect(validateTypeConfig('gift', { maxOperationCents: 5 }).ok).toBe(false)
     expect(validateTypeConfig('gift', { maxOperationCents: 1.5 }).ok).toBe(false)
-    expect(giftConfigOf({ maxOperationCents: 'x' })).toEqual({ maxOperationCents: 500000, allowTopUp: true })
+    expect(giftConfigOf({ maxOperationCents: 'x' })).toEqual({ maxOperationCents: 500000, allowTopUp: true, expiresMonths: null })
   })
   it('el programa acepta el tipo y lo deja opcional (programas existentes siguen igual)', () => {
     expect(loyaltyProgramSchema.parse({ name: 'P' }).cardType).toBeUndefined()
@@ -87,7 +87,7 @@ describe('tipo de un programa al crear y editar', () => {
   })
   it('crear regalo: sin sellos ni meta aunque el cuerpo los traiga', () => {
     const r = resolveProgramType(null, { ...stampsBody, cardType: 'gift', typeConfig: { maxOperationCents: 20000 } })
-    expect(r).toEqual({ ok: true, cardType: 'gift', typeConfig: { maxOperationCents: 20000, allowTopUp: true }, welcomePoints: 0, rewardThreshold: null, rewardDescription: null })
+    expect(r).toEqual({ ok: true, cardType: 'gift', typeConfig: { maxOperationCents: 20000, allowTopUp: true, expiresMonths: null }, welcomePoints: 0, rewardThreshold: null, rewardDescription: null })
   })
   it('crear un tipo que aún no existe: 400', () => {
     expect(resolveProgramType(null, { ...stampsBody, cardType: 'cashback' })).toMatchObject({ ok: false, status: 400 })
@@ -128,7 +128,7 @@ describe('avisos de tarjetas de saldo', () => {
     expect(renderNotification('{progreso} {saldo}', stamps)).toBe('3 de 10 sellos {saldo}')
   })
   it('el panel ofrece las variables del tipo', () => {
-    expect(notificationVariablesFor('gift').map((v) => v.key)).toEqual(['{nombre}', '{negocio}', '{saldo}', '{monto}'])
+    expect(notificationVariablesFor('gift').map((v) => v.key)).toEqual(['{nombre}', '{negocio}', '{saldo}', '{monto}', '{vence}'])
     expect(notificationVariablesFor('stamps').map((v) => v.key)).toContain('{faltan}')
   })
 })
@@ -146,7 +146,7 @@ describe('cashback', () => {
     expect(formatPercentBp(1)).toBe('0.01 %')
   })
   it('reglas: el porcentaje es obligatorio (1 a 10000), el resto tiene valores por defecto', () => {
-    expect(validateTypeConfig('cashback', { percentBp: 500 })).toEqual({ ok: true, config: { percentBp: 500, minPurchaseCents: 0, maxOperationCents: 200000 } })
+    expect(validateTypeConfig('cashback', { percentBp: 500 })).toEqual({ ok: true, config: { percentBp: 500, minPurchaseCents: 0, maxOperationCents: 200000, expiresMonths: null } })
     expect(validateTypeConfig('cashback', undefined).ok).toBe(false)
     for (const bad of [0, -1, 10001, 2.5]) expect(validateTypeConfig('cashback', { percentBp: bad }).ok, String(bad)).toBe(false)
     expect(validateTypeConfig('cashback', { percentBp: 500, maxOperationCents: 5 }).ok).toBe(false)
@@ -175,7 +175,7 @@ describe('cashback', () => {
   })
   it('el programa de cashback se crea sin sellos ni meta, con sus reglas', () => {
     const r = resolveProgramType(null, { welcomePoints: 3, rewardThreshold: 10, rewardDescription: 'x', cardType: 'cashback', typeConfig: { percentBp: 300 } })
-    expect(r).toEqual({ ok: true, cardType: 'cashback', typeConfig: { percentBp: 300, minPurchaseCents: 0, maxOperationCents: 200000 }, welcomePoints: 0, rewardThreshold: null, rewardDescription: null })
+    expect(r).toEqual({ ok: true, cardType: 'cashback', typeConfig: { percentBp: 300, minPurchaseCents: 0, maxOperationCents: 200000, expiresMonths: null }, welcomePoints: 0, rewardThreshold: null, rewardDescription: null })
     expect(resolveProgramType(null, { welcomePoints: 1, cardType: 'cashback' })).toMatchObject({ ok: false, status: 400 }) // sin porcentaje
     expect(resolveProgramType({ cardType: 'cashback', typeConfig: { percentBp: 300 } }, { welcomePoints: 1, cardType: 'gift' })).toMatchObject({ ok: false, status: 409 })
   })
@@ -276,5 +276,45 @@ describe('descuento', () => {
     expect(resolveProgramType(null, { welcomePoints: 1, rewardThreshold: 3, cardType: 'discount', typeConfig: { percentBp: 1000 } }))
       .toMatchObject({ ok: true, cardType: 'discount', welcomePoints: 0, rewardThreshold: null, typeConfig: { percentBp: 1000, enrollment: 'public' } })
     expect(resolveProgramType(null, { welcomePoints: 1, cardType: 'discount' })).toMatchObject({ ok: false, status: 400 })
+  })
+})
+
+describe('vencimiento del saldo (regalo y cashback)', () => {
+  const MX = 'America/Mexico_City'
+  it('por defecto no vence; la regla es de 1 a 120 meses; solo aplica a regalo y cashback', () => {
+    expect(balanceExpiryMonthsOf('gift', {})).toBeNull()
+    expect(balanceExpiryMonthsOf('cashback', { percentBp: 500 })).toBeNull()
+    expect(balanceExpiryMonthsOf('gift', { expiresMonths: 12 })).toBe(12)
+    expect(balanceExpiryMonthsOf('stamps', { expiresMonths: 12 })).toBeNull()
+    expect(validateTypeConfig('gift', { expiresMonths: 0 }).ok).toBe(false)
+    expect(validateTypeConfig('gift', { expiresMonths: 121 }).ok).toBe(false)
+    expect(validateTypeConfig('cashback', { percentBp: 500, expiresMonths: 6 })).toMatchObject({ ok: true, config: { expiresMonths: 6 } })
+  })
+  it('meses de calendario con el día ajustado al fin de mes; fin del día en la tienda', () => {
+    expect(addMonthsYmd('2026-01-31', 1)).toBe('2026-02-28')
+    expect(addMonthsYmd('2028-01-31', 1)).toBe('2028-02-29')
+    expect(addMonthsYmd('2026-12-07', 12)).toBe('2027-12-07')
+    expect(addMonthsYmd('2026-11-30', 3)).toBe('2027-02-28')
+    expect(addDaysYmd('2026-12-31', 30)).toBe('2027-01-30')
+    // Loaded 23:30 Dec 31 store time (05:30 UTC Jan 1): 12 months from Dec 31.
+    expect(balanceExpiryAt(12, new Date('2027-01-01T05:30:00Z'), MX).toISOString()).toBe('2028-01-01T05:59:59.999Z')
+  })
+  it('aplicar a tarjetas ya emitidas: mínimo hoy + 30 días; bajo responsabilidad desde mañana; nunca hoy ni antes', () => {
+    const now = new Date('2026-12-07T18:00:00Z') // 12:00 del 7 dic en la tienda
+    expect(expiryApplyProblem('2027-01-06', now, MX, false)).toBeNull()
+    expect(expiryApplyProblem('2027-01-05', now, MX, false)).toBe('Para avisar a tus clientes con al menos 30 días, elige a partir del 2027-01-06.')
+    expect(expiryApplyProblem('2027-01-05', now, MX, true)).toBeNull()
+    expect(expiryApplyProblem('2026-12-08', now, MX, true)).toBeNull()
+    for (const d of ['2026-12-07', '2026-12-06', '2020-01-01']) expect(expiryApplyProblem(d, now, MX, true), d).toBe('La fecha debe ser a partir de mañana: el saldo nunca vence de inmediato.')
+    for (const d of ['', 'mañana', '2026-13-01', '07/12/2027']) expect(expiryApplyProblem(d, now, MX, true), d).toBe('Elige una fecha válida.')
+  })
+  it('aviso previo: encendido por defecto solo en tarjetas de saldo; usa {saldo} y {vence}', () => {
+    expect(resolveNotifications({}, 'gift').expiring).toMatchObject({ enabled: true, days: 7 })
+    expect(resolveNotifications({}, 'cashback').expiring.enabled).toBe(true)
+    expect(resolveNotifications({}, 'stamps').expiring.enabled).toBe(false)
+    const n = resolveNotifications({}, 'gift')
+    expect(renderNotification(n.expiring.message, { customerName: 'ana', businessName: 'Xalli', points: 0, cardType: 'gift', balanceCents: 12000, expiresText: '31 dic 2026' }))
+      .toBe('Ana, tu saldo de $120.00 en Xalli vence el 31 dic 2026. ¡Úsalo antes!')
+    expect(loyaltyProgramSchema.safeParse({ name: 'P', notifications: { expiring: { enabled: true, days: 0, message: 'x' } } }).success).toBe(false)
   })
 })

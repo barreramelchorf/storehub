@@ -19,8 +19,8 @@ import { db, loyaltyPrograms, loyaltyCards, loyaltyTransactions, loyaltyCampaign
 import { eq, and, sql, gt, isNull, inArray, desc } from 'drizzle-orm'
 import crypto from 'node:crypto'
 import { HANDOFF_TTL_MS, handoffStatus, handoffBlockedReason } from '../lib/loyalty/card-handoff.js'
-import { loyaltyProgramSchema, loyaltyScanSchema, loyaltyRedeemSchema, loyaltyAdjustSchema, loyaltyCampaignSchema, normalizeMxPhone, normalizeMemberCode, cardTypeOf, isMoneyType, giftConfigOf, cashbackConfigOf, couponConfigOf, couponState, discountConfigOf, discountExpired, discountText, loyaltyVoidSchema, formatMoney } from '@storehub/schemas'
-import { adjustBalance } from '../lib/loyalty/movements.js'
+import { loyaltyProgramSchema, loyaltyScanSchema, loyaltyRedeemSchema, loyaltyAdjustSchema, loyaltyCampaignSchema, normalizeMxPhone, normalizeMemberCode, cardTypeOf, isMoneyType, giftConfigOf, cashbackConfigOf, balanceExpiryMonthsOf, couponConfigOf, couponState, discountConfigOf, discountExpired, discountText, loyaltyVoidSchema, formatMoney } from '@storehub/schemas'
+import { adjustBalance, expireIfDue } from '../lib/loyalty/movements.js'
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission } from '../middleware/permissions.js'
 import { hasReachedReward, pointsToReward } from '../lib/loyalty/scan-logic.js'
@@ -30,6 +30,7 @@ import { countReachable } from '../lib/loyalty/campaigns.js'
 import { installView } from '../lib/loyalty/install-state.js'
 import { scanCardView } from '../lib/loyalty/card-view.js'
 import { resolveProgramType } from '../lib/loyalty/program-type.js'
+import { expiryRuleTightened } from '../lib/loyalty/balance-expiry.js'
 
 /** Whether a program edit changes what the customer sees on the pass. */
 function passLookChanged(
@@ -45,6 +46,22 @@ function passLookChanged(
     || before.rewardThreshold !== after.rewardThreshold
     || before.rewardDescription !== after.rewardDescription
     || JSON.stringify(before.branding ?? {}) !== JSON.stringify(after.branding ?? {})
+}
+
+/**
+ * Activating or shortening the balance expiry of a program whose cards hold money needs the owner's explicit OK (the
+ * panel shows the legal warning, decision P2). Returns the 409 body to send, or null when the change can be saved.
+ */
+async function expiryChangeRefusal(program: { id: string; cardType: string; typeConfig: unknown }, nextTypeConfig: unknown, confirmed: boolean | undefined) {
+  if (!isMoneyType(program.cardType) || confirmed) return null
+  if (!expiryRuleTightened(balanceExpiryMonthsOf(program.cardType, program.typeConfig), balanceExpiryMonthsOf(program.cardType, nextTypeConfig))) return null
+  const [withMoney] = await db.select({ id: loyaltyCards.id }).from(loyaltyCards)
+    .where(and(eq(loyaltyCards.programId, program.id), gt(loyaltyCards.balanceCents, 0))).limit(1)
+  if (!withMoney) return null
+  return {
+    needsExpiryConfirmation: true, code: 'EXPIRY_CONFIRMATION',
+    error: 'Tus clientes ya tienen saldo en este programa. Activar o acortar el vencimiento sin avisarles con al menos 1 mes de anticipación podría infringir leyes de protección al consumidor. El aviso y las fechas son responsabilidad de tu negocio, no de StoreHub.',
+  }
 }
 
 /** What the scanner shows about the prize: description and how many are ready to redeem. */
@@ -130,6 +147,8 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
     if (!before) return reply.code(404).send({ error: 'Programa no encontrado' })
     const type = resolveProgramType(before, data)
     if (!type.ok) return reply.code(type.status).send({ error: type.error })
+    const expiryRefusal = await expiryChangeRefusal(before, type.typeConfig, data.confirmExpiryChange)
+    if (expiryRefusal) return reply.code(409).send(expiryRefusal)
     const [updated] = await db.update(loyaltyPrograms).set({
       name: data.name,
       active: data.active,
@@ -175,6 +194,8 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
     })
     const type = resolveProgramType(existing, data)
     if (!type.ok) return reply.code(type.status).send({ error: type.error })
+    const legacyRefusal = existing ? await expiryChangeRefusal(existing, type.typeConfig, data.confirmExpiryChange) : null
+    if (legacyRefusal) return reply.code(409).send(legacyRefusal)
     if (existing) {
       const [updated] = await db.update(loyaltyPrograms).set({
         name: data.name,
@@ -338,10 +359,12 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
     const voidBody = loyaltyVoidSchema.safeParse(request.body ?? {})
     if (!voidBody.success) return reply.code(400).send({ error: voidBody.error.errors[0]?.message ?? 'Datos inválidos' })
     const voided = await db.transaction(async (tx) => {
-      const [locked] = await tx.select().from(loyaltyCards)
+      const [found] = await tx.select().from(loyaltyCards)
         .where(and(eq(loyaltyCards.id, id), eq(loyaltyCards.tenantId, request.tenant.id))).for('update')
-      if (!locked) return { status: 404 as const, body: { error: 'Tarjeta no encontrada' } }
-      if (locked.status !== 'active') return { status: 409 as const, body: { error: 'La tarjeta ya no está activa' } }
+      if (!found) return { status: 404 as const, body: { error: 'Tarjeta no encontrada' } }
+      if (found.status !== 'active') return { status: 409 as const, body: { error: 'La tarjeta ya no está activa' } }
+      // An expired balance is recorded as expired, not as refunded or lost by the void.
+      const { card: locked } = await expireIfDue(tx, found, new Date(), { triggeredBy: request.user.id })
       if (locked.balanceCents > 0) {
         const resolution = voidBody.data.balance
         if (!resolution) {

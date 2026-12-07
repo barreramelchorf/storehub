@@ -71,6 +71,12 @@ describe('pase de Google: tarjetas de sellos (sin cambios) y de regalo', () => {
     expect(plain).not.toHaveProperty('textModulesData')
     expect(plain).not.toHaveProperty('validTimeInterval')
   })
+  it('saldo con vencimiento: texto "Vence" sin validTimeInterval (la recarga lo renueva)', () => {
+    const p = buildObjectPayload({ ...base, cardType: 'gift', balanceCents: 5000, points: 0, offer: null, balanceExpiresAt: new Date('2027-01-01T05:59:59.999Z') } as any, 'ISS', 'prog', { heroUri: null })
+    expect(p.textModulesData).toEqual([{ id: 'expires', header: 'Vence', body: 'Tu saldo vence el 31 dic 2026' }])
+    expect(p).not.toHaveProperty('validTimeInterval')
+    expect(p.state).toBe('ACTIVE')
+  })
   it('regalo con centavos y tarjeta anulada', () => {
     const p = buildObjectPayload({ ...base, cardType: 'gift', balanceCents: 5, points: 0, offer: null, voided: true } as any, 'ISS', 'prog', { heroUri: null })
     expect(p.loyaltyPoints.balance).toEqual({ string: '$0.05' })

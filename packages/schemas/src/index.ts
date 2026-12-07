@@ -260,6 +260,8 @@ export const loyaltyProgramSchema = z.object({
   // program with cards cannot change). typeConfig is validated per type by validateTypeConfig.
   cardType: z.enum(CARD_TYPES).optional(),
   typeConfig: z.record(z.unknown()).optional(),
+  // The owner saw the legal warning about activating / shortening a balance expiry on a program with balances (part 5).
+  confirmExpiryChange: z.boolean().optional(),
 })
 
 // Scan a card (cajero). The QR payload is the short member code (new passes) or the card

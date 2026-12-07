@@ -22,6 +22,8 @@ export const loyaltyNotificationsSchema = z.object({
   redeem: item.optional(),
   birthday: item.optional(),
   inactive: item.extend({ days: z.number().int().min(7).max(365) }).optional(),
+  // Money cards with an expiry: N days before the balance expires (part 5).
+  expiring: item.extend({ days: z.number().int().min(1).max(60) }).optional(),
   // Local hour (store time zone) when birthday / last-visit notices are sent. Default 10.
   sendHour: z.number().int().min(0).max(23).optional(),
 })
@@ -34,6 +36,7 @@ export interface LoyaltyNotifications {
   redeem: NotificationSetting
   birthday: NotificationSetting
   inactive: NotificationSetting & { days: number }
+  expiring: NotificationSetting & { days: number }
 }
 
 export const DEFAULT_NOTIFICATIONS: LoyaltyNotifications = {
@@ -42,6 +45,7 @@ export const DEFAULT_NOTIFICATIONS: LoyaltyNotifications = {
   redeem: { enabled: true, message: '¡Disfruta tu {premio}! Llevas {progreso} para el siguiente.' },
   birthday: { enabled: false, message: '¡Feliz cumpleaños, {nombre}! En {negocio} te esperamos para celebrarte.' },
   inactive: { enabled: false, days: 30, message: '{nombre}, ¡te extrañamos! Te faltan {faltan} para {premio}.' },
+  expiring: { enabled: false, days: 7, message: 'Sin uso en tarjetas de sellos.' },
 }
 
 /**
@@ -54,6 +58,8 @@ export const GIFT_NOTIFICATIONS: LoyaltyNotifications = {
   redeem: { enabled: true, message: 'Usaste {monto}. Te quedan {saldo}.' },
   birthday: { enabled: false, message: '¡Feliz cumpleaños, {nombre}! En {negocio} te esperamos para celebrarte.' },
   inactive: { enabled: false, days: 30, message: '{nombre}, tienes {saldo} en tu tarjeta de {negocio}. ¡Te esperamos!' },
+  // On by default: it only goes out when the program's balance expires (by default it never does).
+  expiring: { enabled: true, days: 7, message: '{nombre}, tu saldo de {saldo} en {negocio} vence el {vence}. ¡Úsalo antes!' },
 }
 
 /** Cashback: `earn` = cashback earned in a purchase, `redeem` = balance used. */
@@ -70,6 +76,7 @@ export const COUPON_NOTIFICATIONS: LoyaltyNotifications = {
   redeem: { enabled: true, message: '¡Gracias por usar tu cupón: {cupon}!' },
   birthday: { enabled: false, message: '¡Feliz cumpleaños, {nombre}! En {negocio} te esperamos para celebrarte.' },
   inactive: { enabled: false, days: 30, message: '{nombre}, todavía tienes tu cupón: {cupon}. ¡Te esperamos!' },
+  expiring: { enabled: false, days: 7, message: 'Sin uso en cupones.' },
 }
 
 /** Discount: `redeem` = a use registered at the counter. */
@@ -79,6 +86,7 @@ export const DISCOUNT_NOTIFICATIONS: LoyaltyNotifications = {
   redeem: { enabled: false, message: '¡Gracias por tu visita, {nombre}! Tu {descuento} te espera la próxima vez.' },
   birthday: { enabled: false, message: '¡Feliz cumpleaños, {nombre}! En {negocio} te esperamos para celebrarte.' },
   inactive: { enabled: false, days: 30, message: '{nombre}, recuerda que tienes {descuento} en {negocio}.' },
+  expiring: { enabled: false, days: 7, message: 'Sin uso en tarjetas de descuento.' },
 }
 
 /** Default notification texts of a card type. */
@@ -104,6 +112,7 @@ export const MONEY_NOTIFICATION_VARIABLES = [
   { key: '{negocio}', help: 'nombre de tu negocio' },
   { key: '{saldo}', help: 'ej. "$250.00"' },
   { key: '{monto}', help: 'lo que se cargó o se usó, ej. "$50.00"' },
+  { key: '{vence}', help: 'cuándo vence el saldo, ej. "31 dic 2026" (si el programa tiene vencimiento)' },
 ] as const
 
 /** Variables of coupon cards. */
@@ -148,7 +157,7 @@ export function resolveNotifications(raw: unknown, cardType?: string | null): Lo
     const s = v[k] as Partial<LoyaltyNotifications[K]> | undefined
     return { ...d, ...(s ?? {}), message: s?.message?.trim() ? s.message.trim() : d.message }
   }
-  return { earn: pick('earn'), prize: pick('prize'), redeem: pick('redeem'), birthday: pick('birthday'), inactive: pick('inactive') }
+  return { earn: pick('earn'), prize: pick('prize'), redeem: pick('redeem'), birthday: pick('birthday'), inactive: pick('inactive'), expiring: pick('expiring') }
 }
 
 export interface NotificationContext {
@@ -218,6 +227,7 @@ export function renderNotification(template: string, ctx: NotificationContext): 
     const money: Record<string, string> = {
       nombre: displayFirstName(ctx.customerName), negocio: ctx.businessName, saldo, progreso: saldo,
       monto: ctx.amountCents === undefined ? '' : formatMoney(ctx.amountCents), faltan: '', premio: '',
+      vence: ctx.expiresText ?? 'sin fecha de vencimiento',
     }
     return template.replace(/\{(\w+)\}/g, (m, k: string) => (k in money ? money[k] : m)).replace(/\s{2,}/g, ' ').trim()
   }

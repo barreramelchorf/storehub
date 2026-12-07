@@ -2,7 +2,9 @@
  * Pure rules for scheduled loyalty notices (birthday, last-visit reminder). No DB, no I/O.
  * Design: .kiro/specs/loyalty-scheduled-notices.md
  */
-export type NoticeKind = 'birthday' | 'inactive'
+// expiring: N days before a balance expires (gift, cashback; part 5). expiry_applied / expiry_cancelled: an expiry was
+// applied to (or removed from) cards already issued; their text is written when the owner does it (log.message).
+export type NoticeKind = 'birthday' | 'inactive' | 'expiring' | 'expiry_applied' | 'expiry_cancelled'
 
 export interface LocalNow { date: string; year: number; month: number; day: number; hour: number }
 

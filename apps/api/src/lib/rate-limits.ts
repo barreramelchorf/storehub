@@ -21,8 +21,12 @@ import type { FastifyReply, FastifyRequest } from 'fastify'
  */
 export const TRUST_PROXY = process.env.TRUST_PROXY || '10.42.0.0/16'
 
-/** Default for every route (per client IP): only a flood safety net. */
-export const GENERAL_LIMIT = { max: 600, timeWindow: '1 minute' } as const
+/**
+ * Default for every route (per client IP): only a flood safety net. 600 by default; GENERAL_IP_LIMIT_MAX overrides it
+ * (local Docker Compose only: the whole e2e suite runs from localhost and can pass 600 requests in one minute).
+ */
+const generalMax = Number(process.env.GENERAL_IP_LIMIT_MAX)
+export const GENERAL_LIMIT = { max: Number.isInteger(generalMax) && generalMax > 0 ? generalMax : 600, timeWindow: '1 minute' } as const
 
 /** Public images/files served by the API: a store page can request dozens at once. */
 export const STORAGE_LIMIT = { max: 3000, timeWindow: '1 minute' } as const

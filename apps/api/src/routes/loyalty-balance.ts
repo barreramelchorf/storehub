@@ -8,6 +8,8 @@
  *  - POST /api/admin/loyalty/cards/:id/topup          loyalty.manage  reload
  *  - POST /api/admin/loyalty/cards/:id/balance-adjust loyalty.manage  manual correction (never leaves a negative balance)
  *  - POST /api/admin/loyalty/movements/:id/reverse    loyalty.manage  undo one load, cashback, spend or coupon use
+ *  - GET|POST /api/admin/loyalty/programs/:id/expiry  loyalty.manage  balance expiry on cards already issued (part 5):
+ *    GET ?date=&under= preview; GET list; POST apply { date, underResponsibility, confirmWord }; POST .../cancel { date }
  *
  * Every operation: one transaction with the card row locked (two cashiers at once are serialized), the movement and
  * the audit entry written by lib/loyalty/movements.ts, and an idempotency key (`requestId`, unique index) so a retry or
@@ -21,21 +23,38 @@ import {
   loyaltyOperateSchema, loyaltyGiftIssueSchema, loyaltyTopUpSchema, loyaltyReverseSchema, loyaltyBalanceAdjustSchema,
   normalizeMemberCode, normalizeMxPhone, parseMoneyToCents, parseSignedMoneyToCents, amountProblem, giftConfigOf, cashbackConfigOf, cashbackOutcome, maxOperationOf,
   cardTypeOf, formatMoney, formatPercentBp, MAX_MONEY_BALANCE_CENTS, couponConfigOf, formatShortDate, discountConfigOf, discountText, validityExpiry,
-  loyaltyDiscountIssueSchema, type CardType,
+  loyaltyDiscountIssueSchema, balanceExpiryMonthsOf, balanceExpiryAt, type CardType,
 } from '@storehub/schemas'
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission } from '../middleware/permissions.js'
-import { loadBalance, spendBalance, adjustBalance, reverseMovement, redeemCoupon, reverseCouponUse, useDiscount, type MoneyFailure, type CouponFailure } from '../lib/loyalty/movements.js'
+import { loadBalance, spendBalance, adjustBalance, reverseMovement, redeemCoupon, reverseCouponUse, useDiscount, expireIfDue, type MoneyFailure, type CouponFailure } from '../lib/loyalty/movements.js'
 import { scanCardView } from '../lib/loyalty/card-view.js'
 import { generateMemberCode } from '../lib/loyalty/card-visuals.js'
 import { pushDispatcher } from '../lib/loyalty/push-dispatcher.js'
 import { OPERATE_LIMIT } from '../lib/rate-limits.js'
+import { previewExpiry, applyExpiry, cancelExpiry, listAppliedExpiries } from '../lib/loyalty/balance-expiry.js'
 
 type Out = { status: number; body: Record<string, unknown>; cardId?: string; amountCents?: number; kind?: 'earned' | 'redeemed' | 'none'; duplicate?: boolean }
 
 const isPgCode = (e: any, code: string) => e?.code === code || e?.cause?.code === code
 
 const TZ = process.env.BUSINESS_TIMEZONE ?? 'America/Mexico_City'
+
+/**
+ * Balance expiry after money comes in (P1: a load renews the whole card). With a rule: N months from now. Without one:
+ * keep the card's date (e.g. one applied to cards already issued), except a date already past, which is removed (the
+ * old balance already expired; the new money follows the current rule: it does not expire).
+ * Returns a Date (new expiry), null (remove it) or undefined (keep it), as loadBalance expects.
+ */
+function renewalFor(program: { cardType: string; typeConfig: unknown }, now: Date, card?: { expiresAt: Date | null }): Date | null | undefined {
+  const months = balanceExpiryMonthsOf(program.cardType, program.typeConfig)
+  if (months) return balanceExpiryAt(months, now, TZ)
+  return card?.expiresAt && card.expiresAt.getTime() < now.getTime() ? null : undefined
+}
+
+/** "El saldo de esta tarjeta venció el 31 dic 2026." */
+const expiredMessage = (card: { expiresAt: Date | null }) =>
+  `El saldo de esta tarjeta venció${card.expiresAt ? ` el ${formatShortDate(card.expiresAt, TZ)}` : ''}.`
 
 const FAILURES: Record<MoneyFailure | CouponFailure, string> = {
   used: 'Este cupón ya se usó.',
@@ -129,17 +148,22 @@ export async function loyaltyBalanceRoutes(app: FastifyInstance) {
     let out: Out
     try {
       out = await db.transaction(async (tx) => {
-        const [card] = await tx.select().from(loyaltyCards)
+        const [locked] = await tx.select().from(loyaltyCards)
           .where(and(eq(loyaltyCards.memberCode, code), eq(loyaltyCards.tenantId, tenantId))).for('update')
-        if (!card) return { status: 404, body: { error: 'Tarjeta no encontrada' } }
+        if (!locked) return { status: 404, body: { error: 'Tarjeta no encontrada' } }
         if (await usedInTx(tx, tenantId, requestId)) return { status: 0, body: {}, duplicate: true }
-        const g = await moneyProgramFor(tx, card, [op === 'spend' ? 'gift' : 'cashback'])
+        const g = await moneyProgramFor(tx, locked, [op === 'spend' ? 'gift' : 'cashback'])
         if (!g.program) return { status: 409, body: { error: g.error } }
         const maxOp = maxOperationOf(g.program.cardType, g.program.typeConfig)
         const problem = amountProblem(cents, maxOp)
         if (problem) return { status: 400, body: { error: problem } }
+        // An expired balance is zeroed first (and stays zeroed even if the operation is refused below).
+        const now = new Date()
+        const { card } = await expireIfDue(tx, locked, now, { triggeredBy: request.user.id })
+        const balanceExpired = !!card.expiresAt && card.expiresAt.getTime() < now.getTime()
 
         if (op === 'spend') {
+          if (balanceExpired) return { status: 409, body: { error: `${expiredMessage(card)} Ya no se puede usar.`, card: scanCardView(card) } }
           const done = await spendBalance(tx, card, { amountCents: cents, userId: request.user.id, requestId, note: 'Pago con saldo' })
           if (!done.ok) {
             return { status: 409, body: { error: done.reason === 'insufficient' ? `El saldo (${formatMoney(card.balanceCents)}) no alcanza para ${formatMoney(cents)}.` : FAILURES[done.reason], card: scanCardView(card) } }
@@ -152,6 +176,7 @@ export async function loyaltyBalanceRoutes(app: FastifyInstance) {
 
         // Purchase (cashback card).
         const cfg = cashbackConfigOf(g.program.typeConfig)
+        if (useCents > 0 && balanceExpired) return { status: 409, body: { error: `${expiredMessage(card)} Registra la compra sin usar saldo.`, card: scanCardView(card) } }
         if (useCents > card.balanceCents) {
           return { status: 409, body: { error: `El saldo (${formatMoney(card.balanceCents)}) no alcanza para usar ${formatMoney(useCents)}.`, card: scanCardView(card) } }
         }
@@ -172,7 +197,7 @@ export async function loyaltyBalanceRoutes(app: FastifyInstance) {
         if (outcome.earnedCents > 0) {
           const earned = await loadBalance(tx, current, {
             amountCents: outcome.earnedCents, userId: request.user.id, type: 'cashback', note, purchaseCents: cents,
-            requestId: spendTxId ? null : requestId, parentTxId: spendTxId,
+            requestId: spendTxId ? null : requestId, parentTxId: spendTxId, renewExpiresAt: renewalFor(g.program, now, current),
           })
           if (!earned.ok) return { status: 409, body: { error: FAILURES[earned.reason] } }
           current = earned.updated
@@ -202,6 +227,41 @@ export async function loyaltyBalanceRoutes(app: FastifyInstance) {
     }
     if (out.cardId) pushDispatcher.updateCard(out.cardId, undefined, out.kind === 'earned' ? { earned: true, amountCents: out.amountCents } : { redeemed: true, amountCents: out.amountCents })
     return reply.code(out.status).send(out.body)
+  })
+
+  // ─── Balance expiry on cards already issued (part 5, P2) ───────────────────
+  const uuidOk = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
+  const businessName = (request: any) => request.tenant?.name ?? ''
+  app.get('/api/admin/loyalty/programs/:id/expiry', { preHandler: requirePermission('loyalty.manage') }, async (request, reply) => {
+    const { id } = request.params as { id: string }
+    if (!uuidOk(id)) return reply.code(404).send({ error: 'Programa no encontrado' })
+    const { date, under } = request.query as { date?: string; under?: string }
+    if (date) {
+      const r = await previewExpiry(request.tenant.id, id, date, under === 'true')
+      return reply.code(r.status).send('body' in r ? r.body : { error: r.error })
+    }
+    const list = await listAppliedExpiries(request.tenant.id, id)
+    if (!list) return reply.code(404).send({ error: 'Programa de saldo no encontrado' })
+    return { applied: list }
+  })
+  app.post('/api/admin/loyalty/programs/:id/expiry', { preHandler: requirePermission('loyalty.manage') }, async (request, reply) => {
+    const { id } = request.params as { id: string }
+    if (!uuidOk(id)) return reply.code(404).send({ error: 'Programa no encontrado' })
+    const b = (request.body ?? {}) as { date?: unknown; underResponsibility?: unknown; confirmWord?: unknown }
+    if (typeof b.date !== 'string') return reply.code(400).send({ error: 'Elige una fecha válida.' })
+    const r = await applyExpiry({
+      tenantId: request.tenant.id, programId: id, userId: request.user.id, ymd: b.date, underResponsibility: b.underResponsibility === true,
+      confirmWord: typeof b.confirmWord === 'string' ? b.confirmWord : undefined, businessName: businessName(request),
+    })
+    return reply.code(r.status).send(r.body)
+  })
+  app.post('/api/admin/loyalty/programs/:id/expiry/cancel', { preHandler: requirePermission('loyalty.manage') }, async (request, reply) => {
+    const { id } = request.params as { id: string }
+    if (!uuidOk(id)) return reply.code(404).send({ error: 'Programa no encontrado' })
+    const b = (request.body ?? {}) as { date?: unknown }
+    if (typeof b.date !== 'string') return reply.code(400).send({ error: 'Fecha inválida' })
+    const r = await cancelExpiry({ tenantId: request.tenant.id, programId: id, userId: request.user.id, ymd: b.date, businessName: businessName(request) })
+    return reply.code(r.status).send(r.body)
   })
 
   // ─── Coupon: use it (cashier, QR only) ─────────────────────────────────────
@@ -402,7 +462,7 @@ export async function loyaltyBalanceRoutes(app: FastifyInstance) {
             customerPhone: phone,
             serialNumber: crypto.randomUUID(), memberCode: generateMemberCode(), authToken: crypto.randomBytes(24).toString('hex'),
           }).returning()
-          const done = await loadBalance(tx, card, { amountCents: cents!, userId: request.user.id, requestId, note: 'Venta de tarjeta de regalo' })
+          const done = await loadBalance(tx, card, { amountCents: cents!, userId: request.user.id, requestId, note: 'Venta de tarjeta de regalo', renewExpiresAt: renewalFor(program, new Date()) })
           if (!done.ok) throw new Error(FAILURES[done.reason])
           return done.updated
         })
@@ -443,16 +503,18 @@ export async function loyaltyBalanceRoutes(app: FastifyInstance) {
     let out: Out
     try {
       out = await db.transaction(async (tx) => {
-        const [card] = await tx.select().from(loyaltyCards).where(and(eq(loyaltyCards.id, id), eq(loyaltyCards.tenantId, tenantId))).for('update')
-        if (!card) return { status: 404, body: { error: 'Tarjeta no encontrada' } }
+        const [locked] = await tx.select().from(loyaltyCards).where(and(eq(loyaltyCards.id, id), eq(loyaltyCards.tenantId, tenantId))).for('update')
+        if (!locked) return { status: 404, body: { error: 'Tarjeta no encontrada' } }
         if (await usedInTx(tx, tenantId, requestId)) return { status: 0, body: {}, duplicate: true }
+        // A reload of an expired card: the old balance expires first (it is not revived), then the new one starts.
+        const { card } = await expireIfDue(tx, locked, new Date(), { triggeredBy: request.user.id })
         const g = await moneyProgramFor(tx, card, ['gift'])
         if (!g.program) return { status: 409, body: { error: g.error } }
         const cfg = giftConfigOf(g.program.typeConfig)
         if (!cfg.allowTopUp) return { status: 409, body: { error: 'Este programa no permite recargar las tarjetas.' } }
         const problem = amountProblem(cents, cfg.maxOperationCents)
         if (problem) return { status: 400, body: { error: problem } }
-        const done = await loadBalance(tx, card, { amountCents: cents, userId: request.user.id, requestId, note: 'Recarga' })
+        const done = await loadBalance(tx, card, { amountCents: cents, userId: request.user.id, requestId, note: 'Recarga', renewExpiresAt: renewalFor(g.program, new Date(), card) })
         if (!done.ok) return { status: 409, body: { error: FAILURES[done.reason] } }
         return {
           status: 200, cardId: card.id, amountCents: cents,
@@ -485,8 +547,9 @@ export async function loyaltyBalanceRoutes(app: FastifyInstance) {
     if (delta === null || delta === 0) return reply.code(400).send({ error: 'Escribe un monto válido distinto de cero (por ejemplo 50 o -50)' })
 
     const out: Out = await db.transaction(async (tx) => {
-      const [card] = await tx.select().from(loyaltyCards).where(and(eq(loyaltyCards.id, id), eq(loyaltyCards.tenantId, request.tenant.id))).for('update')
-      if (!card) return { status: 404, body: { error: 'Tarjeta no encontrada' } }
+      const [locked] = await tx.select().from(loyaltyCards).where(and(eq(loyaltyCards.id, id), eq(loyaltyCards.tenantId, request.tenant.id))).for('update')
+      if (!locked) return { status: 404, body: { error: 'Tarjeta no encontrada' } }
+      const { card } = await expireIfDue(tx, locked, new Date(), { triggeredBy: request.user.id })
       const g = await moneyProgramFor(tx, card, ['gift', 'cashback'], { allowInactiveProgram: true })
       if (!g.program) return { status: 409, body: { error: g.error } }
       const done = await adjustBalance(tx, card, { deltaCents: delta, userId: request.user.id, note: parsed.data.note })
@@ -510,8 +573,15 @@ export async function loyaltyBalanceRoutes(app: FastifyInstance) {
     let out: Out
     try {
       out = await db.transaction(async (tx) => {
-        const [card] = await tx.select().from(loyaltyCards).where(and(eq(loyaltyCards.id, original.cardId), eq(loyaltyCards.tenantId, tenantId))).for('update')
-        if (!card) return { status: 404, body: { error: 'Tarjeta no encontrada' } }
+        const [locked] = await tx.select().from(loyaltyCards).where(and(eq(loyaltyCards.id, original.cardId), eq(loyaltyCards.tenantId, tenantId))).for('update')
+        if (!locked) return { status: 404, body: { error: 'Tarjeta no encontrada' } }
+        // A reversal never revives an expired balance: the old one is zeroed first, and no money movement is reversed
+        // once the date has passed (the customer's money already expired).
+        const now = new Date()
+        const { card } = await expireIfDue(tx, locked, now, { triggeredBy: request.user.id })
+        if (original.type !== 'coupon_use' && card.expiresAt && card.expiresAt.getTime() < now.getTime()) {
+          return { status: 409, body: { error: `${expiredMessage(card)} Ya no se puede revertir este movimiento.` } }
+        }
         if (card.status === 'voided') return { status: 409, body: { error: 'La tarjeta está anulada; ya no se puede corregir.' } }
         if (original.type === 'coupon_use') {
           const back = await reverseCouponUse(tx, card, original, { userId: request.user.id, note: parsed.data.note })

@@ -68,7 +68,7 @@ describe('programa de regalo', () => {
     expect((await admin().put(`/api/admin/loyalty/programs/${stampsId}`, { name: 'Sellos E2E', cardType: 'gift' })).status).toBe(409)
     // Rules can be edited.
     const rules = await admin().put(`/api/admin/loyalty/programs/${giftId}`, { name: 'Regalo E2E', typeConfig: { maxOperationCents: 100000, allowTopUp: true } })
-    expect(rules.body.typeConfig).toEqual({ maxOperationCents: 100000, allowTopUp: true })
+    expect(rules.body.typeConfig).toEqual({ maxOperationCents: 100000, allowTopUp: true, expiresMonths: null })
   })
   it('los programas de sellos siguen siendo sellos', async () => {
     const list = await admin().get('/api/admin/loyalty/programs')

@@ -147,6 +147,9 @@ export async function buildPassData(card: CardRow, offer?: string | null, extra:
     cardType,
     balanceCents,
     ...(cardType === 'cashback' ? { cashbackPercentBp: cashbackConfigOf(program.typeConfig).percentBp } : {}),
+    // Balance expiry shown on money cards only while it matters (money on the card, date ahead).
+    ...((cardType === 'gift' || cardType === 'cashback') && fullCard?.expiresAt && balanceCents > 0 && fullCard.expiresAt.getTime() > Date.now()
+      ? { balanceExpiresAt: fullCard.expiresAt } : {}),
     ...(coupon ? { coupon } : {}),
     ...(discount ? { discount } : {}),
     rewardThreshold: program.rewardThreshold,

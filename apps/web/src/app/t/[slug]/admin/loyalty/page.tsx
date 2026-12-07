@@ -10,6 +10,8 @@ import { PassPreview } from './PassPreview'
 import { LogoUploader } from '@/components/LogoUploader'
 import { HandoffModal } from './HandoffModal'
 import { CouponScanPanel, DiscountScanPanel, IssueDiscountCardModal } from './CouponUi'
+import { ExpiryApplySection, EXPIRY_LEGAL_WARNING } from './ExpiryUi'
+import { useConfirmDialog } from '@/components/ConfirmDialog'
 import { GiftScanPanel, CashbackScanPanel, SellGiftCardModal, BalanceActionModal, VoidWithBalanceModal, CASH_NOTICE, CASHBACK_NOTICE, type BalanceAction } from './MoneyCardUi'
 import { formatMoney, parseMoneyToCents, parsePercentToBp, formatPercentBp, cashbackConfigOf, giftConfigOf, couponConfigOf, couponState, formatShortDate, COUPON_STATE_LABELS, discountConfigOf, discountText, discountExpired, isMoneyType, cardTypeOf, CARD_TYPE_LABELS, IMPLEMENTED_CARD_TYPES, defaultNotificationsFor, notificationVariablesFor, type CardType } from '@storehub/schemas'
 import { normalizeMxPhone, normalizeMemberCode, MAX_STAMPS, DEFAULT_STAMP_COLORS, STAMP_ICONS, DEFAULT_STAMP_ICON, getStampIcon,
@@ -463,6 +465,7 @@ function CardDetail({ token, cardId, onClose, onHandOff, onVoid, onBlock, onUnbl
                 ) : money ? (
                   <>
                     <Row label="Saldo"><span className="font-bold" data-testid="card-balance">{formatMoney(card.balanceCents ?? 0)}</span></Row>
+                    <Row label="Vence el saldo"><span data-testid="card-balance-expiry">{card.expiresAt ? `${new Date(card.expiresAt).getTime() < Date.now() ? 'Venció el' : ''} ${formatShortDate(card.expiresAt, TZ)}`.trim() : 'No vence'}</span></Row>
                     <Row label="Fecha de alta">{formatDateTime(card.createdAt)}</Row>
                     <Row label="Último movimiento">{formatDateTime(card.lastScanAt)}</Row>
                   </>
@@ -1112,6 +1115,7 @@ const NOTIFICATION_ROWS: { key: NotifKey; title: string; when: string; scheduled
   { key: 'redeem', title: 'Al canjear el premio', when: 'Cuando se le entrega su premio en caja.' },
   { key: 'birthday', title: 'Cumpleaños', when: 'El día de su cumpleaños (si lo dio al registrarse).', scheduled: true },
   { key: 'inactive', title: 'Recordatorio de última visita', when: 'Cuando no viene en cierto número de días.', scheduled: true },
+  { key: 'expiring', title: 'Antes de que venza el saldo', when: 'Unos días antes de la fecha de vencimiento (solo si el saldo vence).', scheduled: true },
 ]
 
 /** On/off + editable (prefilled) message per notice, with a live example of the final text. */
@@ -1136,15 +1140,16 @@ function NotificationsSection({ value, onChange, example, sendHour, onSendHourCh
   const defaults = defaultNotificationsFor(cardType)
   const variables = notificationVariablesFor(cardType)
   // Money cards: "earn" is a load and "redeem" a spend; there is no prize notice.
-  const rows = (cardType === 'discount'
-    ? NOTIFICATION_ROWS.filter((r) => r.key !== 'prize' && r.key !== 'earn').map((r) => r.key === 'redeem' ? { ...r, title: 'Al registrar un uso', when: 'Cada vez que se registra el descuento en caja.' } : r)
+  const rows = (!money ? NOTIFICATION_ROWS.filter((r) => r.key !== 'expiring') : NOTIFICATION_ROWS)
+  const typedRows = (cardType === 'discount'
+    ? rows.filter((r) => r.key !== 'prize' && r.key !== 'earn').map((r) => r.key === 'redeem' ? { ...r, title: 'Al registrar un uso', when: 'Cada vez que se registra el descuento en caja.' } : r)
     : cardType === 'coupon'
-    ? NOTIFICATION_ROWS.filter((r) => r.key !== 'prize' && r.key !== 'earn').map((r) => r.key === 'redeem' ? { ...r, title: 'Al usar el cupón', when: 'Cuando se usa el cupón en caja.' } : r)
+    ? rows.filter((r) => r.key !== 'prize' && r.key !== 'earn').map((r) => r.key === 'redeem' ? { ...r, title: 'Al usar el cupón', when: 'Cuando se usa el cupón en caja.' } : r)
     : money
-    ? NOTIFICATION_ROWS.filter((r) => r.key !== 'prize').map((r) =>
+    ? rows.filter((r) => r.key !== 'prize').map((r) =>
       r.key === 'earn' ? (cardType === 'cashback' ? { ...r, title: 'Al ganar cashback', when: 'Cada compra que genera cashback.' } : { ...r, title: 'Al cargar saldo', when: 'Cuando se carga o se recarga saldo en la tarjeta.' })
         : r.key === 'redeem' ? { ...r, title: 'Al usar saldo', when: 'Cada vez que se usa saldo en caja.' } : r)
-    : NOTIFICATION_ROWS)
+    : rows)
   return (
     <section className="bg-white rounded-xl border border-gray-100 p-5 space-y-4">
       <div>
@@ -1167,7 +1172,7 @@ function NotificationsSection({ value, onChange, example, sendHour, onSendHourCh
       <p className="text-xs text-gray-400 -mt-2">
         Los avisos programados solo llegan a quien tiene la tarjeta instalada en su celular. En Android llegan como mensaje de la tarjeta (Google permite 3 avisos con notificación por tarjeta al día; los demás quedan en la tarjeta sin notificar).
       </p>
-      {rows.map(({ key, title, when, scheduled }) => {
+      {typedRows.map(({ key, title, when, scheduled }) => {
         const item = value[key]
         const text = item.message.trim() ? item.message : defaults[key].message
         return (
@@ -1186,6 +1191,15 @@ function NotificationsSection({ value, onChange, example, sendHour, onSendHourCh
             </label>
             {item.enabled && (
               <div className="pl-6 space-y-2">
+                {key === 'expiring' && (
+                  <label className="flex items-center gap-2 text-sm text-gray-700">
+                    Avisar
+                    <input type="number" min={1} max={60} value={value.expiring.days} aria-label="Días de aviso antes del vencimiento"
+                      onChange={(e) => patch('expiring', { days: Number(e.target.value) || 7 })}
+                      className="w-20 border border-gray-300 rounded-lg px-2 py-1 text-sm" />
+                    días antes
+                  </label>
+                )}
                 {key === 'inactive' && (
                   <label className="flex items-center gap-2 text-sm text-gray-700">
                     Si no viene en
@@ -1282,6 +1296,11 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
   const [maxOperation, setMaxOperation] = useState(((cashback ? cbRules.maxOperationCents : giftRules.maxOperationCents) / 100).toFixed(2))
   const [allowTopUp, setAllowTopUp] = useState(giftRules.allowTopUp)
   const [percent, setPercent] = useState(String(cbRules.percentBp / 100))
+  // Balance expiry (gift, cashback): '' = never (default), else months after the last load.
+  const storedMonths = program ? (cashback ? cashbackConfigOf(program.typeConfig).expiresMonths : gift ? giftRules.expiresMonths : null) : null
+  const [expMonths, setExpMonths] = useState(storedMonths ? String(storedMonths) : '')
+  const expMonthsN = expMonths === '' ? null : Number(expMonths)
+  const { ask: askExpiry, dialog: expiryDialog } = useConfirmDialog()
   const [minPurchase, setMinPurchase] = useState((cbRules.minPurchaseCents / 100).toFixed(2))
   const [current, setCurrent] = useState<any>(program ? {
     name: program.name, active: program.active, pointsPerVisit: program.pointsPerVisit,
@@ -1343,7 +1362,7 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
   )
 
   const save = useMutation({
-    mutationFn: () => api(
+    mutationFn: (confirmExpiry?: boolean) => api(
       program ? `/api/admin/loyalty/programs/${program.id}` : '/api/admin/loyalty/programs',
       {
         method: program ? 'PUT' : 'POST', token,
@@ -1358,8 +1377,9 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
           branding: current.branding ?? {},
           notifications: { ...current.notifications, sendHour: current.sendHour },
           cardType,
-          ...(gift ? { typeConfig: { maxOperationCents: maxOperationCents ?? 500000, allowTopUp } } : {}),
-          ...(cashback ? { typeConfig: { percentBp: percentBp ?? 500, minPurchaseCents: minPurchaseCents ?? 0, maxOperationCents: maxOperationCents ?? 200000 } } : {}),
+          ...(gift ? { typeConfig: { maxOperationCents: maxOperationCents ?? 500000, allowTopUp, expiresMonths: expMonthsN } } : {}),
+          ...(cashback ? { typeConfig: { percentBp: percentBp ?? 500, minPurchaseCents: minPurchaseCents ?? 0, maxOperationCents: maxOperationCents ?? 200000, expiresMonths: expMonthsN } } : {}),
+          ...(confirmExpiry ? { confirmExpiryChange: true } : {}),
           ...(discountType ? { typeConfig: {
             percentBp: dsBp ?? 1000, conditions: dsConditions.trim(), enrollment: dsEnrollment,
             validity: dsMode === 'days' ? { mode: 'days', days: dsDaysN } : dsMode === 'until' ? { mode: 'until', until: dsUntil } : { mode: 'none' },
@@ -1372,6 +1392,12 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
       },
     ),
     onSuccess: onDone,
+    // Activating / shortening the expiry of a program whose customers have money: the server asks for an explicit OK.
+    onError: async (e: any) => {
+      if (e?.code !== 'EXPIRY_CONFIRMATION') return
+      const ok = await askExpiry({ title: 'Vencimiento del saldo', message: `${EXPIRY_LEGAL_WARNING} La regla aplica al saldo que se cargue desde ahora; para las tarjetas que ya tienen saldo usa «Vencer el saldo de tarjetas ya entregadas».`, confirmLabel: 'Guardar de todos modos', danger: true })
+      if (ok) save.mutate(true)
+    },
   })
 
   const thr = current.rewardThreshold === '' ? 0 : Number(current.rewardThreshold) || 0
@@ -1554,6 +1580,19 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
               <p className="sm:col-span-2 text-xs text-amber-700 bg-amber-50 rounded-lg px-3 py-2">{CASH_NOTICE}</p>
             </div>
           )}
+          {money && (
+            <div className="border-t border-gray-100 pt-4">
+              <Field label="Vencimiento del saldo" hint="Lo recomendado es que no venza. Si vence, cada carga o cashback renueva la fecha de toda la tarjeta y el cliente recibe un aviso antes.">
+                <select value={expMonths} onChange={(e) => setExpMonths(e.target.value)} aria-label="Vencimiento del saldo" className={input}>
+                  <option value="">No vence (recomendado)</option>
+                  {[1, 3, 6, 12, 18, 24, 36].map((m) => <option key={m} value={String(m)}>{m === 1 ? '1 mes' : `${m} meses`} después de la última carga</option>)}
+                </select>
+              </Field>
+              {expMonthsN !== null && (storedMonths === null || expMonthsN < storedMonths) && (
+                <p className="mt-2 text-xs font-medium text-red-700" data-testid="expiry-rule-warning">{EXPIRY_LEGAL_WARNING}</p>
+              )}
+            </div>
+          )}
           {!nonStamps && <div className="grid sm:grid-cols-2 gap-4">
             <Field label="Meta de premio (puntos)" hint={showStamps ? `Se muestran ${thr} sellos en la tarjeta.` : `De 1 a ${MAX_STAMPS} se muestran sellos; más, solo el número.`}>
               <input type="number" min={1} value={current.rewardThreshold} onChange={(e) => set({ rewardThreshold: e.target.value })} placeholder="Ej. 10" className={input} />
@@ -1649,18 +1688,22 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
             rewardDescription: current.rewardDescription || null,
             cardType, balanceCents: 25000, amountCents: 5000,
             discountText: discountText({ percentBp: dsBp ?? 1000, conditions: dsConditions.trim() }),
-            couponDescription: cpDescription.trim() || 'Tu cupón', usesLeft: Math.max(0, (cpUsesN || 1) - 1), expiresText: cpMode === 'none' ? null : '31 dic 2026',
+            couponDescription: cpDescription.trim() || 'Tu cupón', usesLeft: Math.max(0, (cpUsesN || 1) - 1),
+            expiresText: couponType ? (cpMode === 'none' ? null : '31 dic 2026') : discountType ? (dsMode === 'none' ? null : '31 dic 2026') : money ? '31 dic 2026' : null,
           }}
         />
+
+        {program && money && <ExpiryApplySection token={token} programId={program.id} />}
 
         <div className="lg:hidden bg-white rounded-xl border border-gray-100 p-5">{preview}</div>
 
         <div className="flex items-center gap-3">
-          <button onClick={() => save.mutate()} disabled={save.isPending || !current.name.trim() || giftInvalid}
+          <button onClick={() => save.mutate(false)} disabled={save.isPending || !current.name.trim() || giftInvalid || (expMonthsN !== null && (!Number.isInteger(expMonthsN) || expMonthsN < 1 || expMonthsN > 120))}
             className="bg-gray-900 text-white rounded-lg px-5 py-2 text-sm font-medium hover:bg-gray-800 disabled:opacity-50">
             {save.isPending ? 'Guardando…' : 'Guardar'}
           </button>
-          {save.isError && <span className="text-sm text-red-600">{(save.error as Error).message}</span>}
+          {save.isError && (save.error as any)?.code !== 'EXPIRY_CONFIRMATION' && <span className="text-sm text-red-600">{(save.error as Error).message}</span>}
+          {expiryDialog}
         </div>
       </div>
 

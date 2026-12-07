@@ -16,7 +16,7 @@ import { sendCardUpdate } from './push-dispatcher.js'
 import { getGoogleConfig } from './config.js'
 
 /** SQL (card alias `c`): a notice can reach the card. Twin of reachableSql in install-state-sql.ts. */
-function reachable() {
+export function reachable() {
   const apple = sql`exists (select 1 from apple_pass_registrations r where r.card_id = c.id)`
   if (!getGoogleConfig()) return apple
   return sql`(${apple} or c.google_link_opened_at is not null or c.google_has_users = true or c.google_checked_at is null)`
@@ -30,10 +30,11 @@ type Log = (msg: string, extra?: Record<string, unknown>) => void
 interface ProgramRow { id: string; tenant_id: string; notifications: unknown; card_type: string }
 
 /** Insert the log row (status by installation) unless the card already has one for this period. */
-async function record(p: ProgramRow, cardId: string, kind: NoticeKind, period: string, installed: boolean): Promise<string | null> {
+export async function record(p: Pick<ProgramRow, 'id' | 'tenant_id'>, cardId: string, kind: NoticeKind, period: string, installed: boolean, message?: string): Promise<string | null> {
   const [row] = await db.insert(loyaltyNoticeLog).values({
     tenantId: p.tenant_id, programId: p.id, cardId, kind, period,
     status: installed ? 'pending' : 'skipped_not_installed',
+    ...(message ? { message } : {}),
   }).onConflictDoNothing().returning({ id: loyaltyNoticeLog.id })
   return row && installed ? row.id : null
 }
@@ -50,7 +51,8 @@ export async function runNoticesTick(opts: { enqueue: (job: NoticeJob) => Promis
 
   for (const p of programs) {
     const settings = resolveNotifications(p.notifications, p.card_type)
-    if (!settings.birthday.enabled && !settings.inactive.enabled) continue
+    const money = p.card_type === 'gift' || p.card_type === 'cashback'
+    if (!settings.birthday.enabled && !settings.inactive.enabled && !(money && settings.expiring.enabled)) continue
     if (!isSendTime(local, resolveNoticeSendHour(p.notifications))) continue
     totals.programs++
 
@@ -65,6 +67,25 @@ export async function runNoticesTick(opts: { enqueue: (job: NoticeJob) => Promis
           and not exists (select 1 from loyalty_notice_log l where l.card_id = c.id and l.kind = 'birthday' and l.period = ${period})`)) as unknown as Array<{ id: string; installed: boolean }>
       for (const r of rows) {
         const logId = await record(p, r.id, 'birthday', period, r.installed)
+        if (logId) { await opts.enqueue({ logId }); totals.queued++ } else if (!r.installed) totals.skipped++
+      }
+    }
+
+    if (money && settings.expiring.enabled) {
+      // Balance about to expire: within the next N days, still with money. Period = the expiry day, so a renewed card
+      // (new date) gets a new reminder and the same date never notifies twice.
+      const rows = (await db.execute(sql`
+        select c.id, ${reachable()} as installed,
+          to_char((c.expires_at at time zone 'UTC') at time zone ${NOTICE_TIME_ZONE}, 'YYYY-MM-DD') as period
+        from loyalty_cards c
+        where c.program_id = ${p.id} and c.status = 'active' and c.balance_cents > 0 and c.expires_at is not null
+          and c.expires_at > (now() at time zone 'UTC')
+          and c.expires_at <= (now() at time zone 'UTC') + make_interval(days => ${settings.expiring.days})
+          and not exists (
+            select 1 from loyalty_notice_log l where l.card_id = c.id and l.kind = 'expiring'
+              and l.period = to_char((c.expires_at at time zone 'UTC') at time zone ${NOTICE_TIME_ZONE}, 'YYYY-MM-DD'))`)) as unknown as Array<{ id: string; installed: boolean; period: string }>
+      for (const r of rows) {
+        const logId = await record(p, r.id, 'expiring', r.period, r.installed)
         if (logId) { await opts.enqueue({ logId }); totals.queued++ } else if (!r.installed) totals.skipped++
       }
     }
@@ -112,12 +133,15 @@ export async function deliverNotice(job: NoticeJob, opts: { isLastAttempt?: bool
     const program = await db.query.loyaltyPrograms.findFirst({ where: (p, { eq }) => eq(p.id, entry.programId) })
     const tenant = await db.query.tenants.findFirst({ where: (t, { eq }) => eq(t.id, entry.tenantId), columns: { name: true } })
     if (!card || !program || card.status !== 'active') return await fail('La tarjeta ya no está activa')
-    const setting = resolveNotifications(program.notifications, program.cardType)[entry.kind as NoticeKind]
-    if (!setting?.enabled) return await fail('El aviso se apagó antes de enviarse')
-    const text = renderNotification(setting.message, {
+    // Notices written when they were created (an expiry applied or cancelled by the owner) carry their own text.
+    const preset = entry.message
+    const setting = preset ? null : resolveNotifications(program.notifications, program.cardType)[entry.kind as 'birthday' | 'inactive' | 'expiring']
+    if (!preset && !setting?.enabled) return await fail('El aviso se apagó antes de enviarse')
+    const text = preset ?? renderNotification(setting!.message, {
       customerName: card.customerName, businessName: tenant?.name ?? program.name, points: card.points,
       rewardThreshold: program.rewardThreshold, rewardDescription: program.rewardDescription,
       cardType: cardTypeOf(program.cardType), balanceCents: card.balanceCents,
+      ...(card.expiresAt ? { expiresText: formatShortDate(card.expiresAt, NOTICE_TIME_ZONE) } : {}),
       ...(cardTypeOf(program.cardType) === 'discount' ? { discountText: discountText(discountConfigOf(program.typeConfig)), expiresText: card.expiresAt ? formatShortDate(card.expiresAt, NOTICE_TIME_ZONE) : null } : {}),
       ...(cardTypeOf(program.cardType) === 'coupon' ? { couponDescription: couponConfigOf(program.typeConfig).description, usesLeft: card.usesLeft, expiresText: card.expiresAt ? formatShortDate(card.expiresAt, NOTICE_TIME_ZONE) : null } : {}),
     })
