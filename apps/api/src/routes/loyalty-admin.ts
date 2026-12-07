@@ -16,10 +16,10 @@ import { managedLogoProblem } from '../lib/branding/logo-store.js'
 import { pruneLogosSafely } from '../lib/branding/logo-events.js'
 import { syncGoogleClassSafely } from '../lib/loyalty/google-pass.js'
 import { db, loyaltyPrograms, loyaltyCards, loyaltyTransactions, loyaltyCampaigns, applePassRegistrations, loyaltyRecoveryTokens, auditLog } from '@storehub/db'
-import { eq, and, sql, gt, isNull } from 'drizzle-orm'
+import { eq, and, sql, gt, isNull, inArray, desc } from 'drizzle-orm'
 import crypto from 'node:crypto'
 import { HANDOFF_TTL_MS, handoffStatus, handoffBlockedReason } from '../lib/loyalty/card-handoff.js'
-import { loyaltyProgramSchema, loyaltyScanSchema, loyaltyRedeemSchema, loyaltyAdjustSchema, loyaltyCampaignSchema, normalizeMxPhone, normalizeMemberCode, cardTypeOf, isMoneyType, giftConfigOf, loyaltyVoidSchema, formatMoney } from '@storehub/schemas'
+import { loyaltyProgramSchema, loyaltyScanSchema, loyaltyRedeemSchema, loyaltyAdjustSchema, loyaltyCampaignSchema, normalizeMxPhone, normalizeMemberCode, cardTypeOf, isMoneyType, giftConfigOf, cashbackConfigOf, loyaltyVoidSchema, formatMoney } from '@storehub/schemas'
 import { adjustBalance } from '../lib/loyalty/movements.js'
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission } from '../middleware/permissions.js'
@@ -33,10 +33,12 @@ import { resolveProgramType } from '../lib/loyalty/program-type.js'
 
 /** Whether a program edit changes what the customer sees on the pass. */
 function passLookChanged(
-  before: { name: string; rewardThreshold: number | null; rewardDescription: string | null; branding: unknown } | undefined,
-  after: { name: string; rewardThreshold: number | null; rewardDescription: string | null; branding: unknown },
+  before: { name: string; rewardThreshold: number | null; rewardDescription: string | null; branding: unknown; cardType?: string; typeConfig?: unknown } | undefined,
+  after: { name: string; rewardThreshold: number | null; rewardDescription: string | null; branding: unknown; cardType?: string; typeConfig?: unknown },
 ): boolean {
   if (!before) return false
+  // The cashback percent is printed on the pass (the other rules of a type are not).
+  if (after.cardType === 'cashback' && cashbackConfigOf(before.typeConfig).percentBp !== cashbackConfigOf(after.typeConfig).percentBp) return true
   return before.name !== after.name
     || before.rewardThreshold !== after.rewardThreshold
     || before.rewardDescription !== after.rewardDescription
@@ -519,6 +521,11 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
       // call (routes/loyalty-balance.ts, with its own idempotency key). Spending needs the QR's member code: a phone
       // lookup (or an old UUID QR) shows the balance but cannot spend it.
       if (cardTypeOf(program.cardType) !== 'stamps') {
+        // A purchase registered minutes ago is shown to the cashier (the same purchase twice is the usual slip).
+        const [recent] = await tx.select({ createdAt: loyaltyTransactions.createdAt, type: loyaltyTransactions.type, amountCents: loyaltyTransactions.amountCents, purchaseCents: loyaltyTransactions.purchaseCents })
+          .from(loyaltyTransactions)
+          .where(and(eq(loyaltyTransactions.cardId, card.id), gt(loyaltyTransactions.createdAt, new Date(now.getTime() - 10 * 60_000)), inArray(loyaltyTransactions.type, ['cashback', 'spend'])))
+          .orderBy(desc(loyaltyTransactions.createdAt)).limit(1)
         return {
           status: 200,
           body: {
@@ -527,7 +534,8 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
             programName: program.name,
             needsInput: true,
             canSpend: parsed.data.via === 'qr' && !isUuid && !!code,
-            config: giftConfigOf(program.typeConfig),
+            config: cardTypeOf(program.cardType) === 'cashback' ? cashbackConfigOf(program.typeConfig) : giftConfigOf(program.typeConfig),
+            recent: recent ?? null,
           },
         }
       }

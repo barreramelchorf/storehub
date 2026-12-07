@@ -490,7 +490,7 @@ Los tipos nuevos se construyen para **solo lealtad**; esto es lo que falta para 
 - **Método de pago "saldo de tarjeta".** Hoy un pago con saldo de regalo/cashback se registra como venta en efectivo y la carga de una
   tarjeta de regalo cobrada en efectivo no entra a la sesión de caja: el **arqueo** (corte de caja) no cuadra. Falta un método de pago
   "saldo" en ventas/sesiones de caja y que cargar saldo sea una entrada de efectivo que no es ingreso por ventas.
-- **Cashback ligado a la venta.** Acumular desde el total real de la venta (hoy lo captura el cajero). Las funciones de dinero de
+- **Cashback ligado a la venta.** Acumular desde el total real de la venta (hoy lo captura el cajero en el escáner de Lealtad, con `op: 'purchase'`; un error de captura se corrige con la reversa). Si el saldo de cashback paga parte de una venta, en el POS hoy se registra la venta completa: el cajero aplica el descuento a mano. Las funciones de dinero de
   `movements.ts` ya aceptan `saleId` y `at` para esto; falta el índice único venta+tarjeta y el estado en `sale_loyalty_cards`.
 - **Cancelación/devolución de venta** con cashback o saldo usado: hoy es una reversa manual de un gerente (`reversal`); con el POS debe
   ser automática, como el sello (loyalty-pos.md 4.6).

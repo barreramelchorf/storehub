@@ -1,6 +1,6 @@
 # Tipos de tarjeta de lealtad (cupón, cashback, regalo, descuento)
 
-Estado: **decisiones cerradas (sección 10). Parte 1 (base + regalo) construida, en revisión** (2026-12-06). Partes 2 a 6 pendientes.
+Estado: **decisiones cerradas (sección 10). Partes 1 (base + regalo) y 2 (cashback) construidas, en revisión** (2026-12-07). Partes 3 a 6 pendientes.
 Rama: `feat/loyalty-card-types`. Origen: gap G1 de `analisis-loyalty-vs-woncards.md` (sección 1.1).
 
 ## 1. Alcance
@@ -253,3 +253,19 @@ saldo, borrado bloqueado, pases Apple y Google con saldo, avisos por tipo, panta
 Solo `stamps` y `gift` se pueden crear (`IMPLEMENTED_CARD_TYPES`); la base de datos ya acepta los cinco. Columnas `uses_left` y `expires_at`
 ya existen pero ninguna parte las usa todavía (cupón, descuento y vencimiento).
 Ajuste respecto al diseño: la operación de gasto no usa `purchase_cents` ni `parent_tx_id` (llegan con cashback, parte 2).
+
+## 12. Parte 2 construida: cashback (2026-12-07)
+
+- Programa `cashback`: `typeConfig = { percentBp (obligatorio, 1..10000), minPurchaseCents (0), maxOperationCents ($2,000.00) }`. Registro
+  público como sellos (la página dice "Gana N % de cashback"), tarjeta empieza en $0 sin puntos.
+- Escáner: `operate` con `op: 'purchase'`, total de la compra y `useBalance` opcional. Una transacción, hasta dos movimientos: `spend`
+  (lleva el `requestId`) y `cashback` (`parent_tx_id` = el `spend`), ambos con `purchase_cents`. Sin saldo usado, el `cashback` lleva la clave.
+- Reglas: cashback = `floor((compra − saldo usado) × %)`, solo si esa parte llega al mínimo. Nunca se gana cashback sobre saldo. Saldo usado
+  ≤ saldo y ≤ compra. Compra sin saldo que no genera cashback: 409 (no se escribe un movimiento en 0).
+- Idempotencia: con la tarjeta bloqueada, si el `requestId` ya existe se responde con el primer resultado ANTES de revisar el saldo (si no,
+  un reintento concurrente de un cobro que ya se hizo fallaba con "saldo insuficiente"). Mismo arreglo aplicado a recargas de regalo.
+- Compra repetida: el escaneo trae el último movimiento de dinero de los últimos 10 min y el escáner lo avisa antes de registrar.
+- Pase: saldo en el principal y "CASHBACK: N % de tus compras" (Apple, campo secundario fijo; Google, módulo de texto). Cambiar el % re-emite
+  los pases del programa, sin aviso.
+- Reversa: un `cashback` se revierte como una carga (solo lo que queda de saldo). Recargar no aplica a cashback (409).
+- Las dos filas de una operación usan `clock_timestamp()` para que el historial las muestre en orden.

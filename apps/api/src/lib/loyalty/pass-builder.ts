@@ -5,7 +5,7 @@
 import { db } from '@storehub/db'
 import type { PassData, PassBranding } from './pass-data.js'
 import { isRedactedDemoCard } from './demo-logic.js'
-import { earnedPrizeNow, resolveNotifications, renderNotification, cardTypeOf } from '@storehub/schemas'
+import { earnedPrizeNow, resolveNotifications, renderNotification, cardTypeOf, cashbackConfigOf } from '@storehub/schemas'
 
 export interface CardRow {
   id: string
@@ -135,6 +135,7 @@ export async function buildPassData(card: CardRow, offer?: string | null, extra:
     points: card.points,
     cardType,
     balanceCents,
+    ...(cardType === 'cashback' ? { cashbackPercentBp: cashbackConfigOf(program.typeConfig).percentBp } : {}),
     rewardThreshold: program.rewardThreshold,
     rewardDescription: program.rewardDescription,
     offer: redacted ? null : resolvedOffer,

@@ -40,6 +40,8 @@ export interface PassData {
   /** Card type (stamps unless the program says otherwise) and, for money cards, the balance in cents. */
   cardType: CardType
   balanceCents: number
+  /** Cashback cards: the percent earned on purchases, in basis points (500 = 5 %). Printed on the pass. */
+  cashbackPercentBp?: number
   /** Points needed for the reward (optional). */
   rewardThreshold?: number | null
   /** Reward description, e.g. "Café gratis" (optional). */

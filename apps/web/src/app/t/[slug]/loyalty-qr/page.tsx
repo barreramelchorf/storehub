@@ -39,6 +39,8 @@ export default async function LoyaltyQrPage({ params, searchParams }: { params: 
       programName={program.programName}
       rewardDescription={program.rewardDescription}
       rewardThreshold={program.rewardThreshold}
+      cardType={program.cardType}
+      highlight={program.highlight}
     />
   )
 }

@@ -16,7 +16,7 @@
 import { SignJWT, importPKCS8 } from 'jose'
 import { getGoogleConfig, getWebServiceBaseUrl } from './config.js'
 import { type PassData, DEFAULT_BRANDING } from './pass-data.js'
-import { stampState, rewardProgress, isMoneyType, formatMoneyShort } from '@storehub/schemas'
+import { stampState, rewardProgress, isMoneyType, formatMoneyShort, formatPercentBp } from '@storehub/schemas'
 import type { ProgramPassData } from './pass-builder.js'
 import { googleFallbackLogoUrl, googleHeroUrl } from './wallet-assets.js'
 import { googleManagedLogoUrl } from './logo-images.js'
@@ -144,6 +144,9 @@ export function buildObjectPayload(
     ? [{ id: 'offer', body: data.offer }]
     : []
   const textModulesData: Array<{ id: string; header: string; body: string }> = []
+  if (money && data.cashbackPercentBp) {
+    textModulesData.push({ id: 'cashback', header: 'Cashback', body: `Ganas ${formatPercentBp(data.cashbackPercentBp)} de tus compras en saldo para usar aquí.` })
+  }
   if (!money && data.rewardThreshold && data.rewardThreshold > 0) {
     const unit = state.mode === 'stamps' ? (data.rewardThreshold === 1 ? 'sello' : 'sellos') : 'puntos'
     textModulesData.push({

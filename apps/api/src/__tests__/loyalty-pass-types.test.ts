@@ -33,6 +33,15 @@ describe('pase de Google: tarjetas de sellos (sin cambios) y de regalo', () => {
     expect(p).not.toHaveProperty('textModulesData')
     expect(p.barcode.value).toBe('ABCD2345')
   })
+  it('cashback: saldo y la regla impresa en la tarjeta', () => {
+    const p = buildObjectPayload({ ...base, cardType: 'cashback', balanceCents: 4500, points: 0, offer: null, cashbackPercentBp: 250 } as any, 'ISS', 'prog', { heroUri: null })
+    expect(p.loyaltyPoints).toEqual({ label: 'Saldo', balance: { string: '$45' } })
+    expect(p.textModulesData).toEqual([{ id: 'cashback', header: 'Cashback', body: 'Ganas 2.5 % de tus compras en saldo para usar aquí.' }])
+    expect(p).not.toHaveProperty('secondaryLoyaltyPoints')
+    // A gift card has no such line.
+    const g = buildObjectPayload({ ...base, cardType: 'gift', balanceCents: 4500, points: 0, offer: null } as any, 'ISS', 'prog', { heroUri: null })
+    expect(g).not.toHaveProperty('textModulesData')
+  })
   it('regalo con centavos y tarjeta anulada', () => {
     const p = buildObjectPayload({ ...base, cardType: 'gift', balanceCents: 5, points: 0, offer: null, voided: true } as any, 'ISS', 'prog', { heroUri: null })
     expect(p.loyaltyPoints.balance).toEqual({ string: '$0.05' })
