@@ -36,6 +36,9 @@ export const LOGIN_LIMIT = { max: 10, timeWindow: '15 minutes' } as const
 /** Login attempts per client IP across ALL accounts (credential spraying). */
 export const LOGIN_IP_LIMIT = { max: 30, windowMs: 15 * 60_000 } as const
 
+/** Money operations at the counter (spend balance) per client IP: the shop's cashiers share one, so it is roomy. */
+export const OPERATE_LIMIT = { max: 120, timeWindow: '1 minute' } as const
+
 /** Public card enrollment per client IP (a shop's WiFi shares one IP: keep it roomy). */
 export const ENROLL_IP_LIMIT = { max: 60, timeWindow: '1 hour' } as const
 

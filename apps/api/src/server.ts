@@ -30,6 +30,7 @@ import { storageRoutes } from './routes/storage.js'
 import { loyaltyPublicRoutes, loyaltyPassRoutes } from './routes/loyalty-public.js'
 import { loyaltyDemoRoutes } from './routes/loyalty-demo.js'
 import { loyaltyAdminRoutes } from './routes/loyalty-admin.js'
+import { loyaltyBalanceRoutes } from './routes/loyalty-balance.js'
 import { posLoyaltyRoutes } from './routes/pos-loyalty.js'
 import { loyaltyAppleWsRoutes } from './routes/loyalty-apple-ws.js'
 import { loyaltyGoogleCallbackRoutes } from './routes/loyalty-google-callback.js'
@@ -147,6 +148,7 @@ await app.register(async (tenantApp) => {
   await tenantApp.register(brandingRoutes)
   await tenantApp.register(loyaltyPublicRoutes)
   await tenantApp.register(loyaltyAdminRoutes)
+  await tenantApp.register(loyaltyBalanceRoutes)
   await tenantApp.register(posLoyaltyRoutes)
 })
 

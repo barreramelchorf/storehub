@@ -9,6 +9,7 @@
  */
 import { z } from 'zod'
 import { rewardProgress, stampState } from './loyalty-stamps'
+import { cardTypeOf, formatMoney, isMoneyType, type CardType } from './loyalty-card-types'
 
 export const NOTIFICATION_MESSAGE_MAX = 150
 
@@ -43,6 +44,23 @@ export const DEFAULT_NOTIFICATIONS: LoyaltyNotifications = {
   inactive: { enabled: false, days: 30, message: '{nombre}, ¡te extrañamos! Te faltan {faltan} para {premio}.' },
 }
 
+/**
+ * Texts for money cards (gift). The slots keep their names so the panel, the scheduler and the passes work the same:
+ * `earn` = a load ("Al cargar saldo"), `redeem` = a spend ("Al usar saldo"); `prize` has no meaning and stays off.
+ */
+export const GIFT_NOTIFICATIONS: LoyaltyNotifications = {
+  earn: { enabled: true, message: '¡Cargamos {monto} a tu tarjeta! Tu saldo es {saldo}.' },
+  prize: { enabled: false, message: 'Sin uso en tarjetas de saldo.' },
+  redeem: { enabled: true, message: 'Usaste {monto}. Te quedan {saldo}.' },
+  birthday: { enabled: false, message: '¡Feliz cumpleaños, {nombre}! En {negocio} te esperamos para celebrarte.' },
+  inactive: { enabled: false, days: 30, message: '{nombre}, tienes {saldo} en tu tarjeta de {negocio}. ¡Te esperamos!' },
+}
+
+/** Default notification texts of a card type. */
+export function defaultNotificationsFor(cardType?: string | null): LoyaltyNotifications {
+  return isMoneyType(cardType) ? GIFT_NOTIFICATIONS : DEFAULT_NOTIFICATIONS
+}
+
 /** Variables the admin can use in a message (shown as help in the panel). */
 export const NOTIFICATION_VARIABLES = [
   { key: '{nombre}', help: 'nombre del cliente' },
@@ -51,6 +69,18 @@ export const NOTIFICATION_VARIABLES = [
   { key: '{faltan}', help: 'ej. "7 sellos"' },
   { key: '{premio}', help: 'el premio del programa' },
 ] as const
+
+/** Variables of money cards (the stamp ones, {progreso} {faltan} {premio}, mean nothing there). */
+export const MONEY_NOTIFICATION_VARIABLES = [
+  { key: '{nombre}', help: 'nombre del cliente' },
+  { key: '{negocio}', help: 'nombre de tu negocio' },
+  { key: '{saldo}', help: 'ej. "$250.00"' },
+  { key: '{monto}', help: 'lo que se cargó o se usó, ej. "$50.00"' },
+] as const
+
+export function notificationVariablesFor(cardType?: string | null) {
+  return isMoneyType(cardType) ? MONEY_NOTIFICATION_VARIABLES : NOTIFICATION_VARIABLES
+}
 
 /** Default local hour for scheduled notices (birthday, last visit). */
 export const DEFAULT_NOTICE_SEND_HOUR = 10
@@ -62,11 +92,12 @@ export function resolveNoticeSendHour(raw: unknown): number {
 }
 
 /** Stored value (possibly partial/old/empty) → full settings; an empty message uses the default. */
-export function resolveNotifications(raw: unknown): LoyaltyNotifications {
+export function resolveNotifications(raw: unknown, cardType?: string | null): LoyaltyNotifications {
   const parsed = loyaltyNotificationsSchema.safeParse(raw ?? {})
   const v = parsed.success ? parsed.data : {}
+  const defaults = defaultNotificationsFor(cardType)
   const pick = <K extends keyof LoyaltyNotifications>(k: K): LoyaltyNotifications[K] => {
-    const d = DEFAULT_NOTIFICATIONS[k]
+    const d = defaults[k]
     const s = v[k] as Partial<LoyaltyNotifications[K]> | undefined
     return { ...d, ...(s ?? {}), message: s?.message?.trim() ? s.message.trim() : d.message }
   }
@@ -79,6 +110,10 @@ export interface NotificationContext {
   points: number
   rewardThreshold?: number | null
   rewardDescription?: string | null
+  /** Money cards: the card type, its balance after the movement and the amount moved (cents). */
+  cardType?: CardType | string | null
+  balanceCents?: number
+  amountCents?: number
 }
 
 /**
@@ -109,6 +144,14 @@ export function displayFirstName(fullName: string): string {
 
 /** Replace the {variables} of a message with the card's data. Unknown {words} stay as typed. */
 export function renderNotification(template: string, ctx: NotificationContext): string {
+  if (isMoneyType(cardTypeOf(ctx.cardType))) {
+    const saldo = formatMoney(ctx.balanceCents ?? 0)
+    const money: Record<string, string> = {
+      nombre: displayFirstName(ctx.customerName), negocio: ctx.businessName, saldo, progreso: saldo,
+      monto: ctx.amountCents === undefined ? '' : formatMoney(ctx.amountCents), faltan: '', premio: '',
+    }
+    return template.replace(/\{(\w+)\}/g, (m, k: string) => (k in money ? money[k] : m)).replace(/\s{2,}/g, ' ').trim()
+  }
   const state = stampState(ctx.points, ctx.rewardThreshold)
   const progress = rewardProgress(ctx.points, ctx.rewardThreshold)
   const stamps = state.mode === 'stamps'

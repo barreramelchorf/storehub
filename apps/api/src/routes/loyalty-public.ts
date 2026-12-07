@@ -10,7 +10,7 @@ import type { FastifyInstance } from 'fastify'
 import crypto from 'node:crypto'
 import { db, loyaltyCards, loyaltyRecoveryTokens, loyaltyTransactions } from '@storehub/db'
 import { eq, and, gt, desc, isNull, sql } from 'drizzle-orm'
-import { loyaltyEnrollSchema, loyaltyRecoverRequestSchema, loyaltyRecoverCompleteSchema, missingCardData } from '@storehub/schemas'
+import { loyaltyEnrollSchema, loyaltyRecoverRequestSchema, loyaltyRecoverCompleteSchema, missingCardData, allowsPublicEnrollment } from '@storehub/schemas'
 import { ENROLL_IP_LIMIT, RECOVER_IP_LIMIT } from '../lib/rate-limits.js'
 import { duplicateAction, welcomePointsFor, shouldSendRecovery } from '../lib/loyalty/enroll-logic.js'
 import { buildApplePass } from '../lib/loyalty/apple-pass.js'
@@ -39,14 +39,24 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 async function resolveProgram(tenantId: string, programId?: string) {
   if (programId) {
     if (!UUID_RE.test(programId)) return null
-    return db.query.loyaltyPrograms.findFirst({
+    const found = await db.query.loyaltyPrograms.findFirst({
       where: (p, { eq, and }) => and(eq(p.id, programId), eq(p.tenantId, tenantId), eq(p.active, true)),
     })
+    // Gift cards are sold by staff: the public page never enrolls into them.
+    return found && allowsPublicEnrollment(found.cardType) ? found : null
   }
-  const active = await db.query.loyaltyPrograms.findMany({
+  // Only programs customers can join by themselves count: a store that adds a gift program keeps its single
+  // stamps program resolving from the old links and QR codes (without the program id).
+  const active = (await db.query.loyaltyPrograms.findMany({
     where: (p, { eq, and }) => and(eq(p.tenantId, tenantId), eq(p.active, true)),
-  })
+  })).filter((p) => allowsPublicEnrollment(p.cardType))
   return active.length === 1 ? active[0] : null
+}
+
+// Imported stamps cards may lack the phone or birth year (asked before handing out the pass). Money cards never ask.
+async function missingFor(card: typeof loyaltyCards.$inferSelect) {
+  const program = await db.query.loyaltyPrograms.findFirst({ where: (p, { eq }) => eq(p.id, card.programId), columns: { cardType: true } })
+  return allowsPublicEnrollment(program?.cardType) ? missingCardData(card) : { phone: false, birthDate: false }
 }
 
 async function toCardRow(id: string): Promise<CardRow | null> {
@@ -138,10 +148,10 @@ export async function loyaltyPublicRoutes(app: FastifyInstance) {
     if (!loyaltyEnabled(request.tenant.config)) {
       return reply.code(404).send({ error: 'Programa de lealtad no disponible' })
     }
-    const programs = await db.query.loyaltyPrograms.findMany({
+    const programs = (await db.query.loyaltyPrograms.findMany({
       where: (p, { eq, and }) => and(eq(p.tenantId, request.tenant.id), eq(p.active, true)),
-      columns: { id: true, name: true, rewardDescription: true, rewardThreshold: true },
-    })
+      columns: { id: true, name: true, rewardDescription: true, rewardThreshold: true, cardType: true },
+    })).filter((p) => allowsPublicEnrollment(p.cardType)).map(({ cardType: _t, ...p }) => p)
     return { programs, businessName: request.tenant.name }
   })
 
@@ -304,7 +314,8 @@ export async function loyaltyPublicRoutes(app: FastifyInstance) {
 
     // Only the first name (a greeting) and what the card is missing: imported cards may lack
     // the phone or the birth year, asked for before handing out the pass.
-    const missing = missingCardData(card)
+    // Gift cards sold at the counter carry no phone or birth date and never ask for them.
+    const missing = await missingFor(card)
     return reply.send({
       customerName: card.customerName.split(' ')[0],
       missing,
@@ -334,7 +345,7 @@ export async function loyaltyPublicRoutes(app: FastifyInstance) {
     // burn the link. Only possible here: the link proves the person owns the card's email.
     const body = loyaltyRecoverCompleteSchema.safeParse(request.body ?? {})
     if (!body.success) return reply.code(400).send({ error: body.error.errors[0]?.message ?? 'Datos inválidos' })
-    const missing = missingCardData(card)
+    const missing = await missingFor(card)
     const patch: Partial<typeof loyaltyCards.$inferInsert> = {}
     if (missing.phone) {
       if (!body.data.customerPhone) return reply.code(400).send({ error: 'Escribe tu celular', field: 'customerPhone' })

@@ -4,6 +4,8 @@
  * deals with platform-specific field names.
  */
 
+import type { CardType } from '@storehub/schemas'
+
 export interface PassBranding {
   logoUrl?: string
   /** Background color, hex (#RRGGBB). */
@@ -35,6 +37,9 @@ export interface PassData {
   businessName: string
   /** Current points balance. */
   points: number
+  /** Card type (stamps unless the program says otherwise) and, for money cards, the balance in cents. */
+  cardType: CardType
+  balanceCents: number
   /** Points needed for the reward (optional). */
   rewardThreshold?: number | null
   /** Reward description, e.g. "Café gratis" (optional). */

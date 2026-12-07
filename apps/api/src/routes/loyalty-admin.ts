@@ -19,7 +19,8 @@ import { db, loyaltyPrograms, loyaltyCards, loyaltyTransactions, loyaltyCampaign
 import { eq, and, sql, gt, isNull } from 'drizzle-orm'
 import crypto from 'node:crypto'
 import { HANDOFF_TTL_MS, handoffStatus, handoffBlockedReason } from '../lib/loyalty/card-handoff.js'
-import { loyaltyProgramSchema, loyaltyScanSchema, loyaltyRedeemSchema, loyaltyAdjustSchema, loyaltyCampaignSchema, normalizeMxPhone, normalizeMemberCode } from '@storehub/schemas'
+import { loyaltyProgramSchema, loyaltyScanSchema, loyaltyRedeemSchema, loyaltyAdjustSchema, loyaltyCampaignSchema, normalizeMxPhone, normalizeMemberCode, cardTypeOf, isMoneyType, giftConfigOf, loyaltyVoidSchema, formatMoney } from '@storehub/schemas'
+import { adjustBalance } from '../lib/loyalty/movements.js'
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission } from '../middleware/permissions.js'
 import { hasReachedReward, pointsToReward } from '../lib/loyalty/scan-logic.js'
@@ -27,6 +28,8 @@ import { addStamp, dailyLimitReached, redeemPrize } from '../lib/loyalty/movemen
 import { pushDispatcher } from '../lib/loyalty/push-dispatcher.js'
 import { countReachable } from '../lib/loyalty/campaigns.js'
 import { installView } from '../lib/loyalty/install-state.js'
+import { scanCardView } from '../lib/loyalty/card-view.js'
+import { resolveProgramType } from '../lib/loyalty/program-type.js'
 
 /** Whether a program edit changes what the customer sees on the pass. */
 function passLookChanged(
@@ -38,14 +41,6 @@ function passLookChanged(
     || before.rewardThreshold !== after.rewardThreshold
     || before.rewardDescription !== after.rewardDescription
     || JSON.stringify(before.branding ?? {}) !== JSON.stringify(after.branding ?? {})
-}
-
-/** Card fields the scanner needs. Never the pass auth token or serial (credentials of the Apple web service). */
-function scanCardView(card: typeof loyaltyCards.$inferSelect) {
-  return {
-    id: card.id, programId: card.programId, customerName: card.customerName, points: card.points,
-    totalVisits: card.totalVisits, status: card.status, lastScanAt: card.lastScanAt,
-  }
 }
 
 /** What the scanner shows about the prize: description and how many are ready to redeem. */
@@ -93,17 +88,22 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
       }
     }
 
+    const type = resolveProgramType(null, data)
+    if (!type.ok) return reply.code(type.status).send({ error: type.error })
+
     const [created] = await db.insert(loyaltyPrograms).values({
       tenantId: request.tenant.id,
       name: data.name,
       active: data.active,
       pointsPerVisit: data.pointsPerVisit,
-      welcomePoints: data.welcomePoints,
+      welcomePoints: type.welcomePoints,
       maxScansPerDay: data.maxScansPerDay,
-      rewardThreshold: data.rewardThreshold ?? null,
-      rewardDescription: data.rewardDescription ?? null,
+      rewardThreshold: type.rewardThreshold,
+      rewardDescription: type.rewardDescription,
       branding: data.branding,
       notifications: data.notifications,
+      cardType: type.cardType,
+      typeConfig: type.typeConfig,
     }).returning()
     void syncGoogleClassSafely(created.id, request.log)
     pruneLogosSafely(request.tenant.id, request.log)
@@ -123,16 +123,20 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
     const before = await db.query.loyaltyPrograms.findFirst({
       where: (p, { eq, and }) => and(eq(p.id, id), eq(p.tenantId, request.tenant.id)),
     })
+    if (!before) return reply.code(404).send({ error: 'Programa no encontrado' })
+    const type = resolveProgramType(before, data)
+    if (!type.ok) return reply.code(type.status).send({ error: type.error })
     const [updated] = await db.update(loyaltyPrograms).set({
       name: data.name,
       active: data.active,
       pointsPerVisit: data.pointsPerVisit,
-      welcomePoints: data.welcomePoints,
+      welcomePoints: type.welcomePoints,
       maxScansPerDay: data.maxScansPerDay,
-      rewardThreshold: data.rewardThreshold ?? null,
-      rewardDescription: data.rewardDescription ?? null,
+      rewardThreshold: type.rewardThreshold,
+      rewardDescription: type.rewardDescription,
       branding: data.branding,
       notifications: data.notifications,
+      typeConfig: type.typeConfig,
     }).where(and(eq(loyaltyPrograms.id, id), eq(loyaltyPrograms.tenantId, request.tenant.id))).returning()
     if (!updated) return reply.code(404).send({ error: 'Programa no encontrado' })
     void syncGoogleClassSafely(updated.id, request.log)
@@ -165,17 +169,20 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
       where: (p, { eq }) => eq(p.tenantId, tenantId),
       orderBy: (p, { asc }) => [asc(p.createdAt)],
     })
+    const type = resolveProgramType(existing, data)
+    if (!type.ok) return reply.code(type.status).send({ error: type.error })
     if (existing) {
       const [updated] = await db.update(loyaltyPrograms).set({
         name: data.name,
         active: data.active,
         pointsPerVisit: data.pointsPerVisit,
-        welcomePoints: data.welcomePoints,
+        welcomePoints: type.welcomePoints,
         maxScansPerDay: data.maxScansPerDay,
-        rewardThreshold: data.rewardThreshold ?? null,
-        rewardDescription: data.rewardDescription ?? null,
+        rewardThreshold: type.rewardThreshold,
+        rewardDescription: type.rewardDescription,
         branding: data.branding,
         notifications: data.notifications,
+        typeConfig: type.typeConfig,
       }).where(eq(loyaltyPrograms.id, existing.id)).returning()
       void syncGoogleClassSafely(updated.id, request.log)
       pruneLogosSafely(request.tenant.id, request.log)
@@ -187,12 +194,14 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
       name: data.name,
       active: data.active,
       pointsPerVisit: data.pointsPerVisit,
-      welcomePoints: data.welcomePoints,
+      welcomePoints: type.welcomePoints,
       maxScansPerDay: data.maxScansPerDay,
-      rewardThreshold: data.rewardThreshold ?? null,
-      rewardDescription: data.rewardDescription ?? null,
+      rewardThreshold: type.rewardThreshold,
+      rewardDescription: type.rewardDescription,
       branding: data.branding,
       notifications: data.notifications,
+      cardType: type.cardType,
+      typeConfig: type.typeConfig,
     }).returning()
     void syncGoogleClassSafely(created.id, request.log)
     pruneLogosSafely(request.tenant.id, request.log)
@@ -232,7 +241,7 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
         }
         return and(...conds)
       },
-      with: { program: { columns: { id: true, name: true } } },
+      with: { program: { columns: { id: true, name: true, cardType: true } } },
       orderBy: (c, { desc }) => [desc(c.createdAt)],
       limit, offset,
     })
@@ -254,8 +263,8 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
         eq(c.status, 'active'),
         sql`right(regexp_replace(coalesce(${c.customerPhone}, ''), '[^0-9]', '', 'g'), 10) = ${normalized}`,
       ),
-      columns: { id: true, customerName: true, points: true },
-      with: { program: { columns: { id: true, name: true } } },
+      columns: { id: true, customerName: true, points: true, balanceCents: true },
+      with: { program: { columns: { id: true, name: true, cardType: true } } },
       limit: 10,
     })
     return { items }
@@ -273,7 +282,7 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
 
     const card = await db.query.loyaltyCards.findFirst({
       where: (c, { eq, and }) => and(eq(c.id, id), eq(c.tenantId, tenantId)),
-      with: { program: { columns: { id: true, name: true, rewardThreshold: true, rewardDescription: true } } },
+      with: { program: { columns: { id: true, name: true, rewardThreshold: true, rewardDescription: true, cardType: true } } },
     })
     if (!card) return reply.code(404).send({ error: 'Tarjeta no encontrada' })
 
@@ -319,10 +328,30 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
     if (card.status === 'voided') return reply.code(409).send({ error: 'La tarjeta ya está anulada' })
     if (card.status === 'blocked') return reply.code(409).send({ error: 'La tarjeta está bloqueada. Desbloquéala primero si quieres anularla.' })
 
-    const [updated] = await db.update(loyaltyCards)
-      .set({ status: 'voided' })
-      .where(and(eq(loyaltyCards.id, id), eq(loyaltyCards.tenantId, request.tenant.id)))
-      .returning()
+    // A card with money on it cannot just disappear: the administrator says what happens to the balance (it is zeroed
+    // by a ledger movement, so the history explains it). Locked in a transaction, so a spend at the counter at the
+    // same time either goes first (and the void sees the lower balance) or finds the card voided.
+    const voidBody = loyaltyVoidSchema.safeParse(request.body ?? {})
+    if (!voidBody.success) return reply.code(400).send({ error: voidBody.error.errors[0]?.message ?? 'Datos inválidos' })
+    const voided = await db.transaction(async (tx) => {
+      const [locked] = await tx.select().from(loyaltyCards)
+        .where(and(eq(loyaltyCards.id, id), eq(loyaltyCards.tenantId, request.tenant.id))).for('update')
+      if (!locked) return { status: 404 as const, body: { error: 'Tarjeta no encontrada' } }
+      if (locked.status !== 'active') return { status: 409 as const, body: { error: 'La tarjeta ya no está activa' } }
+      if (locked.balanceCents > 0) {
+        const resolution = voidBody.data.balance
+        if (!resolution) {
+          return { status: 409 as const, body: { error: `Esta tarjeta tiene ${formatMoney(locked.balanceCents)} de saldo. Indica qué pasa con ese saldo para anularla.`, needsBalanceResolution: true, balanceCents: locked.balanceCents } }
+        }
+        const reasonText = { refunded: 'Saldo reembolsado al cliente', transferred: 'Saldo pasado a otra tarjeta', accepted_loss: 'Saldo dado de baja' }[resolution.reason]
+        const done = await adjustBalance(tx, locked, { deltaCents: -locked.balanceCents, userId: request.user.id, note: `Tarjeta anulada. ${reasonText}.${resolution.note ? ` ${resolution.note}` : ''}` })
+        if (!done.ok) return { status: 409 as const, body: { error: 'No se pudo registrar el saldo. Intenta de nuevo.' } }
+      }
+      const [row] = await tx.update(loyaltyCards).set({ status: 'voided' }).where(eq(loyaltyCards.id, id)).returning()
+      return { status: 200 as const, body: { card: row } }
+    })
+    if (voided.status !== 200) return reply.code(voided.status).send(voided.body)
+    const updated = (voided.body as { card: typeof card }).card
 
     // Invalidate on the device: push so Apple pulls the voided pass; Google PATCH
     // to EXPIRED. pushDispatcher reads the (now voided) card state via buildPassData.
@@ -448,6 +477,11 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
       where: (c, { eq, and }) => and(eq(c.id, id), eq(c.tenantId, request.tenant.id)),
     })
     if (!card) return reply.code(404).send({ error: 'Tarjeta no encontrada' })
+    // Money cards keep their ledger forever (it is the record of the customer's money): they are voided, never deleted.
+    const delProgram = await db.query.loyaltyPrograms.findFirst({ where: (p, { eq }) => eq(p.id, card.programId), columns: { cardType: true } })
+    if (isMoneyType(delProgram?.cardType) || card.balanceCents > 0) {
+      return reply.code(409).send({ error: 'Esta tarjeta maneja saldo y su historial no se puede borrar. Anúlala en su lugar.' })
+    }
 
     await db.delete(applePassRegistrations).where(eq(applePassRegistrations.cardId, id))
     await db.delete(loyaltyRecoveryTokens).where(eq(loyaltyRecoveryTokens.cardId, id))
@@ -480,6 +514,23 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
 
       const program = await tx.query.loyaltyPrograms.findFirst({ where: (p, { eq }) => eq(p.id, card.programId) })
       if (!program || !program.active) return { status: 409, body: { error: 'Programa inactivo' } }
+
+      // Other card types (gift): the scan only READS. The cashier types an amount and confirms, which is a second
+      // call (routes/loyalty-balance.ts, with its own idempotency key). Spending needs the QR's member code: a phone
+      // lookup (or an old UUID QR) shows the balance but cannot spend it.
+      if (cardTypeOf(program.cardType) !== 'stamps') {
+        return {
+          status: 200,
+          body: {
+            card: scanCardView(card),
+            cardType: cardTypeOf(program.cardType),
+            programName: program.name,
+            needsInput: true,
+            canSpend: parsed.data.via === 'qr' && !isUuid && !!code,
+            config: giftConfigOf(program.typeConfig),
+          },
+        }
+      }
 
       // Daily limit and the stamp itself: lib/loyalty/stamp.ts (shared with POS sales).
       if (await dailyLimitReached(tx, card.id, program.maxScansPerDay, now)) {
@@ -621,6 +672,8 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
       where: (c, { eq, and }) => and(eq(c.id, id), eq(c.tenantId, tenantId)),
     })
     if (!card) return reply.code(404).send({ error: 'Tarjeta no encontrada' })
+    const adjProgram = await db.query.loyaltyPrograms.findFirst({ where: (p, { eq }) => eq(p.id, card.programId), columns: { cardType: true } })
+    if (isMoneyType(adjProgram?.cardType)) return reply.code(409).send({ error: 'Esta tarjeta maneja saldo. Usa el ajuste de saldo.' })
 
     const newPoints = Math.max(0, card.points + parsed.data.points)
     const [updated] = await db.update(loyaltyCards).set({ points: newPoints })

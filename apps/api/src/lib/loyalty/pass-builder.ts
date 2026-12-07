@@ -5,7 +5,7 @@
 import { db } from '@storehub/db'
 import type { PassData, PassBranding } from './pass-data.js'
 import { isRedactedDemoCard } from './demo-logic.js'
-import { earnedPrizeNow, resolveNotifications, renderNotification } from '@storehub/schemas'
+import { earnedPrizeNow, resolveNotifications, renderNotification, cardTypeOf } from '@storehub/schemas'
 
 export interface CardRow {
   id: string
@@ -77,7 +77,7 @@ export async function loadProgramPassData(programId: string): Promise<ProgramPas
  * `offer` overrides the card's stored currentOffer when provided (campaign run);
  * otherwise the persisted currentOffer is used (e.g. the device's pass pull).
  */
-export async function buildPassData(card: CardRow, offer?: string | null): Promise<PassData> {
+export async function buildPassData(card: CardRow, offer?: string | null, extra: { amountCents?: number } = {}): Promise<PassData> {
   const program = await db.query.loyaltyPrograms.findFirst({
     where: (p, { eq }) => eq(p.id, card.programId),
     with: { } as never,
@@ -89,7 +89,7 @@ export async function buildPassData(card: CardRow, offer?: string | null): Promi
   // status, to mark the pass as voided when the card was revoked.
   const fullCard = await db.query.loyaltyCards.findFirst({
     where: (c, { eq }) => eq(c.id, card.id),
-    columns: { currentOffer: true, status: true, lastNotice: true, demoExpiresAt: true },
+    columns: { currentOffer: true, status: true, lastNotice: true, demoExpiresAt: true, balanceCents: true },
   })
   const resolvedOffer = offer !== undefined ? offer : (fullCard?.currentOffer ?? null)
 
@@ -110,10 +110,13 @@ export async function buildPassData(card: CardRow, offer?: string | null): Promi
     : earnedPrizeNow(lastTx.balanceAfter - lastTx.points, lastTx.balanceAfter, program.rewardThreshold) ? 'prize' : 'earn'
 
   // Notification texts (program settings, with the card's data filled in).
-  const settings = resolveNotifications(program.notifications)
+  const cardType = cardTypeOf(program.cardType)
+  const balanceCents = fullCard?.balanceCents ?? 0
+  const settings = resolveNotifications(program.notifications, cardType)
   const ctx = {
     customerName: card.customerName, businessName, points: card.points,
     rewardThreshold: program.rewardThreshold, rewardDescription: program.rewardDescription,
+    cardType, balanceCents, amountCents: extra.amountCents,
   }
   const notices = {
     earn: settings.earn.enabled ? renderNotification(settings.earn.message, ctx) : null,
@@ -130,6 +133,8 @@ export async function buildPassData(card: CardRow, offer?: string | null): Promi
     programName,
     businessName,
     points: card.points,
+    cardType,
+    balanceCents,
     rewardThreshold: program.rewardThreshold,
     rewardDescription: program.rewardDescription,
     offer: redacted ? null : resolvedOffer,

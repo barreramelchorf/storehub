@@ -24,7 +24,7 @@ import { getProducer } from '../jobs/producer.js'
  * card's registered Apple devices. Prunes dead Apple tokens. Best-effort: never
  * throws (push failures must not break the caller's transaction).
  */
-export async function sendCardUpdate(cardId: string, offer?: string | null, opts: { prizeEarned?: boolean; earned?: boolean; redeemed?: boolean; noticeText?: string } = {}): Promise<void> {
+export async function sendCardUpdate(cardId: string, offer?: string | null, opts: { prizeEarned?: boolean; earned?: boolean; redeemed?: boolean; noticeText?: string; amountCents?: number } = {}): Promise<void> {
   try {
     const card = await db.query.loyaltyCards.findFirst({
       where: (c, { eq }) => eq(c.id, cardId),
@@ -49,7 +49,10 @@ export async function sendCardUpdate(cardId: string, offer?: string | null, opts
       points: card.points,
       programId: card.programId,
     }
-    const data = await buildPassData(cardRow, offer)
+    const data = await buildPassData(cardRow, offer, { amountCents: opts.amountCents })
+    // Money cards announce only real money movements (they carry an amount). A stamp that reaches such a card from
+    // another path (the POS, until the types are integrated there) must not send "¡Cargamos ...!" to the customer.
+    if (data.cardType !== 'stamps' && opts.amountCents === undefined) opts = { ...opts, earned: false, redeemed: false, prizeEarned: false }
 
     // A counted visit: save the notice text on the card BEFORE pushing, so the device's pass
     // pull shows it in the "Último aviso" field (Apple notifies with it via changeMessage '%@').
@@ -108,7 +111,7 @@ export async function sendCardUpdate(cardId: string, offer?: string | null, opts
 
 export interface PushDispatcher {
   /** Immediate update for a single card (e.g. after a scan). Non-blocking, in this process. */
-  updateCard(cardId: string, offer?: string | null, opts?: { prizeEarned?: boolean; earned?: boolean; redeemed?: boolean }): void
+  updateCard(cardId: string, offer?: string | null, opts?: { prizeEarned?: boolean; earned?: boolean; redeemed?: boolean; amountCents?: number }): void
   /** Queue a campaign broadcast for the worker. Rejects if the job could not be queued. */
   runCampaign(campaignId: string): Promise<void>
   /** Queue a re-issue of every reachable card of a program (look changed: colors, reward, QR format). */
@@ -116,7 +119,7 @@ export interface PushDispatcher {
 }
 
 class DefaultPushDispatcher implements PushDispatcher {
-  updateCard(cardId: string, offer?: string | null, opts?: { prizeEarned?: boolean; earned?: boolean; redeemed?: boolean }): void {
+  updateCard(cardId: string, offer?: string | null, opts?: { prizeEarned?: boolean; earned?: boolean; redeemed?: boolean; amountCents?: number }): void {
     // Fire-and-forget in the same process, after the HTTP response is sent.
     setImmediate(() => { void sendCardUpdate(cardId, offer, opts) })
   }

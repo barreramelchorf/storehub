@@ -1,7 +1,9 @@
 export * from './loyalty-stamps'
 export * from './stamp-icons'
 export * from './loyalty-notifications'
+export * from './loyalty-card-types'
 import { loyaltyNotificationsSchema } from './loyalty-notifications'
+import { CARD_TYPES } from './loyalty-card-types'
 import { STAMP_ICON_IDS } from './stamp-icons'
 import { normalizeMemberCode } from './loyalty-stamps'
 import { z } from 'zod'
@@ -254,6 +256,10 @@ export const loyaltyProgramSchema = z.object({
   }).default({}),
   // Which notifications the cards send and their text (see loyalty-notifications.ts).
   notifications: loyaltyNotificationsSchema.default({}),
+  // Card type and its rules (see loyalty-card-types.ts). Omitted = stamps on create, "unchanged" on edit (the type of a
+  // program with cards cannot change). typeConfig is validated per type by validateTypeConfig.
+  cardType: z.enum(CARD_TYPES).optional(),
+  typeConfig: z.record(z.unknown()).optional(),
 })
 
 // Scan a card (cajero). The QR payload is the short member code (new passes) or the card
@@ -291,6 +297,38 @@ export const loyaltyRedeemSchema = z.object({
   code: z.string().trim().refine((v) => normalizeMemberCode(v) !== null, { message: 'Escanea el QR de la tarjeta para canjear el premio' }),
   requestId: z.string().uuid({ message: 'requestId inválido' }),
 })
+
+// Void a card. A card with a balance needs to say what happens to it (the API zeroes it with a ledger movement).
+export const loyaltyVoidSchema = z.object({
+  balance: z.object({
+    reason: z.enum(['refunded', 'transferred', 'accepted_loss']),
+    note: z.string().trim().max(200).optional(),
+  }).optional(),
+})
+
+// Money operations (gift cards). Amounts arrive as text ("150.50") or number and are parsed to cents by the API.
+const moneyInput = z.union([z.string().max(20), z.number()])
+const requestIdField = z.string().uuid({ message: 'requestId inválido' })
+// Spend balance: ONLY with the member code the QR carries (like redeeming a prize).
+export const loyaltyOperateSchema = z.object({
+  code: z.string().trim().refine((v) => normalizeMemberCode(v) !== null, { message: 'Escanea el QR de la tarjeta para usar el saldo' }),
+  requestId: requestIdField,
+  op: z.enum(['spend']),
+  amount: moneyInput,
+})
+// Sell a gift card (staff): creates the card with its first balance.
+export const loyaltyGiftIssueSchema = z.object({
+  programId: z.string().uuid(),
+  requestId: requestIdField,
+  amount: moneyInput,
+  customerName: z.string().trim().max(100).optional(),
+  customerEmail: z.string().trim().toLowerCase().email('Correo inválido').max(200).optional().or(z.literal('')),
+  customerPhone: z.string().trim().max(20).optional().or(z.literal('')),
+})
+export const loyaltyTopUpSchema = z.object({ requestId: requestIdField, amount: moneyInput })
+export const loyaltyReverseSchema = z.object({ note: z.string().trim().min(1, 'Escribe el motivo').max(300) })
+// Manual correction of a balance: signed amount ("-50" takes money off).
+export const loyaltyBalanceAdjustSchema = z.object({ amount: moneyInput, note: z.string().trim().min(1, 'La nota es requerida para ajustes manuales').max(300) })
 
 // Manual points adjustment (admin) — note required for auditability
 export const loyaltyAdjustSchema = z.object({
