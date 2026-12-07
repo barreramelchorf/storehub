@@ -72,6 +72,16 @@ Crea `apps/api/e2e/<tema>.e2e.test.ts`. Usa `world()` para obtener las tiendas `
 `as(tienda, 'admin' | 'cashier')` para llamar la API y `publicOf(tienda)` para rutas sin login. Revisa los tipos con
 `pnpm --filter @storehub/api typecheck:e2e`.
 
+## Landing y demo en vivo
+
+- `docker compose up` crea la tienda demo "Café Demo StoreHub" (servicio `demo-seed`, `apps/api/src/scripts/seed-demo-store.ts`).
+  La landing está en http://localhost:3000/ y la API de la demo en `/api/public/demo/*`.
+- `pnpm e2e` incluye `landing-demo.e2e.test.ts` (token, límites, caducidad, tiendas reales intactas).
+- Navegador con las imágenes de producción (escritorio, iPhone y Android emulados): `node scripts/browser-landing.mjs`
+  (arriba del archivo está el comando para levantar web y API en `production`).
+- Carga: `node scripts/landing-load.mjs 10 50 100` (no mide la firma real del pase: no hay certificados en Compose).
+- Capturas reales de la landing: `node scripts/landing-screenshots.mjs` (siembra una tienda local con datos inventados y la borra).
+
 ## Qué NO cubre
 
 - **Apple Wallet**: sin certificados no se genera ningún `.pkpass` ni hay notificaciones push (APNs). La inscripción

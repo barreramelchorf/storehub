@@ -28,6 +28,7 @@ import { webhookRoutes } from './routes/webhooks.js'
 import { publicRoutes } from './routes/public.js'
 import { storageRoutes } from './routes/storage.js'
 import { loyaltyPublicRoutes, loyaltyPassRoutes } from './routes/loyalty-public.js'
+import { loyaltyDemoRoutes } from './routes/loyalty-demo.js'
 import { loyaltyAdminRoutes } from './routes/loyalty-admin.js'
 import { posLoyaltyRoutes } from './routes/pos-loyalty.js'
 import { loyaltyAppleWsRoutes } from './routes/loyalty-apple-ws.js'
@@ -119,6 +120,9 @@ await app.register(loyaltyGoogleCallbackRoutes)
 // Loyalty pass downloads (no tenant scope: opened directly by the browser from
 // the platform domain; tenant is resolved from the card id, not the host).
 await app.register(loyaltyPassRoutes)
+
+// Landing demo (no tenant scope: always the demo store, see routes/loyalty-demo.ts).
+await app.register(loyaltyDemoRoutes)
 
 // Tenant-scoped routes
 await app.register(async (tenantApp) => {

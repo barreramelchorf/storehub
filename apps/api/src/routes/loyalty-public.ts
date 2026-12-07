@@ -17,7 +17,7 @@ import { buildApplePass } from '../lib/loyalty/apple-pass.js'
 import { PLACEHOLDER_PNG } from '../lib/loyalty/apple-pass.js'
 import { buildGoogleSaveUrl } from '../lib/loyalty/google-pass.js'
 import { buildPassData, type CardRow } from '../lib/loyalty/pass-builder.js'
-import { generateMemberCode } from '../lib/loyalty/card-visuals.js'
+import { insertCard } from '../lib/loyalty/create-card.js'
 import { isAppleConfigured, isGoogleConfigured, getWebServiceBaseUrl } from '../lib/loyalty/config.js'
 import { sendLoyaltyRecoveryEmail } from '../lib/email.js'
 
@@ -217,32 +217,18 @@ export async function loyaltyPublicRoutes(app: FastifyInstance) {
       columns: { id: true },
     })
 
-    const serialNumber = crypto.randomUUID()
-    const authToken = crypto.randomBytes(24).toString('hex')
     const welcome = welcomePointsFor(program.welcomePoints ?? 0, !!priorRevoked)
 
-    // Member code is unique; on the (very unlikely) collision, retry with a new one.
-    let card: typeof loyaltyCards.$inferSelect | undefined
-    for (let attempt = 0; !card; attempt++) {
-      try {
-        ;[card] = await db.insert(loyaltyCards).values({
-          tenantId: request.tenant.id,
-          programId: program.id,
-          customerName,
-          customerEmail: email,
-          customerPhone,
-          birthDate: birthDate && birthDate !== '' ? birthDate : null,
-          points: welcome,
-          totalVisits: welcome > 0 ? 1 : 0,
-          serialNumber,
-          memberCode: generateMemberCode(),
-          authToken,
-        }).returning()
-      } catch (err) {
-        if (attempt < 4 && String((err as { message?: string })?.message).includes('loyalty_cards_member_code')) continue
-        throw err
-      }
-    }
+    const card = await insertCard({
+      tenantId: request.tenant.id,
+      programId: program.id,
+      customerName,
+      customerEmail: email,
+      customerPhone,
+      birthDate: birthDate && birthDate !== '' ? birthDate : null,
+      points: welcome,
+      totalVisits: welcome > 0 ? 1 : 0,
+    })
 
     // Record welcome points as an auditable 'earn' transaction.
     if (welcome > 0) {

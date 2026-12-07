@@ -4,6 +4,7 @@
  */
 import { db } from '@storehub/db'
 import type { PassData, PassBranding } from './pass-data.js'
+import { isRedactedDemoCard } from './demo-logic.js'
 import { earnedPrizeNow, resolveNotifications, renderNotification } from '@storehub/schemas'
 
 export interface CardRow {
@@ -88,7 +89,7 @@ export async function buildPassData(card: CardRow, offer?: string | null): Promi
   // status, to mark the pass as voided when the card was revoked.
   const fullCard = await db.query.loyaltyCards.findFirst({
     where: (c, { eq }) => eq(c.id, card.id),
-    columns: { currentOffer: true, status: true, lastNotice: true },
+    columns: { currentOffer: true, status: true, lastNotice: true, demoExpiresAt: true },
   })
   const resolvedOffer = offer !== undefined ? offer : (fullCard?.currentOffer ?? null)
 
@@ -120,6 +121,7 @@ export async function buildPassData(card: CardRow, offer?: string | null): Promi
     redeem: settings.redeem.enabled ? renderNotification(settings.redeem.message, ctx) : null,
   }
 
+  const redacted = isRedactedDemoCard(fullCard)
   return {
     cardId: card.id,
     memberCode: card.memberCode,
@@ -130,12 +132,14 @@ export async function buildPassData(card: CardRow, offer?: string | null): Promi
     points: card.points,
     rewardThreshold: program.rewardThreshold,
     rewardDescription: program.rewardDescription,
-    offer: resolvedOffer,
-    customerName: card.customerName,
+    offer: redacted ? null : resolvedOffer,
+    customerName: redacted ? '' : card.customerName,
+    ...(redacted ? { redacted: true } : {}),
     voided: fullCard?.status === 'voided' || fullCard?.status === 'blocked',
     lastMovement,
-    notices,
-    lastNotice: fullCard?.lastNotice ?? null,
+    notices: redacted ? { earn: null, prize: null, redeem: null } : notices,
+    lastNotice: redacted ? null : (fullCard?.lastNotice ?? null),
+    ...(fullCard?.demoExpiresAt ? { expiresAt: fullCard.demoExpiresAt } : {}),
     branding,
   }
 }

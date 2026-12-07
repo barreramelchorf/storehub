@@ -1,10 +1,14 @@
 import { headers } from 'next/headers'
 import { api } from '@/lib/api'
 import { StoreClient } from '@/components/StoreClient'
-import Link from 'next/link'
 import type { Metadata } from 'next'
 import { storeIcons } from '@/lib/store-icons'
 import { assetUrl } from '@/lib/assets'
+import { LandingPage } from '@/components/landing/LandingPage'
+import { walletPendingMs } from '@/lib/wallet-config'
+import { landingMetadata } from '@/lib/landing-metadata'
+import { CUSTOM_DOMAIN_UNAVAILABLE_TEXT, customDomainFailure } from '@/lib/custom-domain-fallback'
+import { notFound } from 'next/navigation'
 
 export const dynamic = 'force-dynamic'
 
@@ -12,7 +16,7 @@ export async function generateMetadata(): Promise<Metadata> {
   const headersList = headers()
   const host = headersList.get('host')?.split(':')[0] ?? 'localhost'
   const isPlatform = host.includes('storehub') || host === 'localhost'
-  if (isPlatform) return { title: 'StoreHub' }
+  if (isPlatform) return landingMetadata(headersList.get('host') ?? host)
 
   try {
     const opts = { host: headersList.get('host') ?? '' }
@@ -80,19 +84,18 @@ export default async function RootPage() {
           </footer>
         </main>
       )
-    } catch {
-      // Fallback to landing if tenant not found
+    } catch (err) {
+      // Never the StoreHub landing under a custom domain: 404 for a store that does not exist, a neutral message otherwise.
+      if (customDomainFailure(err) === 'not-found') notFound()
+      return (
+        <main className="min-h-screen bg-white flex items-center justify-center p-8">
+          <p className="text-center text-gray-600" role="alert">{CUSTOM_DOMAIN_UNAVAILABLE_TEXT}</p>
+        </main>
+      )
     }
   }
 
-  // Platform landing
-  return (
-    <main className="min-h-screen bg-white flex flex-col items-center justify-center p-8">
-      <h1 className="text-4xl font-bold text-[var(--color-text-dark)] mb-4">StoreHub</h1>
-      <p className="text-[var(--color-text)] text-center max-w-md mb-8">Plataforma de gestión de tiendas — punto de venta, inventario y tienda pública.</p>
-      <div className="flex gap-4">
-        <Link href="/platform/login" className="btn-primary">Platform Admin</Link>
-      </div>
-    </main>
-  )
+  // Platform landing (.kiro/specs/landing.md). The WhatsApp number comes from the stack config (LANDING_WHATSAPP), read at
+  // request time; without it the page shows no WhatsApp button.
+  return <LandingPage whatsapp={process.env.LANDING_WHATSAPP} walletPendingMs={walletPendingMs()} />
 }

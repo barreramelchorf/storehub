@@ -58,6 +58,13 @@ export interface PassData {
   lastNotice?: string | null
   /** When true, the pass is voided/revoked (Apple voided:true, Google EXPIRED). */
   voided?: boolean
+  /** Landing demo cards only: when the card expires (Apple expirationDate, so Wallet marks it expired on its own). */
+  expiresAt?: Date | null
+  /**
+   * Landing demo card that already expired: the final voided pass carries no personal data (no name, no notices, no offer),
+   * because Google keeps the object (accountName, messages) and the phone keeps the pass until the visitor removes it.
+   */
+  redacted?: boolean
   branding: PassBranding
 }
 

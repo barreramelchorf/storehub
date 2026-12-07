@@ -69,6 +69,13 @@ services:
       POINT_MOCK: "true"
       PLATFORM_API_KEY: dev-platform-key-not-a-secret
       LOYALTY_WEB_SERVICE_URL: http://localhost:${API_PORT:-3001}
+      # Landing demo: the e2e and browser suites create many demo cards from one IP; production uses the defaults
+      # (20 cards, 120 actions and 600 status reads per IP per hour).
+      DEMO_CREATE_IP_MAX: "500"
+      DEMO_ACTION_IP_MAX: "5000"
+      DEMO_STATUS_IP_MAX: "50000"
+      # The API keeps the demo store in memory for 10 s in production; the e2e toggles its config and needs to see it fast.
+      DEMO_CACHE_MS: "200"
     ports:
       - "${API_PORT:-3001}:3001"
     volumes:
@@ -82,6 +89,8 @@ services:
       - /app/packages/types/node_modules
     depends_on:
       migrate:
+        condition: service_completed_successfully
+      demo-seed:
         condition: service_completed_successfully
       redis:
         condition: service_healthy
@@ -106,6 +115,26 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
+
+  # Landing demo store ("Café Demo StoreHub"): idempotent, same script that is run in staging and production.
+  demo-seed:
+    build:
+      context: .
+      dockerfile: docker/api.Dockerfile
+      target: dev
+    command: ["pnpm", "--filter", "@storehub/api", "exec", "tsx", "src/scripts/seed-demo-store.ts"]
+    environment: *api-environment
+    volumes:
+      - ./apps/api:/app/apps/api
+      - ./packages:/app/packages
+      - /app/apps/api/node_modules
+      - /app/packages/db/node_modules
+      - /app/packages/schemas/node_modules
+      - /app/packages/types/node_modules
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: "no"
 
   migrate:
     build:
