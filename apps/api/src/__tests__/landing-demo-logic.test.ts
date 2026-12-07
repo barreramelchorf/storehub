@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
-  DEMO_MAX_REDEEMS, DEMO_MAX_STAMPS, DEMO_MIN_GAP_MS, DEMO_TTL_MS,
+  DEMO_MAX_REDEEMS, DEMO_MIN_GAP_MS, DEMO_TTL_MS, demoMaxEarned,
   androidMaySkipSound, demoTenantSlug, isDemoTenant, demoMaxActionsPerMinute, demoOverloaded, canRedeem, canStamp, cleanDemoName, demoInstallState, demoTokenMatches, hashDemoToken,
   isDemoExpired, minutesLeft, newDemoToken,
 } from '../lib/loyalty/demo-logic.js'
@@ -66,25 +66,32 @@ describe('expiry', () => {
   })
 })
 
-describe('canStamp', () => {
+describe('canStamp (una visita)', () => {
   const now = new Date('2026-12-05T12:00:00Z')
+  const base = { goal: 5, earned: 0, noticesTotal: 0, lastNoticeAt: null as Date | null, now }
   it('allows the first stamp and one after the gap', () => {
-    expect(canStamp({ stamps: 0, lastVisitAt: null, now })).toEqual({ ok: true })
-    expect(canStamp({ stamps: 3, lastVisitAt: new Date(now.getTime() - DEMO_MIN_GAP_MS), now })).toEqual({ ok: true })
+    expect(canStamp(base)).toEqual({ ok: true })
+    expect(canStamp({ ...base, earned: 3, noticesTotal: 3, lastNoticeAt: new Date(now.getTime() - DEMO_MIN_GAP_MS) })).toEqual({ ok: true })
   })
-  it('refuses a visit too soon, saying how long to wait', () => {
-    const r = canStamp({ stamps: 3, lastVisitAt: new Date(now.getTime() - 1000), now })
-    expect(r).toEqual({ ok: false, reason: 'too_fast', retryAfterMs: DEMO_MIN_GAP_MS - 1000 })
+  it('refuses a visit too soon after ANY notice of the card, saying how long to wait', () => {
+    expect(canStamp({ ...base, earned: 3, lastNoticeAt: new Date(now.getTime() - 1000) })).toEqual({ ok: false, reason: 'too_fast', retryAfterMs: DEMO_MIN_GAP_MS - 1000 })
   })
-  it('refuses past the lifetime cap, even if the gap passed', () => {
-    expect(canStamp({ stamps: DEMO_MAX_STAMPS, lastVisitAt: null, now })).toEqual({ ok: false, reason: 'max_stamps' })
-    expect(canStamp({ stamps: DEMO_MAX_STAMPS - 1, lastVisitAt: null, now }).ok).toBe(true)
+  it('the lifetime cap is 3 prizes worth of stamps (15 with a goal of 5), no longer 12 stamps', () => {
+    expect(demoMaxEarned(5)).toBe(15)
+    expect(canStamp({ ...base, earned: 14 }).ok).toBe(true)
+    expect(canStamp({ ...base, earned: 15 })).toEqual({ ok: false, reason: 'max_points' })
+    // 12 stamps is no longer the end: a card that earned 12 can still take visits (and "Ganar mi premio" rounds).
+    expect(canStamp({ ...base, earned: 12 }).ok).toBe(true)
+  })
+  it('stops at 30 notices in total', () => {
+    expect(canStamp({ ...base, noticesTotal: 29 }).ok).toBe(true)
+    expect(canStamp({ ...base, noticesTotal: 30 })).toEqual({ ok: false, reason: 'max_notices' })
   })
   it('does NOT apply the one-stamp-per-day rule: several stamps on the same day are fine', () => {
     let last: Date | null = null
     let t = now.getTime()
-    for (let i = 0; i < DEMO_MAX_STAMPS; i++) {
-      expect(canStamp({ stamps: i, lastVisitAt: last, now: new Date(t) }).ok).toBe(true)
+    for (let i = 0; i < 15; i++) {
+      expect(canStamp({ ...base, earned: i, noticesTotal: i, lastNoticeAt: last, now: new Date(t) }).ok).toBe(true)
       last = new Date(t); t += DEMO_MIN_GAP_MS
     }
   })

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
-  DEMO_STORAGE_KEY, androidSoundNote, clearSession, errorMessage, formatTimeLeft, installNotice, loadSession, newRequestId,
-  pollDelayMs, saveSession, stampsText, visitBlockedReason, whatsappUrl,
+  DEMO_STORAGE_KEY, JOURNEY, NOT_INSTALLED_REASON, actionBlockedReason, filledStamps, prizesText, soundLine, stepState, clearSession, errorMessage, formatTimeLeft, installNotice, loadSession, newRequestId,
+  pollDelayMs, saveSession, stampsText, whatsappUrl,
 } from '../landing-demo'
 
 function memory() {
@@ -59,42 +59,114 @@ describe('consulta del estado', () => {
 })
 
 describe('mensajes de instalación', () => {
-  it('iPhone sin tarjeta: lo dice y bloquea la visita', () => {
+  it('iPhone sin la tarjeta instalada: lo dice y apaga los botones con el texto pedido', () => {
     expect(installNotice({ platform: 'apple', installed: 'no', wasInstalled: false }).tone).toBe('warn')
-    expect(visitBlockedReason({ platform: 'apple', installed: 'no' })).toMatch(/Apple Wallet/)
+    expect(actionBlockedReason({ installed: 'no' })).toBe('Agrega la tarjeta a tu celular primero.')
+    expect(NOT_INSTALLED_REASON).toBe('Agrega la tarjeta a tu celular primero.')
   })
-  it('iPhone con tarjeta: todo bien y sin bloqueo', () => {
-    expect(installNotice({ platform: 'apple', installed: 'yes', wasInstalled: false }).tone).toBe('ok')
-    expect(visitBlockedReason({ platform: 'apple', installed: 'yes' })).toBeNull()
+  it('instalada (yes) o sin confirmar (unknown, abrió el enlace de Google): no se apaga nada', () => {
+    expect(actionBlockedReason({ installed: 'yes' })).toBeNull()
+    expect(actionBlockedReason({ installed: 'unknown' })).toBeNull()
   })
   it('si la quitó de la billetera, se lo dice', () => {
     const n = installNotice({ platform: 'apple', installed: 'no', wasInstalled: true })
     expect(n.tone).toBe('warn')
     expect(n.text).toMatch(/quitaste/)
   })
-  it('Android y computadora nunca se bloquean por el estado de instalación (la señal de Google es de mejor esfuerzo)', () => {
-    for (const platform of ['google', 'other'] as const) for (const installed of ['yes', 'no', 'unknown'] as const) {
-      expect(visitBlockedReason({ platform, installed })).toBeNull()
-    }
-  })
   it('Android con el enlace abierto y sin confirmación: espera, no acusa', () => {
     expect(installNotice({ platform: 'google', installed: 'unknown', wasInstalled: false }).tone).toBe('wait')
   })
 })
 
-describe('nota de Android', () => {
-  it('solo aparece fuera de iPhone y cuando el siguiente aviso puede no sonar', () => {
-    expect(androidSoundNote('google', true)).toMatch(/3 veces al día/)
-    expect(androidSoundNote('other', true)).not.toBeNull()
-    expect(androidSoundNote('apple', true)).toBeNull()
-    expect(androidSoundNote('google', false)).toBeNull()
+describe('línea de avisos con sonido (solo Android)', () => {
+  it('Android muestra cuántos quedan, en singular y plural', () => {
+    expect(soundLine('google', 3)).toBe('Te quedan 3 avisos con sonido hoy.')
+    expect(soundLine('google', 1)).toBe('Te quedan 1 aviso con sonido hoy.')
+  })
+  it('al pasar el límite lo explica sin tecnicismos y dice que igual llegan a la tarjeta', () => {
+    const t = soundLine('google', 0)!
+    expect(t).toMatch(/Ya usaste los 3 avisos con sonido de hoy/)
+    expect(t).toMatch(/llegan a tu tarjeta sin sonido/)
+    expect(t).not.toMatch(/API|PATCH|cuota|quota|callback/i)
+  })
+  it('iPhone y computadora no ven nada (no hay ese límite en Apple)', () => {
+    expect(soundLine('apple', 3)).toBeNull()
+    expect(soundLine('apple', 0)).toBeNull()
+    expect(soundLine('other', 2)).toBeNull()
+  })
+})
+
+describe('progreso de la tarjeta', () => {
+  it('estrellas llenas = progreso hacia el siguiente premio; llena cuando hay premio', () => {
+    expect(filledStamps(0, 5)).toBe(0)
+    expect(filledStamps(2, 5)).toBe(2)
+    expect(filledStamps(5, 5)).toBe(5)
+    expect(filledStamps(7, 5)).toBe(2)
+    expect(filledStamps(10, 5)).toBe(5)
+    expect(filledStamps(3, 0)).toBe(0)
+  })
+  it('texto de sellos y de premios sin canjear', () => {
+    expect(stampsText({ points: 10, goal: 5 })).toBe('5 de 5 sellos')
+    expect(stampsText({ points: 7, goal: 5 })).toBe('2 de 5 sellos')
+    expect(prizesText({ prizes: 2 })).toBe('Premios: 2')
+  })
+})
+
+describe('recorrido de 6 pasos (solo Lealtad)', () => {
+  const base = {
+    cardId: 'c', points: 0, goal: 5, prizeReady: false, prizes: 0, rewardDescription: 'Café', canVisit: true, winAdd: 5, canWin: true, canRedeem: false,
+    stampsLeft: 15, prizesLeft: 3, redeemsLeft: 3, installed: 'yes' as const, iphone: true, android: false,
+    notices: { birthday: { used: false, canSend: true }, inactive: { used: false, canSend: true, days: 30 }, offer: { sent: 0, left: 6, canSend: true } },
+    noticesLast24h: 0, soundsLeft: 3, androidMaySkipSound: false, expiresAt: '', minutesLeft: 1440, appleUrl: null, googleUrl: null,
+  }
+  it('el orden y los botones son los pedidos', () => {
+    expect(JOURNEY.map((s) => s.title)).toEqual(['Suma una visita', 'Gana tu premio', 'Canjéalo', 'Recibe una oferta', 'Tu cumpleaños', 'Te extrañamos'])
+    expect(JOURNEY.map((s) => s.button)).toEqual(['Simular una visita', '🎁 Ganar mi premio', 'Canjear premio', 'Mandar una oferta', 'Mandar aviso de cumpleaños', 'Mandar aviso de "Te extrañamos"'])
+  })
+  it('debajo de cada uno, cómo funciona en un negocio real, con los días del programa', () => {
+    const how = Object.fromEntries(JOURNEY.map((s) => [s.key, s.how(45)]))
+    expect(how.offer).toBe('Tú escribes la oferta y la mandas a todos tus clientes desde tu panel.')
+    expect(how.birthday).toBe('En tu negocio llega solo, el día de su cumpleaños, a la hora que elijas.')
+    expect(how.inactive).toBe('Llega solo cuando un cliente lleva 45 días sin venir.')
+  })
+  it('nada del recorrido menciona ni depende del punto de venta', () => {
+    const all = JOURNEY.map((s) => `${s.title} ${s.button} ${s.how(30)}`).join(' ')
+    expect(all).not.toMatch(/punto de venta|\bPOS\b|\bventa|\bcobr|\bcaja\b|ticket/i)
+  })
+  it('sin instalar: todos los botones apagados con la misma razón', () => {
+    for (const s of JOURNEY) expect(stepState(s.key, { ...base, installed: 'no' })).toEqual({ disabled: true, reason: 'Agrega la tarjeta a tu celular primero.' })
+  })
+  it('instalada y recién creada: todo encendido menos canjear (primero hay que ganar el premio)', () => {
+    for (const s of JOURNEY) {
+      const st = stepState(s.key, base)
+      expect(st.disabled, s.key).toBe(s.key === 'redeem')
+    }
+    expect(stepState('redeem', base).reason).toBe('Gana tu premio primero.')
+  })
+  it('con premio sin canjear: canjear y ganar otra ronda encendidos, visita apagada con explicación', () => {
+    const c = { ...base, points: 5, prizeReady: true, prizes: 1, canVisit: false, canRedeem: true }
+    expect(stepState('redeem', c).disabled).toBe(false)
+    expect(stepState('win', c).disabled).toBe(false)
+    expect(stepState('visit', c).disabled).toBe(true)
+  })
+  it('cumpleaños y "Te extrañamos" ya enviados: apagados con "Ya lo probaste."', () => {
+    const c = { ...base, notices: { ...base.notices, birthday: { used: true, canSend: false }, inactive: { used: true, canSend: false, days: 30 } } }
+    expect(stepState('birthday', c)).toEqual({ disabled: true, reason: 'Ya lo probaste.' })
+    expect(stepState('inactive', c)).toEqual({ disabled: true, reason: 'Ya lo probaste.' })
+    expect(stepState('offer', c).disabled).toBe(false)
+  })
+  it('sin ofertas de ejemplo por mandar: apagada', () => {
+    expect(stepState('offer', { ...base, notices: { ...base.notices, offer: { sent: 6, left: 0, canSend: false } } }).disabled).toBe(true)
+  })
+  it('con 3 premios ganados, "Ganar mi premio" se apaga (sigue habiendo tope)', () => {
+    expect(stepState('win', { ...base, canWin: false }).disabled).toBe(true)
   })
 })
 
 describe('textos y errores en español', () => {
   it('sellos', () => {
     expect(stampsText({ points: 2, goal: 5 })).toBe('2 de 5 sellos')
-    expect(stampsText({ points: 7, goal: 5 })).toBe('5 de 5 sellos')
+    expect(stampsText({ points: 7, goal: 5 })).toBe('2 de 5 sellos') // 1 prize waiting + 2 toward the next
   })
   it('cada error tiene un mensaje claro, sin códigos', () => {
     expect(errorMessage(0, null)).toMatch(/conectar/)

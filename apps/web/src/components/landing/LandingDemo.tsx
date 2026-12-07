@@ -3,9 +3,9 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { WalletButtons } from '@/components/WalletButtons'
 import { currentWalletPlatform, type WalletPlatform } from '@/lib/wallet-platform'
 import {
-  DEMO_NAME_MAX, EXPIRY_NOTE, PRIVACY_FORM, androidSoundNote, handoffHash, parseHandoff, clearSession, demoRequest, errorMessage, formatTimeLeft, installNotice, loadSession,
-  newRequestId, pollDelayMs, saveSession, stampsText, visitBlockedReason,
-  type DemoCard, type DemoConfig, type DemoSession,
+  DEMO_NAME_MAX, EXPIRY_NOTE, JOURNEY, PRIVACY_FORM, clearSession, demoRequest, errorMessage, filledStamps, formatTimeLeft, handoffHash, installNotice, loadSession,
+  newRequestId, parseHandoff, pollDelayMs, prizesText, saveSession, soundLine, stampsText, stepState,
+  type DemoCard, type DemoConfig, type DemoSession, type StepKey,
 } from '@/lib/landing-demo'
 
 type Phase = 'loading' | 'unavailable' | 'form' | 'card'
@@ -21,14 +21,15 @@ export function LandingDemo({ walletPendingMs }: { walletPendingMs?: number }) {
   const [session, setSession] = useState<DemoSession | null>(null)
   const [card, setCard] = useState<DemoCard | null>(null)
   const [name, setName] = useState('')
-  const [busy, setBusy] = useState<null | 'create' | 'visit' | 'redeem'>(null)
+  const [busy, setBusy] = useState<null | 'create' | StepKey>(null)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [saved, setSaved] = useState(true)
   const [qr, setQr] = useState<string | null>(null)
   const wasInstalled = useRef(false)
   const startedAt = useRef(Date.now())
-  const redeemId = useRef<string | null>(null)
+  // One requestId per tap that is still unanswered: a retry after a lost connection sends the SAME id, so the server never sends twice.
+  const requestIds = useRef<Partial<Record<StepKey, string>>>({})
 
   // Apply a card state coming from the server. Remember if it was ever seen installed (to notice a deleted card).
   const applyCard = useCallback((c: DemoCard) => {
@@ -127,17 +128,29 @@ export function LandingDemo({ walletPendingMs }: { walletPendingMs?: number }) {
     setPhase('card')
   }
 
-  async function act(kind: 'visit' | 'redeem') {
+  const SENT: Record<StepKey, string> = {
+    visit: 'Visita registrada. Mira tu celular: el aviso llega en unos segundos.',
+    win: '¡Premio ganado! Mira tu celular: te llegó el aviso del premio.',
+    redeem: '¡Premio canjeado! Mira tu celular: te llegó el aviso del canje.',
+    offer: 'Oferta enviada. Mira tu celular: te llegó como a tus clientes.',
+    birthday: 'Aviso de cumpleaños enviado. Mira tu celular.',
+    inactive: 'Aviso de "Te extrañamos" enviado. Mira tu celular.',
+  }
+
+  async function act(kind: StepKey) {
     if (!session || busy) return
     setBusy(kind); setError(null); setNotice(null)
-    const requestId = kind === 'redeem' ? (redeemId.current ??= newRequestId()) : undefined
-    const r = await demoRequest(`/cards/${session.cardId}/${kind}`, { method: 'POST', token: session.token, body: kind === 'redeem' ? { requestId } : {} })
+    // visit has no requestId (3 s between notices of a card); the others do.
+    const id = kind === 'visit' ? undefined : (requestIds.current[kind] ??= newRequestId())
+    const path = kind === 'offer' || kind === 'birthday' || kind === 'inactive' ? 'notice' : kind
+    const body = kind === 'visit' ? {} : path === 'notice' ? { kind, requestId: id } : { requestId: id }
+    const r = await demoRequest(`/cards/${session.cardId}/${path}`, { method: 'POST', token: session.token, body })
     setBusy(null)
+    if (r.status !== 0) delete requestIds.current[kind] // answered (even with an error): the next tap is a new action
     if (r.status === 410 || r.status === 404) { dropSession(errorMessage(r.status, r.body)); return }
     if (typeof r.body?.points === 'number') applyCard(r.body)
     if (!r.ok) { setError(errorMessage(r.status, r.body)); return }
-    if (kind === 'visit') setNotice(r.body.prizeReady ? '¡Completaste tus sellos! Mira tu celular: te llegó el aviso del premio.' : 'Visita registrada. Mira tu celular: el aviso llega en unos segundos.')
-    else { redeemId.current = null; setNotice('¡Premio canjeado! Mira tu celular: te llegó el aviso del canje.') }
+    setNotice(kind === 'visit' && r.body.prizeReady ? '¡Completaste tus sellos! Mira tu celular: te llegó el aviso del premio.' : SENT[kind])
   }
 
   const shell = 'rounded-2xl bg-white p-6 shadow-sm ring-1 ring-[var(--color-border)] md:p-8'
@@ -186,9 +199,8 @@ export function LandingDemo({ walletPendingMs }: { walletPendingMs?: number }) {
     )
   }
 
-  const blocked = visitBlockedReason({ platform, installed: card.installed })
   const inst = installNotice({ platform, installed: card.installed, wasInstalled: wasInstalled.current })
-  const soundNote = androidSoundNote(platform, card.androidMaySkipSound)
+  const sound = soundLine(platform, card.soundsLeft)
   const tone = inst.tone === 'ok' ? 'text-emerald-700 bg-emerald-50' : inst.tone === 'warn' ? 'text-amber-800 bg-amber-50' : 'text-gray-700 bg-gray-50'
   const goal = card.goal
 
@@ -203,46 +215,46 @@ export function LandingDemo({ walletPendingMs }: { walletPendingMs?: number }) {
           </div>
 
           <section aria-labelledby="demo-step1">
-            <h4 id="demo-step1" className="font-semibold text-[var(--color-text-dark)]"><span className="mr-2 inline-flex h-6 w-6 items-center justify-center rounded-full bg-[var(--color-primary)] text-xs text-white">1</span>Agrégala a tu billetera</h4>
+            <h4 id="demo-step1" className="font-semibold text-[var(--color-text-dark)]">Primero, agrégala a tu billetera</h4>
             <div className="mt-3 max-w-sm"><WalletButtons appleUrl={session.appleUrl} googleUrl={session.googleUrl} pendingMs={walletPendingMs} /></div>
             <p className={`mt-3 rounded-lg px-3 py-2 text-sm ${tone}`} role="status">{inst.text}</p>
           </section>
 
-          <section aria-labelledby="demo-step2">
-            <h4 id="demo-step2" className="font-semibold text-[var(--color-text-dark)]"><span className="mr-2 inline-flex h-6 w-6 items-center justify-center rounded-full bg-[var(--color-primary)] text-xs text-white">2</span>Simula una visita</h4>
-            <p className="mt-1 text-sm">Es lo que pasa cuando escaneas la tarjeta de un cliente: tu celular recibe el sello como notificación.</p>
-            <ol className="mt-3 flex gap-2" aria-label={stampsText(card)}>
-              {Array.from({ length: goal }, (_, i) => (
-                <li key={i} className={`flex h-10 w-10 items-center justify-center rounded-full text-lg ${i < card.points ? 'bg-[#7C4A2D] text-amber-100' : 'bg-gray-100 text-gray-300'}`} aria-hidden="true">★</li>
+          <section aria-labelledby="demo-progress" className="rounded-xl bg-[var(--color-surface)] p-4">
+            <h4 id="demo-progress" className="sr-only">Tu progreso</h4>
+            <ol className="flex flex-wrap gap-2" aria-label={stampsText(card)}>
+              {Array.from({ length: card.goal }, (_, i) => (
+                <li key={i} className={`flex h-10 w-10 items-center justify-center rounded-full text-lg ${i < filledStamps(card.points, card.goal) ? 'bg-[#7C4A2D] text-amber-100' : 'bg-gray-200 text-gray-400'}`} aria-hidden="true">★</li>
               ))}
             </ol>
-            <p className="mt-2 text-sm font-medium text-[var(--color-text-dark)]">{stampsText(card)}</p>
-            {!card.prizeReady ? (
-              <>
-                <button type="button" onClick={() => act('visit')} disabled={!!busy || !!blocked || !card.canVisit} className="btn-primary mt-3 w-full py-3 text-base disabled:opacity-50 sm:w-auto sm:px-8">
-                  {busy === 'visit' ? 'Registrando…' : 'Simular una visita'}
-                </button>
-                {blocked && <p className="mt-2 text-sm text-amber-800">{blocked}</p>}
-                {!card.canVisit && !blocked && <p className="mt-2 text-sm">Ya probaste todas las visitas de esta tarjeta. Para seguir, crea otra tarjeta.</p>}
-              </>
-            ) : (
-              <p className="mt-2 text-sm">¡Completaste tus sellos! Sigue el paso 3.</p>
-            )}
-          </section>
-
-          <section aria-labelledby="demo-step3" className={card.prizeReady ? '' : 'opacity-60'}>
-            <h4 id="demo-step3" className="font-semibold text-[var(--color-text-dark)]"><span className="mr-2 inline-flex h-6 w-6 items-center justify-center rounded-full bg-[var(--color-primary)] text-xs text-white">3</span>Canjea tu premio</h4>
-            <p className="mt-1 text-sm">Al completar {goal} sellos ganas: {card.rewardDescription ?? 'tu premio'}.</p>
-            <button type="button" onClick={() => act('redeem')} disabled={!!busy || !card.canRedeem} className="btn-primary mt-3 w-full py-3 text-base disabled:opacity-50 sm:w-auto sm:px-8">
-              {busy === 'redeem' ? 'Canjeando…' : 'Canjear premio'}
-            </button>
+            <p className="mt-2 text-sm font-medium text-[var(--color-text-dark)]" data-testid="progress">{stampsText(card)} · <span data-testid="prizes">{prizesText(card)}</span></p>
           </section>
 
           <div aria-live="polite">
             {notice && <p className="rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-800">{notice}</p>}
             {error && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700" role="alert">{error}</p>}
-            {soundNote && <p className="mt-2 text-sm text-gray-600">{soundNote}</p>}
+            {sound && <p className="mt-2 text-sm text-gray-600" data-testid="sound-line">{sound}</p>}
           </div>
+
+          {JOURNEY.map((step, i) => {
+            const st = stepState(step.key, card)
+            const days = card.notices.inactive.days
+            return (
+              <section key={step.key} aria-labelledby={`demo-step-${step.key}`}>
+                <h4 id={`demo-step-${step.key}`} className="font-semibold text-[var(--color-text-dark)]">
+                  <span className="mr-2 inline-flex h-6 w-6 items-center justify-center rounded-full bg-[var(--color-primary)] text-xs text-white">{i + 1}</span>{step.title}
+                </h4>
+                <button
+                  type="button" data-step={step.key} onClick={() => act(step.key)} disabled={!!busy || st.disabled}
+                  className="btn-primary mt-3 min-h-[44px] w-full py-3 text-base disabled:opacity-50 sm:w-auto sm:px-8"
+                >
+                  {busy === step.key ? 'Enviando…' : step.button}
+                </button>
+                {st.reason && <p className="mt-2 text-sm text-amber-800" data-testid={`reason-${step.key}`}>{st.reason}</p>}
+                <p className="mt-2 text-sm text-gray-600">{step.how(days)}</p>
+              </section>
+            )
+          })}
 
           <button type="button" onClick={() => dropSession(null)} className="text-sm text-gray-500 underline">Empezar con otra tarjeta</button>
         </div>

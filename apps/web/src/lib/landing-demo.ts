@@ -11,14 +11,29 @@ export interface DemoCard {
   points: number
   goal: number
   prizeReady: boolean
+  /** Prizes earned and not redeemed yet. */
+  prizes: number
   rewardDescription: string | null
   canVisit: boolean
+  /** "Ganar mi premio": how many stamps it would add and whether the card can still take it. */
+  winAdd: number
+  canWin: boolean
   canRedeem: boolean
   stampsLeft: number
+  prizesLeft: number
   redeemsLeft: number
   installed: Installed
   iphone: boolean
   android: boolean
+  /** Simulated notices (no real data): once flags, offers left, and the days of the program's "Te extrañamos". */
+  notices: {
+    birthday: { used: boolean; canSend: boolean }
+    inactive: { used: boolean; canSend: boolean; days: number }
+    offer: { sent: number; left: number; canSend: boolean }
+  }
+  noticesLast24h: number
+  /** Notices with sound Google still allows today on this card (the page shows it on Android only). */
+  soundsLeft: number
   androidMaySkipSound: boolean
   expiresAt: string
   minutesLeft: number
@@ -102,23 +117,76 @@ export function installNotice(o: { platform: WalletPlatform; installed: Installe
   return { tone: 'wait', text: 'Agrega la tarjeta a tu billetera del celular para recibir los avisos.' }
 }
 
+export const NOT_INSTALLED_REASON = 'Agrega la tarjeta a tu celular primero.'
+
 /**
- * Why the visit button is off, or null. Only an iPhone without the card is blocked: iOS tells us for certain whether the
- * card is installed. Android and computers are never blocked by an install state (Google's signal is best-effort).
+ * Why the buttons that send a notice are off, or null. `installed = 'no'` is certain on any phone: no iPhone registered with us
+ * and the Google link was never opened, so the server would send nothing to that card. `unknown` (Google link opened, Google has
+ * not confirmed yet) never blocks: Google's confirmation is best-effort and must not be the reason to leave someone out.
  */
-export function visitBlockedReason(o: { platform: WalletPlatform; installed: Installed }): string | null {
-  if (o.platform === 'apple' && o.installed === 'no') return 'Primero agrega la tarjeta a Apple Wallet para recibir el aviso.'
-  return null
+export function actionBlockedReason(o: { installed: Installed }): string | null {
+  return o.installed === 'no' ? NOT_INSTALLED_REASON : null
 }
 
-/** Android note: Google Wallet makes a sound for at most 3 notices per card per day. */
-export function androidSoundNote(platform: WalletPlatform, maySkipSound: boolean): string | null {
-  if (platform === 'apple' || !maySkipSound) return null
-  return 'En Android, la billetera avisa con sonido hasta 3 veces al día por tarjeta. Si el siguiente aviso no suena, tu sello sí queda en la tarjeta.'
+/**
+ * The Android line about notices with sound: Google allows 3 per card per 24 h. Only on Android (an iPhone has no such limit).
+ * Never blocks anything: past the limit the notice still reaches the card, just without sound.
+ */
+export function soundLine(platform: WalletPlatform, soundsLeft: number): string | null {
+  if (platform !== 'google') return null
+  if (soundsLeft > 0) return `Te quedan ${soundsLeft} ${soundsLeft === 1 ? 'aviso' : 'avisos'} con sonido hoy.`
+  return 'Ya usaste los 3 avisos con sonido de hoy. Los siguientes llegan a tu tarjeta sin sonido: ábrela en Google Wallet para verlos.'
+}
+
+/** Stamps drawn full on the card: the progress toward the next prize (a full card shows all of them). */
+export function filledStamps(points: number, goal: number): number {
+  if (goal <= 0) return 0
+  const rest = points % goal
+  return points > 0 && rest === 0 ? goal : rest
 }
 
 export function stampsText(card: Pick<DemoCard, 'points' | 'goal'>): string {
-  return `${Math.min(card.points, card.goal)} de ${card.goal} sellos`
+  return `${filledStamps(card.points, card.goal)} de ${card.goal} sellos`
+}
+
+export function prizesText(card: Pick<DemoCard, 'prizes'>): string {
+  return `Premios: ${card.prizes}`
+}
+
+/** The six steps of the walk-through (Lealtad only: nothing here depends on the point of sale or mentions it). */
+export type StepKey = 'visit' | 'win' | 'redeem' | 'offer' | 'birthday' | 'inactive'
+export const JOURNEY: Array<{ key: StepKey; title: string; button: string; how: (days: number) => string }> = [
+  { key: 'visit', title: 'Suma una visita', button: 'Simular una visita', how: () => 'Es lo que pasa cuando escaneas la tarjeta de un cliente: su celular recibe el sello como notificación.' },
+  { key: 'win', title: 'Gana tu premio', button: '🎁 Ganar mi premio', how: () => 'Con un toque llenas la tarjeta hasta la meta y llega el aviso del premio.' },
+  { key: 'redeem', title: 'Canjéalo', button: 'Canjear premio', how: () => 'Al entregar el premio, los sellos vuelven a empezar y llega el aviso del canje.' },
+  { key: 'offer', title: 'Recibe una oferta', button: 'Mandar una oferta', how: () => 'Tú escribes la oferta y la mandas a todos tus clientes desde tu panel.' },
+  { key: 'birthday', title: 'Tu cumpleaños', button: 'Mandar aviso de cumpleaños', how: () => 'En tu negocio llega solo, el día de su cumpleaños, a la hora que elijas.' },
+  { key: 'inactive', title: 'Te extrañamos', button: 'Mandar aviso de "Te extrañamos"', how: (days) => `Llega solo cuando un cliente lleva ${days} días sin venir.` },
+]
+
+export const REASON_NO_PRIZE = 'Gana tu premio primero.'
+export const REASON_USED = 'Ya lo probaste.'
+
+/** What each step's button does right now: off with the reason beside it, or on. Reasons come in priority order. */
+export function stepState(key: StepKey, card: DemoCard): { disabled: boolean; reason: string | null } {
+  const blocked = actionBlockedReason(card)
+  if (blocked) return { disabled: true, reason: blocked }
+  switch (key) {
+    case 'visit':
+      if (card.prizeReady) return { disabled: true, reason: 'Ya tienes un premio: canjéalo o toca "Ganar mi premio" para otra ronda.' }
+      return card.canVisit ? { disabled: false, reason: null } : { disabled: true, reason: 'Ya probaste todas las visitas de esta tarjeta.' }
+    case 'win':
+      return card.canWin ? { disabled: false, reason: null } : { disabled: true, reason: 'Ya ganaste los 3 premios que permite esta tarjeta de prueba.' }
+    case 'redeem':
+      if (!card.prizeReady) return { disabled: true, reason: REASON_NO_PRIZE }
+      return card.canRedeem ? { disabled: false, reason: null } : { disabled: true, reason: 'Ya canjeaste el máximo de premios de esta tarjeta de prueba.' }
+    case 'offer':
+      return card.notices.offer.canSend ? { disabled: false, reason: null } : { disabled: true, reason: 'Ya probaste todas las ofertas de ejemplo.' }
+    case 'birthday':
+      return card.notices.birthday.used ? { disabled: true, reason: REASON_USED } : card.notices.birthday.canSend ? { disabled: false, reason: null } : { disabled: true, reason: 'Esta tarjeta ya recibió todos los avisos de la demo.' }
+    case 'inactive':
+      return card.notices.inactive.used ? { disabled: true, reason: REASON_USED } : card.notices.inactive.canSend ? { disabled: false, reason: null } : { disabled: true, reason: 'Esta tarjeta ya recibió todos los avisos de la demo.' }
+  }
 }
 
 export function errorMessage(status: number, body: { error?: string; message?: string } | null): string {
