@@ -1,17 +1,24 @@
 'use client'
 import { useState } from 'react'
+import QRCode from 'qrcode'
 import { assetUrl } from '@/lib/assets'
 import { stampState, rewardProgress, resolveStampColors, buildStampsSvg, buildPassIconSvg } from '@storehub/schemas'
 
 // Same neutral defaults the real pass generator uses (apps/api .../pass-data.ts DEFAULT_BRANDING).
 const DEFAULTS = { bg: '#1f2937', fg: '#ffffff', label: '#cbd5e1' }
 
-// Fixed pseudo-QR (21x21 like the real short member code) so the card has a
-// recognizable barcode area. Not a real code.
-const QR_ON = [0, 1, 3, 4, 5, 7, 9, 12, 15, 17, 20, 21, 23, 24]
-
-// Sample member code shown under the Android QR.
-const SAMPLE_CODE = 'XA7K9Q2M'
+// Sample code of the preview: a REAL QR (same library as the loyalty posters) of a value that can never be a card.
+// Real member codes are exactly MEMBER_CODE_LENGTH (8) characters, so a 10-digit sample never matches a real card,
+// even if a cashier scans a screenshot of the preview or of the landing page.
+const SAMPLE_CODE = '1234567890'
+// Computed once (synchronous, no flash): the module grid of the QR, drawn as SVG like the real pass shows it.
+const SAMPLE_QR = (() => {
+  const { modules } = QRCode.create(SAMPLE_CODE, { errorCorrectionLevel: 'M' })
+  const n = modules.size
+  let d = ''
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (modules.get(x, y)) d += `M${x} ${y}h1v1h-1z`
+  return { n, d }
+})()
 
 export interface PassPreviewProps {
   businessName: string
@@ -29,13 +36,11 @@ export interface PassPreviewProps {
   rewardDescription: string | null
 }
 
-function FakeQr({ size }: { size: number }) {
+function SampleQr({ size }: { size: number }) {
   return (
-    <div className="grid grid-cols-5 gap-[2px]" style={{ width: size, height: size }} aria-label="Código QR de ejemplo">
-      {Array.from({ length: 25 }).map((_, i) => (
-        <div key={i} className={QR_ON.includes(i) ? 'bg-gray-900' : 'bg-gray-200'} />
-      ))}
-    </div>
+    <svg width={size} height={size} viewBox={`0 0 ${SAMPLE_QR.n} ${SAMPLE_QR.n}`} shapeRendering="crispEdges" role="img" aria-label="Código QR de ejemplo">
+      <path d={SAMPLE_QR.d} fill="#111827" />
+    </svg>
   )
 }
 
@@ -152,7 +157,7 @@ export function PassPreview(p: PassPreviewProps) {
           </div>
           <div className="px-4 pb-4">
             <div className="bg-white rounded-lg p-3 flex items-center justify-center">
-              <FakeQr size={88} />
+              <SampleQr size={88} />
             </div>
           </div>
         </div>
@@ -171,7 +176,7 @@ export function PassPreview(p: PassPreviewProps) {
             </div>
             <p className="text-lg font-semibold mb-3">{p.programName || 'Programa'}</p>
             <div className="bg-white rounded-xl p-3 inline-flex items-center justify-center">
-              <FakeQr size={84} />
+              <SampleQr size={84} />
             </div>
             <p className="text-xs font-medium tracking-wider mt-1.5">{SAMPLE_CODE}</p>
           </div>
