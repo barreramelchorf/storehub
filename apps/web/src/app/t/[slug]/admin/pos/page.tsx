@@ -97,6 +97,9 @@ export default function POSPage() {
   // Loyalty cards of the single cart (multicomanda keeps them in each comanda).
   const [singleLoyalty, setSingleLoyalty] = useState<PosCard[]>([])
   const [loyaltyModalOpen, setLoyaltyModalOpen] = useState(false)
+  // Card whose actions are open (sheet), and card waiting for the cashier to tap the product that goes free.
+  const [cardSheet, setCardSheet] = useState<string | null>(null)
+  const [choosingRewardFor, setChoosingRewardFor] = useState<string | null>(null)
   // One key per checkout: a retry or double click of the same checkout cannot register a second sale.
   const checkoutKey = useRef<string | null>(null)
   // Cards sent with the Point charge in progress (the sale is registered when the terminal confirms).
@@ -267,6 +270,8 @@ export default function POSPage() {
     if (!(multicomandaEnabled ? comandasLoaded : singleCartLoaded)) return
     if (cart.length === 0 && cartLoyalty.length > 0) setCartLoyalty(() => [])
   }, [cart.length, cartLoyalty.length, comandasLoaded, singleCartLoaded])
+  // Choosing the free product only makes sense while that card is still in the sale.
+  useEffect(() => { if (choosingRewardFor && !cartLoyalty.some(c => c.cardId === choosingRewardFor)) setChoosingRewardFor(null) }, [cartLoyalty, choosingRewardFor])
   // A changed cart is a new checkout (new key); the same cart retried keeps its key.
   useEffect(() => { checkoutKey.current = null }, [cart, cartLoyalty.length])
   const getCheckoutKey = () => (checkoutKey.current ??= crypto.randomUUID())
@@ -675,6 +680,12 @@ export default function POSPage() {
                   className="text-[var(--color-text)] opacity-50 hover:opacity-100 transition-opacity disabled:opacity-30"
                   title="Imprimir cuenta (antes del pago)">🧾</button>
               )}
+              {loyaltyOn && (
+                <button onClick={() => setLoyaltyModalOpen(true)} className="relative text-[var(--color-text)] opacity-70 hover:opacity-100 transition-opacity"
+                  title="Agregar tarjeta de lealtad" aria-label="Agregar tarjeta de lealtad">
+                  🎟{cartLoyalty.length > 0 && <span className="absolute -top-1.5 -right-2 bg-[var(--color-primary)] text-white text-[9px] font-bold rounded-full w-4 h-4 flex items-center justify-center">{cartLoyalty.length}</span>}
+                </button>
+              )}
               <button onClick={() => setNotesModalOpen(true)} className={`transition-colors ${notes ? 'text-[var(--color-primary)]' : 'text-[var(--color-text)] opacity-50 hover:opacity-100'}`} title={notes ? 'Editar nota' : 'Agregar nota'}>📝</button>
               {multicomandaEnabled && itemCount > 1 && !splitMode && (
                 <button onClick={enterSplitMode} className="text-[var(--color-text)] opacity-50 hover:opacity-100 transition-opacity" title="Dividir comanda">✂️</button>
@@ -694,6 +705,12 @@ export default function POSPage() {
       </div>
 
       <div className="flex-1 overflow-y-auto min-h-[120px] space-y-1">
+        {choosingRewardFor && (
+          <div className="flex items-center justify-between gap-2 bg-green-50 text-green-800 rounded-lg px-3 py-2 text-xs" role="status">
+            <span>🎁 Toca el producto que va gratis para {cartLoyalty.find(c => c.cardId === choosingRewardFor)?.customerName.split(' ')[0]}</span>
+            <button onClick={() => setChoosingRewardFor(null)} className="min-h-[40px] px-2 underline">Cancelar</button>
+          </div>
+        )}
         {cart.length === 0 && (
           <div className="text-center py-8">
             <p className="text-3xl mb-2">🛒</p>
@@ -714,6 +731,19 @@ export default function POSPage() {
                 </div>
               ) : null}
               <p className="text-[11px] text-[var(--color-text)]">${item.price.toFixed(2)} c/u</p>
+              {(rewards.rewardUnits[idx] ?? 0) > 0 && (
+                <p className="text-[11px] text-green-700">
+                  🎁 {rewards.rewardUnits[idx]} gratis · {cartLoyalty.filter(c => rewards.rewardIndex.get(c.cardId) === idx).map(c => c.customerName.split(' ')[0]).join(', ')}
+                </p>
+              )}
+              {choosingRewardFor && item.quantity - (rewards.rewardUnits[idx] ?? 0) > 0 && (
+                <button onClick={() => {
+                  setCartLoyalty(prev => prev.map(c => c.cardId === choosingRewardFor ? { ...c, rewardLineKey: lineKey(item) } : c))
+                  setChoosingRewardFor(null)
+                }} className="mt-1 min-h-[40px] px-3 rounded-lg bg-green-600 text-white text-xs font-medium hover:bg-green-700">
+                  🎁 Este va gratis
+                </button>
+              )}
             </div>
             <div className="flex items-center gap-1.5 ml-2">
               {splitMode ? (
@@ -731,7 +761,10 @@ export default function POSPage() {
                 </>
               )}
             </div>
-            <p className="text-sm font-bold ml-2 w-14 text-right">${(item.price * item.quantity).toFixed(2)}</p>
+            <p className="text-sm font-bold ml-2 w-14 text-right">
+              {(rewards.rewardUnits[idx] ?? 0) > 0 && <span className="block text-[10px] font-normal line-through text-[var(--color-text)]">${(item.price * item.quantity).toFixed(2)}</span>}
+              ${(item.price * item.quantity - (rewards.rewardUnits[idx] ?? 0) * rewards.unitAmount[idx]).toFixed(2)}
+            </p>
           </div>
           )
         })}
@@ -759,32 +792,30 @@ export default function POSPage() {
 
       {!splitMode && cart.length > 0 && (
         <div className="border-t border-[var(--color-border)] pt-2 mt-1 space-y-1.5 flex-shrink-0">
-          {loyaltyOn && (
+          {loyaltyOn && cartLoyalty.length > 0 && (
             <div className="space-y-1">
-              {cartLoyalty.map(c => {
-                const min = minutesAgo(c.scannedAt)
-                return (
-                  <div key={c.cardId} className="flex items-center justify-between text-xs bg-[var(--color-surface)] rounded-lg px-2 py-1">
-                    <span className="truncate">
-                      🎟 <span className="font-medium">{c.customerName}</span>
-                      <span className="text-[var(--color-text)]"> · {c.points} pts{c.stampedToday && !c.rewardLineKey ? ' · ya tiene su sello de hoy' : ''}{c.via === 'phone' ? ' · por celular' : ''}</span>
-                      {min * 60_000 > LATE_SCAN_MS && <span className="text-amber-700"> · escaneada hace {agoLabel(min)}</span>}
-                      <RewardControl card={c} cart={cart} usedUnits={rewards.rewardUnits}
-                        onChange={(key) => setCartLoyalty(prev => prev.map(x => x.cardId === c.cardId ? { ...x, rewardLineKey: key } : x))} />
-                    </span>
-                    <button onClick={() => setCartLoyalty(prev => prev.filter(x => x.cardId !== c.cardId))} aria-label={`Quitar la tarjeta de ${c.customerName}`}
-                      className="ml-2 text-[var(--color-text)] hover:text-red-500">✕</button>
-                  </div>
-                )
-              })}
+              <div className="flex flex-wrap gap-1.5">
+                {cartLoyalty.map(c => {
+                  const redeeming = rewards.rewardIndex.has(c.cardId)
+                  const hasPrize = c.rewardAvailable > 0 && c.canRedeem && !redeeming
+                  const late = minutesAgo(c.scannedAt) * 60_000 > LATE_SCAN_MS
+                  return (
+                    <button key={c.cardId} onClick={() => setCardSheet(c.cardId)} aria-label={`Tarjeta de ${c.customerName}`}
+                      className={`min-h-[40px] px-3 rounded-full border text-xs flex items-center gap-1 ${redeeming ? 'border-green-300 bg-green-50 text-green-800' : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-dark)]'}`}>
+                      🎟 <span className="font-medium">{c.customerName.split(' ')[0]}</span>
+                      <span className="text-[var(--color-text)]">· {c.points} pts</span>
+                      {redeeming && <span>· 🎁 canjea</span>}
+                      {hasPrize && <span title="Tiene premio">🎁</span>}
+                      {late && <span className="text-amber-700" title="Escaneada hace más de 2 h">⏱</span>}
+                    </button>
+                  )
+                })}
+              </div>
               {rewards.tooManyCards && (
                 <p className="text-[11px] text-amber-700 bg-amber-50 rounded-lg px-2 py-1" role="status">
                   ⚠ Hay {rewards.stampingCards} {rewards.stampingCards === 1 ? 'tarjeta' : 'tarjetas'} para sumar sello y {rewards.paidUnits} {rewards.paidUnits === 1 ? 'producto pagado' : 'productos pagados'}: se necesita al menos 1 producto por tarjeta. Agrega otro producto o quita una tarjeta.
                 </p>
               )}
-              <button onClick={() => setLoyaltyModalOpen(true)} className="w-full text-xs py-1.5 rounded-lg border border-dashed border-[var(--color-border)] text-[var(--color-text-dark)] hover:bg-[var(--color-surface)]">
-                🎟 Agregar tarjeta de lealtad
-              </button>
             </div>
           )}
           <div className="grid grid-cols-2 gap-2">
@@ -1043,6 +1074,52 @@ export default function POSPage() {
 
       {/* Notes modal */}
       {confirmDialog}
+      {cardSheet && (() => {
+        const c = cartLoyalty.find(x => x.cardId === cardSheet)
+        if (!c) return null
+        const redeeming = rewards.rewardIndex.has(c.cardId)
+        const options = cart.map((l, k) => ({ l, k })).filter(({ l, k }) => l.quantity - (rewards.rewardUnits[k] ?? 0) > 0)
+        const prize = c.rewardDescription || 'premio'
+        const close = () => setCardSheet(null)
+        const min = minutesAgo(c.scannedAt)
+        return (
+          <div className="fixed inset-0 bg-black/40 z-50 flex items-end sm:items-center justify-center sm:p-4" onClick={close}>
+            <div className="bg-white rounded-t-2xl sm:rounded-xl shadow-xl w-full sm:max-w-sm p-5 space-y-3" onClick={e => e.stopPropagation()}>
+              <div>
+                <h2 className="text-lg font-bold text-[var(--color-text-dark)]">🎟 {c.customerName}</h2>
+                <p className="text-sm text-[var(--color-text)]">{c.points} pts{c.via === 'phone' ? ' · buscada por celular' : ''}</p>
+              </div>
+              <ul className="text-xs text-[var(--color-text)] space-y-1">
+                {redeeming ? <li className="text-green-700">🎁 Canjea {prize} en esta venta (no suma sello).</li>
+                  : c.stampedToday ? <li>Ya tiene su sello de hoy: esta venta no suma otro.</li>
+                  : <li>Suma su sello al cobrar.</li>}
+                {c.rewardAvailable > 0 && !c.canRedeem && <li className="text-amber-700">Tiene {prize}: para canjearlo escanea el QR de su tarjeta.</li>}
+                {min * 60_000 > LATE_SCAN_MS && <li className="text-amber-700">Se escaneó hace {agoLabel(min)}: al cobrar se preguntará si suma el sello.</li>}
+              </ul>
+              {c.rewardAvailable > 0 && c.canRedeem && !redeeming && options.length > 0 && (
+                <button onClick={() => {
+                  if (options.length === 1) setCartLoyalty(prev => prev.map(x => x.cardId === c.cardId ? { ...x, rewardLineKey: lineKey(options[0].l) } : x))
+                  else setChoosingRewardFor(c.cardId)
+                  close()
+                }} className="w-full min-h-[44px] rounded-lg bg-green-600 text-white text-sm font-medium hover:bg-green-700">
+                  🎁 Usar premio ({prize})
+                </button>
+              )}
+              {redeeming && (
+                <button onClick={() => { setCartLoyalty(prev => prev.map(x => x.cardId === c.cardId ? { ...x, rewardLineKey: undefined } : x)); close() }}
+                  className="w-full min-h-[44px] rounded-lg border border-[var(--color-border)] text-sm text-[var(--color-text-dark)] hover:bg-[var(--color-surface)]">
+                  Quitar premio (sumar sello en su lugar)
+                </button>
+              )}
+              <button onClick={() => { setCartLoyalty(prev => prev.filter(x => x.cardId !== c.cardId)); if (choosingRewardFor === c.cardId) setChoosingRewardFor(null); close() }}
+                className="w-full min-h-[44px] rounded-lg border border-red-200 text-sm text-red-600 hover:bg-red-50">
+                Quitar tarjeta de la venta
+              </button>
+              <button onClick={close} className="w-full min-h-[44px] rounded-lg text-sm text-[var(--color-text)] hover:bg-[var(--color-surface)]">Cerrar</button>
+            </div>
+          </div>
+        )
+      })()}
       {loyaltyModalOpen && (
         <PosLoyaltyModal token={token} existing={cartLoyalty} stampingCards={rewards.stampingCards} units={rewards.paidUnits}
           onAdd={(card) => { setCartLoyalty(prev => [...prev, card]); setLoyaltyModalOpen(false); setToast(`🎟 ${card.customerName} agregada a la venta`) }}
@@ -1211,47 +1288,6 @@ export default function POSPage() {
         />
       )}
     </>
-  )
-}
-
-/**
- * A card's prize in the cart: "Usar premio" picks the product that goes free (the only one, or the one the cashier
- * chooses). Only for cards read from their QR; a phone lookup shows how to redeem instead. Visit OR prize: a card
- * with its prize applied gets no stamp in this sale.
- */
-function RewardControl({ card, cart, usedUnits, onChange }: {
-  card: PosCard; cart: CartItem[]; usedUnits: number[]; onChange: (key: string | undefined) => void
-}) {
-  const [choosing, setChoosing] = useState(false)
-  if (card.rewardAvailable <= 0) return null
-  const prize = card.rewardDescription || 'premio'
-  if (!card.canRedeem) return <span className="block text-[10px] text-amber-700">🎁 Tiene {prize}: para canjearlo escanea el QR de su tarjeta</span>
-  if (card.rewardLineKey) {
-    const line = cart.find(l => lineKey(l) === card.rewardLineKey)
-    return (
-      <span className="block text-[10px] text-green-700">
-        🎁 Canjea {prize}{line ? `: ${line.name} gratis` : ''} · sin sello{' '}
-        <button onClick={() => onChange(undefined)} className="underline text-[var(--color-text)]">quitar premio</button>
-      </span>
-    )
-  }
-  // Lines that still have a unit to give (another card may have taken one).
-  const options = cart.map((l, k) => ({ l, k })).filter(({ l, k }) => l.quantity - (usedUnits[k] ?? 0) > 0)
-  if (options.length === 0) return null
-  if (!choosing) {
-    return (
-      <button onClick={() => (options.length === 1 ? onChange(lineKey(options[0].l)) : setChoosing(true))}
-        className="block text-[10px] text-green-700 underline">🎁 Usar premio ({prize})</button>
-    )
-  }
-  return (
-    <select autoFocus defaultValue="" onChange={(e) => { if (e.target.value) onChange(e.target.value); setChoosing(false) }} onBlur={() => setChoosing(false)}
-      className="block mt-0.5 text-[11px] border border-[var(--color-border)] rounded px-1 py-0.5" aria-label="Producto que va gratis">
-      <option value="">¿Qué producto va gratis?</option>
-      {options.map(({ l }) => (
-        <option key={lineKey(l)} value={lineKey(l)}>{l.name}{l.modifiers?.length ? ` (${l.modifiers.map(m => m.name).join(', ')})` : ''}</option>
-      ))}
-    </select>
   )
 }
 
