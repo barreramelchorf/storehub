@@ -42,7 +42,7 @@ export async function settingsRoutes(app: FastifyInstance) {
         else if (incomingLogo === null || incomingLogo.trim() === '') nextLogo = undefined
         else if (incomingLogo === currentLogo) nextLogo = currentLogo
         else {
-          if (!parseManagedLogoUrl(incomingLogo)) return { error: 'El logo debe subirse desde el panel (Configuración → Logo de la tienda).' }
+          if (!parseManagedLogoUrl(incomingLogo)) return { error: 'Sube el logo desde Configuración → Logo de la tienda.' }
           const problem = await managedLogoProblem(incomingLogo, tenantId)
           if (problem) return { error: problem }
           // Always store the relative path: an absolute URL with our path on another host would

@@ -26,6 +26,18 @@ async function upload(path: string, token: string, slug: string, bytes: Buffer |
   try { body = JSON.parse(text) } catch { /* text */ }
   return { status: res.status, body }
 }
+async function uploadWith(path: string, token: string, slug: string, parts: Array<[string, string | Buffer]>) {
+  const form = new FormData()
+  for (const [name, v] of parts) {
+    if (typeof v === 'string') form.append(name, v)
+    else form.append(name, new Blob([v], { type: 'image/png' }), 'logo.png')
+  }
+  const res = await fetch(`${API_URL}${path}`, { method: 'POST', headers: { 'x-tenant-slug': slug, authorization: `Bearer ${token}` }, body: form })
+  const text = await res.text()
+  let body: any = text
+  try { body = JSON.parse(text) } catch { /* text */ }
+  return { status: res.status, body }
+}
 const storeUpload = (bytes: Buffer | null, who: 'admin' | 'cashier' | 'manager' = 'admin', name?: string, type?: string) => {
   const { a } = world()
   return upload('/api/admin/branding/logo', who === 'admin' ? a.adminToken : who === 'cashier' ? a.cashierToken : managerToken, a.slug, bytes, name, type)
@@ -128,11 +140,11 @@ describe('logo: subida y archivos', () => {
   it('rechaza lo que no es una imagen permitida, con mensajes en español', async () => {
     const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="900" height="900"><script>alert(1)</script></svg>')
     const cases: Array<[string, Buffer | null, RegExp]> = [
-      ['svg', svg, /PNG, JPG o WebP/],
-      ['svg disfrazado de png', svg, /PNG, JPG o WebP/],
-      ['texto', Buffer.from('no soy una imagen'), /No se pudo leer/],
-      ['vacío', Buffer.alloc(0), /0 bytes|Elige una imagen/],
-      ['muy chica', await png(300, 300), /muy pequeña/],
+      ['svg', svg, /imagen que podamos usar/],
+      ['svg disfrazado de png', svg, /imagen que podamos usar/],
+      ['texto', Buffer.from('no soy una imagen'), /No pudimos abrir/],
+      ['vacío', Buffer.alloc(0), /llegó vacía|Elige una imagen/],
+      ['muy chica', await png(300, 300), /muy chica/],
       ['más de 10 MB', Buffer.alloc(11 * 1024 * 1024, 1), /10 MB/],
       ['sin archivo', null, /Elige una imagen/],
     ]
@@ -240,4 +252,110 @@ describe('logo: las tarjetas instaladas se actualizan (worker)', () => {
     await putSettings({ logoUrl: third.body.url })
     await putSettings({ logoUrl: null })
   }, 120_000)
+})
+
+describe('logo: recorte', () => {
+  const send = (parts: Array<[string, string | Buffer]>, path = '/api/admin/branding/logo', token = world().a.adminToken) => uploadWith(path, token, world().a.slug, parts)
+  const crop = (c: unknown) => JSON.stringify(c)
+
+  it('el servidor recorta el original: el resultado tiene el tamaño pedido y responde cropped: true', async () => {
+    const img = await png(2000, 1500, 1)
+    const r = await send([['file', img], ['crop', crop({ x: 100, y: 50, width: 1600, height: 800 })], ['sourceWidth', '2000'], ['sourceHeight', '1500']])
+    expect(r.status).toBe(200)
+    expect(r.body.cropped).toBe(true)
+    expect([r.body.width, r.body.height]).toEqual([1024, 512])
+    const stored = await fetchPublic(r.body.url)
+    expect(await sharp(Buffer.from(await stored.arrayBuffer())).metadata()).toMatchObject({ width: 1024, height: 512 })
+  })
+  it('el orden de los campos no importa (el recorte puede venir después del archivo)', async () => {
+    const img = await png(1200, 1200, 1)
+    const after = await send([['file', img], ['sourceWidth', '1200'], ['sourceHeight', '1200'], ['crop', crop({ x: 0, y: 0, width: 800, height: 800 })]])
+    const before = await send([['crop', crop({ x: 0, y: 0, width: 800, height: 800 })], ['sourceWidth', '1200'], ['sourceHeight', '1200'], ['file', img]])
+    expect(after.status).toBe(200)
+    expect(after.body.url).toBe(before.body.url)
+    expect(after.body.height).toBe(800)
+  })
+  it('sin recorte: igual que antes y sin cropped', async () => {
+    const r = await send([['file', await png(900, 900)]])
+    expect(r.status).toBe(200)
+    expect(r.body.cropped).toBe(false)
+  })
+  it('recorte chico (< 660 px) e inválido: 400 en español y no queda logo', async () => {
+    const img = await png(2000, 2000, 1)
+    const base = [['sourceWidth', '2000'], ['sourceHeight', '2000']] as Array<[string, string]>
+    const cases: Array<[string, unknown, RegExp]> = [
+      ['chico', { x: 0, y: 0, width: 600, height: 600 }, /zona elegida es muy chica/],
+      ['negativo', { x: -1, y: 0, width: 800, height: 800 }, /recorte no es válido/],
+      ['fuera', { x: 1500, y: 0, width: 800, height: 800 }, /recorte no es válido/],
+      ['área 0', { x: 0, y: 0, width: 0, height: 0 }, /recorte no es válido/],
+      ['texto', { x: 'a', y: 0, width: 800, height: 800 }, /recorte no es válido/],
+    ]
+    for (const [label, c, msg] of cases) {
+      const r = await send([['file', img], ['crop', crop(c)], ...base])
+      expect(r.status, label).toBe(400)
+      expect(r.body.error, label).toMatch(msg)
+    }
+    expect((await send([['file', img], ['crop', '{no es json'], ...base])).status).toBe(400)
+    expect((await send([['file', img], ['crop', crop({ x: 0, y: 0, width: 800, height: 800 })]])).status).toBe(400) // falta el tamaño de origen
+  })
+  it('foto con orientación EXIF: el tamaño que ve el servidor es el girado y el recorte cae donde se vio', async () => {
+    const block = await sharp({ create: { width: 300, height: 300, channels: 3, background: '#ff0000' } }).png().toBuffer()
+    const photo = await sharp({ create: { width: 1000, height: 700, channels: 3, background: '#ffffff' } })
+      .composite([{ input: block, left: 0, top: 0 }]).jpeg({ quality: 95 }).withMetadata({ orientation: 6 }).toBuffer()
+    // girada mide 700x1000 y el cuadro rojo queda arriba a la derecha
+    const wrong = await send([['file', photo], ['crop', crop({ x: 0, y: 0, width: 700, height: 700 })], ['sourceWidth', '1000'], ['sourceHeight', '700']])
+    expect(wrong.status).toBe(400)
+    expect(wrong.body.error).toMatch(/No pudimos recortar esta foto/)
+    const ok = await send([['file', photo], ['crop', crop({ x: 0, y: 0, width: 700, height: 700 })], ['sourceWidth', '700'], ['sourceHeight', '1000']])
+    expect(ok.status).toBe(200)
+    const out = await fetchPublic(ok.body.url)
+    const raw = await sharp(Buffer.from(await out.arrayBuffer())).removeAlpha().raw().toBuffer({ resolveWithObject: true })
+    const at = (x: number, y: number) => [...raw.data.subarray((y * raw.info.width + x) * 3, (y * raw.info.width + x) * 3 + 3)]
+    expect(at(690, 10)[0]).toBeGreaterThan(200); expect(at(690, 10)[1]).toBeLessThan(60) // rojo arriba a la derecha
+    expect(at(10, 10).every((v) => v > 200)).toBe(true) // blanco arriba a la izquierda
+  })
+  it('permisos: el cajero no puede subir con recorte ni pedir "quitar márgenes"; el gerente solo en el programa', async () => {
+    const img = await png(1200, 1200, 1)
+    const parts: Array<[string, string | Buffer]> = [['file', img]]
+    expect((await send(parts, '/api/admin/branding/logo/trim', world().a.cashierToken)).status).toBe(403)
+    expect((await send(parts, '/api/admin/loyalty/logo/trim', world().a.cashierToken)).status).toBe(403)
+    expect((await send(parts, '/api/admin/branding/logo/trim', managerToken)).status).toBe(403)
+    expect((await send([['file', img], ['crop', crop({ x: 0, y: 0, width: 800, height: 800 })], ['sourceWidth', '1200'], ['sourceHeight', '1200']], '/api/admin/loyalty/logo', managerToken)).status).toBe(200)
+    expect((await call('GET', '/api/admin/branding/logo/impact', { slug: world().a.slug, token: world().a.cashierToken })).status).toBe(403)
+    expect((await call('GET', '/api/admin/branding/logo/impact', { slug: world().a.slug, token: managerToken })).status).toBe(403)
+  })
+  it('"quitar márgenes": devuelve el rectángulo del logo, sin guardar nada', async () => {
+    const inner = await sharp({ create: { width: 300, height: 200, channels: 3, background: '#aa2222' } }).png().toBuffer()
+    const img = await sharp({ create: { width: 800, height: 600, channels: 3, background: '#ffffff' } }).composite([{ input: inner, left: 200, top: 150 }]).png().toBuffer()
+    const before = await sql`select count(*)::int as n from audit_log where tenant_id = ${world().a.id} and event_type = 'logo_uploaded'`
+    const r = await send([['file', img]], '/api/admin/branding/logo/trim')
+    expect(r.status).toBe(200)
+    expect(r.body).toEqual({ x: 200, y: 150, width: 300, height: 200 })
+    const blank = await send([['file', await sharp({ create: { width: 800, height: 600, channels: 3, background: '#ffffff' } }).png().toBuffer()]], '/api/admin/branding/logo/trim')
+    expect([blank.status, blank.body.error]).toEqual([400, 'No encontramos el logo en esta imagen.'])
+    const after = await sql`select count(*)::int as n from audit_log where tenant_id = ${world().a.id} and event_type = 'logo_uploaded'`
+    expect(after[0].n).toBe(before[0].n)
+    expect((await send([['file', Buffer.from('hola')]], '/api/admin/branding/logo/trim')).status).toBe(400)
+  })
+})
+
+describe('logo: aviso a los clientes (impacto en programas)', () => {
+  const impact = async () => (await as(world().a).get('/api/admin/branding/logo/impact')).body.programs as number
+  const programBody = (branding = {}) => ({ name: 'Logo E2E', active: true, pointsPerVisit: 1, welcomePoints: 1, maxScansPerDay: 1, branding })
+  it('cuenta los programas que usan el logo de la tienda; con logo propio o sin lealtad son 0', async () => {
+    const { a } = world()
+    await as(a).put(`/api/admin/loyalty/programs/${programId}`, programBody())
+    expect(await impact()).toBe(1)
+    const own = await programUpload(await png(1000, 1000))
+    await as(a).put(`/api/admin/loyalty/programs/${programId}`, programBody({ logoUrl: own.body.url }))
+    expect(await impact()).toBe(0)
+    await as(a).put(`/api/admin/loyalty/programs/${programId}`, programBody())
+    expect(await impact()).toBe(1)
+    // módulo de lealtad apagado: nadie ve el logo de la tienda en una tarjeta
+    const cur = await settings().get('/api/admin/settings')
+    await as(a).put('/api/admin/settings', { name: cur.body.name, config: { ...cur.body.config, modules: { ...cur.body.config.modules, loyalty: false } } })
+    expect(await impact()).toBe(0)
+    await as(a).put('/api/admin/settings', { name: cur.body.name, config: { ...cur.body.config, modules: { ...cur.body.config.modules, loyalty: true } } })
+    expect(await impact()).toBe(1)
+  })
 })

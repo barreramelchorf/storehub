@@ -58,6 +58,20 @@ function PlatformIcon({ d }: { d: string }) {
   return <svg viewBox="0 0 256 256" className="h-4 w-4" fill="currentColor" aria-hidden="true"><path d={d} /></svg>
 }
 
+/**
+ * How a logo is drawn on each card. Apple shows it up to 160x50 pt keeping its proportion; Google shows
+ * it inside a circle on the card color with a 15 % margin (same rules as apps/api .../logo-images.ts).
+ * Shared by the card preview below and by the logo cropper, so both always show the same thing.
+ */
+export function ApplePassLogo({ src, size, testId }: { src: string; size: number; testId?: string }) {
+  // eslint-disable-next-line @next/next/no-img-element
+  return <img src={assetUrl(src)} alt="" data-testid={testId} style={{ height: size, width: 'auto', maxWidth: size * 3.2 }} className="object-contain" />
+}
+export function GooglePassLogo({ src, size, bg, testId }: { src: string; size: number; bg: string; testId?: string }) {
+  // eslint-disable-next-line @next/next/no-img-element
+  return <img src={assetUrl(src)} alt="" data-testid={testId} style={{ height: size, width: size, padding: size * 0.15, backgroundColor: bg }} className="object-contain rounded-full" />
+}
+
 export function PassPreview(p: PassPreviewProps) {
   const [platform, setPlatform] = useState<'apple' | 'google'>('apple')
   const bg = p.programBranding.bgColor || p.tenantBranding.primaryColor || DEFAULTS.bg
@@ -86,14 +100,9 @@ export function PassPreview(p: PassPreviewProps) {
   // Google without logo: the same stamp on the stamp background, shown inside a circle.
   const stampLogo = `data:image/svg+xml;utf8,${encodeURIComponent(buildPassIconSvg(colors, 34, { transparent: true }))}`
   const stampLogoRound = `data:image/svg+xml;utf8,${encodeURIComponent(buildPassIconSvg(colors, 66))}`
-  // Apple draws the logo up to 160x50 pt keeping its proportion; Google draws it inside a circle on the
-  // card color with a 15 % margin (see apps/api .../logo-images.ts).
   const Logo = ({ size, round }: { size: number; round?: boolean }) =>
     logo
-      // eslint-disable-next-line @next/next/no-img-element
-      ? round
-        ? <img src={assetUrl(logo)} alt="" data-testid="passpreview-logo" style={{ height: size, width: size, padding: size * 0.15, backgroundColor: bg }} className="object-contain rounded-full" />
-        : <img src={assetUrl(logo)} alt="" data-testid="passpreview-logo" style={{ height: size, width: 'auto', maxWidth: size * 3.2 }} className="object-contain" />
+      ? round ? <GooglePassLogo src={logo} size={size} bg={bg} testId="passpreview-logo" /> : <ApplePassLogo src={logo} size={size} testId="passpreview-logo" />
       // eslint-disable-next-line @next/next/no-img-element
       : <img src={round ? stampLogoRound : stampLogo} alt="" style={{ height: size, width: size }} className={round ? 'rounded-full' : ''} />
 

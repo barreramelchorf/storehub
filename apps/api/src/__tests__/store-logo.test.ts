@@ -3,7 +3,7 @@ import sharp from 'sharp'
 
 vi.mock('@storehub/db', () => ({ db: { query: {} } }))
 
-const { normalizeLogo, LogoError, parseManagedLogoUrl, logoIconUrl, logoFileUrl } = await import('../lib/branding/logo-image.js')
+const { normalizeLogo, findLogoBox, parseCrop, LogoError, parseManagedLogoUrl, logoIconUrl, logoFileUrl } = await import('../lib/branding/logo-image.js')
 const { saveLogo, pruneUnusedLogos, managedLogoProblem, setLogoReaderForTests, readLogoMaster, isMissingObject } = await import('../lib/branding/logo-store.js')
 const { setAssetStoreForTests } = await import('../lib/loyalty/wallet-assets.js')
 const { appleLogoFiles, googleLogoPng, appleLogoFilesFor, googleManagedLogoUrl } = await import('../lib/loyalty/logo-images.js')
@@ -47,18 +47,18 @@ describe('logo: validación de la imagen subida', () => {
     for (const bad of [svg, gif, Buffer.from('hola'), Buffer.alloc(0)]) {
       await expect(normalizeLogo(bad)).rejects.toBeInstanceOf(LogoError)
     }
-    await expect(normalizeLogo(svg)).rejects.toThrow(/PNG, JPG o WebP/)
-    await expect(normalizeLogo(Buffer.alloc(0))).rejects.toThrow(/0 bytes/)
+    await expect(normalizeLogo(svg)).rejects.toThrow(/imagen que podamos usar/)
+    await expect(normalizeLogo(Buffer.alloc(0))).rejects.toThrow(/llegó vacía/)
   })
   it('rechaza más de 10 MB y las imágenes con demasiados píxeles', async () => {
     await expect(normalizeLogo(Buffer.alloc(10 * 1024 * 1024 + 1))).rejects.toThrow(/10 MB/)
     // 7000x7000 = 49 MP > 40 MP; el PNG de un solo color pesa poco, así que llega al límite de píxeles
     const huge = await sharp({ create: { width: 7000, height: 7000, channels: 3, background: '#fff' } }).png({ compressionLevel: 9 }).toBuffer()
-    await expect(normalizeLogo(huge)).rejects.toThrow(/píxeles/)
+    await expect(normalizeLogo(huge)).rejects.toThrow(/demasiado grande/)
   })
   it('exige 660 px por el lado largo: un logo ancho de 800x200 pasa, uno de 500x500 no', async () => {
     await expect(normalizeLogo(await png(800, 200))).resolves.toBeTruthy()
-    await expect(normalizeLogo(await png(500, 500))).rejects.toThrow(/muy pequeña/)
+    await expect(normalizeLogo(await png(500, 500))).rejects.toThrow(/muy chica/)
   })
   it('una foto grande de celular se reduce en el servidor a 1024 px, sin agrandar las chicas', async () => {
     const big = await normalizeLogo(await jpeg(4032, 3024))
@@ -256,5 +256,159 @@ describe('logo en la clase de Google', () => {
     expect(legacy.logoUri).toBe('https://cdn.example/viejo.png')
     setLogoReaderForTests(null)
     setAssetStoreForTests(null)
+  })
+})
+
+
+// ─── Recorte ──────────────────────────────────────────────────────────────────────────────────────
+
+const px = async (buf: Buffer, x: number, y: number) =>
+  [...await sharp(buf).extract({ left: x, top: y, width: 1, height: 1 }).removeAlpha().raw().toBuffer()]
+const isRed = (c: number[]) => c[0] > 200 && c[1] < 60 && c[2] < 60
+const isWhite = (c: number[]) => c.every((v) => v > 200)
+
+describe('recorte del logo', () => {
+  // Guardado como 1000x700 con un cuadro rojo de 300x300 en la esquina superior izquierda de los píxeles guardados.
+  async function exifPhoto(orientation: number) {
+    const block = await sharp({ create: { width: 300, height: 300, channels: 3, background: '#ff0000' } }).png().toBuffer()
+    return sharp({ create: { width: 1000, height: 700, channels: 3, background: '#ffffff' } })
+      .composite([{ input: block, left: 0, top: 0 }]).jpeg({ quality: 95 }).withMetadata({ orientation }).toBuffer()
+  }
+  // Tabla EXIF: dónde queda la esquina superior izquierda de lo guardado, al verla ya girada (700x1000).
+  const where: Record<number, 'TL' | 'TR' | 'BR' | 'BL'> = { 5: 'TL', 6: 'TR', 7: 'BR', 8: 'BL' }
+
+  for (const orientation of [5, 6, 7, 8]) {
+    it(`foto con orientación EXIF ${orientation}: el recorte cae donde el usuario lo vio (coordenadas de la imagen girada)`, async () => {
+      const photo = await exifPhoto(orientation)
+      const corner = where[orientation]
+      const top = corner === 'TL' || corner === 'TR'
+      const crop = { x: 0, y: top ? 0 : 300, width: 700, height: 700 }
+      const out = await normalizeLogo(photo, { crop: JSON.stringify(crop), sourceWidth: '700', sourceHeight: '1000' })
+      expect([out.width, out.height]).toEqual([700, 700])
+      const at = { TL: [10, 10], TR: [690, 10], BL: [10, 690], BR: [690, 690] } as const
+      for (const [name, [x, y]] of Object.entries(at)) {
+        const c = await px(out.master, x, y)
+        expect(name === corner ? isRed(c) : isWhite(c), `${name} en orientación ${orientation}: ${c}`).toBe(true)
+      }
+    })
+  }
+
+  it('sin recorte funciona como antes; con recorte de toda la imagen da lo mismo', async () => {
+    const img = await png(900, 800, '#00ff00', 1)
+    const a = await normalizeLogo(img)
+    const b = await normalizeLogo(img, { crop: { x: 0, y: 0, width: 900, height: 800 }, sourceWidth: 900, sourceHeight: 800 })
+    expect(a.hash).toBe(b.hash)
+  })
+
+  it('recortar una zona la deja con el tamaño pedido (y las grandes se reducen a 1024)', async () => {
+    const out = await normalizeLogo(await png(3000, 2000), { crop: { x: 100, y: 100, width: 1600, height: 800 }, sourceWidth: 3000, sourceHeight: 2000 })
+    expect([out.width, out.height]).toEqual([1024, 512])
+  })
+
+  it('zona de menos de 660 px por el lado largo: se rechaza aunque la imagen sea grande', async () => {
+    const big = await png(2000, 2000)
+    await expect(normalizeLogo(big, { crop: { x: 0, y: 0, width: 600, height: 600 }, sourceWidth: 2000, sourceHeight: 2000 })).rejects.toThrow(/zona elegida es muy chica/)
+    // 700x200 sí pasa: el lado largo es lo que cuenta
+    await expect(normalizeLogo(big, { crop: { x: 0, y: 0, width: 700, height: 200 }, sourceWidth: 2000, sourceHeight: 2000 })).resolves.toBeTruthy()
+  })
+
+  const bad: Array<[string, unknown]> = [
+    ['x negativa', { x: -1, y: 0, width: 700, height: 700 }],
+    ['y negativa', { x: 0, y: -5, width: 700, height: 700 }],
+    ['ancho 0', { x: 0, y: 0, width: 0, height: 700 }],
+    ['alto 0 (área 0)', { x: 0, y: 0, width: 700, height: 0 }],
+    ['ancho negativo', { x: 0, y: 0, width: -700, height: 700 }],
+    ['fuera de la imagen a la derecha', { x: 301, y: 0, width: 700, height: 700 }],
+    ['fuera de la imagen abajo', { x: 0, y: 301, width: 700, height: 700 }],
+    ['texto en vez de número', { x: '0', y: 0, width: 700, height: 700 }],
+    ['NaN', { x: 0, y: 0, width: Number.NaN, height: 700 }],
+    ['Infinity', { x: 0, y: 0, width: Number.POSITIVE_INFINITY, height: 700 }],
+    ['no entero', { x: 0.5, y: 0, width: 700, height: 700 }],
+    ['null', { x: 0, y: 0, width: null, height: 700 }],
+    ['falta un campo', { x: 0, y: 0, width: 700 }],
+    ['campo de más', { x: 0, y: 0, width: 700, height: 700, extra: 1 }],
+    ['número enorme', { x: 0, y: 0, width: 1e21, height: 700 }],
+    ['arreglo', [0, 0, 700, 700]],
+    ['JSON roto', '{"x":0,'],
+    ['no es JSON', 'hola'],
+    ['null entero', null],
+  ]
+  for (const [label, crop] of bad) {
+    it(`coordenadas inválidas (${label}): error en español y no se guarda nada`, async () => {
+      const img = await png(1000, 1000)
+      const value = typeof crop === 'string' || crop === null ? crop : JSON.stringify(crop)
+      await expect(normalizeLogo(img, { crop: value, sourceWidth: 1000, sourceHeight: 1000 })).rejects.toThrow(/recorte no es válido/)
+    })
+  }
+
+  it('el tamaño que vio el navegador debe coincidir con el del servidor (si no, 400 y no recorta en otro lado)', async () => {
+    const photo = await exifPhoto(6) // el servidor lo ve de 700x1000
+    const crop = { x: 0, y: 0, width: 700, height: 700 }
+    await expect(normalizeLogo(photo, { crop, sourceWidth: 1000, sourceHeight: 700 })).rejects.toThrow(/No pudimos recortar esta foto/)
+    await expect(normalizeLogo(photo, { crop })).rejects.toThrow(/recorte no es válido/) // sin tamaño de origen
+    await expect(normalizeLogo(photo, { crop, sourceWidth: 'abc', sourceHeight: '1000' })).rejects.toThrow(/recorte no es válido/)
+    await expect(normalizeLogo(photo, { crop, sourceWidth: '700', sourceHeight: '1000' })).resolves.toBeTruthy()
+  })
+
+  it('WebP animado: se recorta el primer cuadro', async () => {
+    // sharp 0.33 no escribe animaciones: se arma el contenedor a mano con dos cuadros reales (rojo, azul).
+    const u24 = (n: number) => Buffer.from([n & 255, (n >> 8) & 255, (n >> 16) & 255])
+    const u32 = (n: number) => Buffer.from([n & 255, (n >> 8) & 255, (n >> 16) & 255, (n >> 24) & 255])
+    const chunk = (id: string, body: Buffer) => Buffer.concat([Buffer.from(id), u32(body.length), body, body.length % 2 ? Buffer.alloc(1) : Buffer.alloc(0)])
+    const still = (c: string) => sharp({ create: { width: 800, height: 800, channels: 3, background: c } }).webp({ lossless: true }).toBuffer()
+    const frameData = (webp: Buffer) => webp.subarray(12) // lo que sigue a "RIFF....WEBP": un solo bloque VP8L
+    const anmf = (webp: Buffer) => chunk('ANMF', Buffer.concat([u24(0), u24(0), u24(799), u24(799), u24(100), Buffer.from([0]), frameData(webp)]))
+    const vp8x = chunk('VP8X', Buffer.concat([Buffer.from([0x02, 0, 0, 0]), u24(799), u24(799)]))
+    const anim = chunk('ANIM', Buffer.concat([Buffer.alloc(4), Buffer.from([0, 0])]))
+    const body = Buffer.concat([Buffer.from('WEBP'), vp8x, anim, anmf(await still('#ff0000')), anmf(await still('#0000ff'))])
+    const animated = Buffer.concat([Buffer.from('RIFF'), u32(body.length), body])
+    expect((await sharp(animated, { pages: -1 }).metadata()).pages).toBe(2)
+    const out = await normalizeLogo(animated, { crop: { x: 0, y: 0, width: 700, height: 700 }, sourceWidth: 800, sourceHeight: 800 })
+    expect(isRed(await px(out.master, 350, 350))).toBe(true)
+  })
+
+  it('el recorte conserva la transparencia', async () => {
+    const out = await normalizeLogo(await png(1000, 1000, '#ff0000', 0.5), { crop: { x: 0, y: 0, width: 800, height: 800 }, sourceWidth: 1000, sourceHeight: 1000 })
+    expect((await sharp(out.master).stats()).isOpaque).toBe(false)
+  })
+
+  it('parseCrop acepta el JSON tal como lo manda la pantalla', () => {
+    expect(parseCrop('{"x":1,"y":2,"width":3,"height":4}')).toEqual({ x: 1, y: 2, width: 3, height: 4 })
+  })
+})
+
+describe('quitar márgenes', () => {
+  const logoOnMargin = async (bg: string, jpegNoise = false) => {
+    const inner = await sharp({ create: { width: 300, height: 200, channels: 3, background: '#aa2222' } }).png().toBuffer()
+    const base = sharp({ create: { width: 800, height: 600, channels: 3, background: bg } }).composite([{ input: inner, left: 200, top: 150 }])
+    return jpegNoise ? base.jpeg({ quality: 40 }).toBuffer() : base.png().toBuffer()
+  }
+  it('deja el logo sin el borde blanco', async () => {
+    const box = await findLogoBox(await logoOnMargin('#ffffff'))
+    expect(box).toEqual({ x: 200, y: 150, width: 300, height: 200 })
+  })
+  it('tolera el ruido de un JPEG con el borde casi blanco', async () => {
+    const box = await findLogoBox(await logoOnMargin('#fdfdfd', true))
+    expect(Math.abs(box.x - 200)).toBeLessThanOrEqual(3)
+    expect(Math.abs(box.width - 300)).toBeLessThanOrEqual(6)
+    expect(Math.abs(box.height - 200)).toBeLessThanOrEqual(6)
+  })
+  it('borde transparente', async () => {
+    const inner = await sharp({ create: { width: 300, height: 200, channels: 4, background: { r: 170, g: 30, b: 30, alpha: 1 } } }).png().toBuffer()
+    const img = await sharp({ create: { width: 800, height: 600, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).composite([{ input: inner, left: 200, top: 150 }]).png().toBuffer()
+    expect(await findLogoBox(img)).toEqual({ x: 200, y: 150, width: 300, height: 200 })
+  })
+  it('imagen toda blanca o de un solo color: no hay logo que encontrar', async () => {
+    await expect(findLogoBox(await png(800, 600, '#fff', 1).then((b) => sharp(b).flatten({ background: '#ffffff' }).modulate({ brightness: 100 }).png().toBuffer()))).rejects.toBeInstanceOf(LogoError)
+    await expect(findLogoBox(await sharp({ create: { width: 800, height: 600, channels: 3, background: '#ffffff' } }).png().toBuffer())).rejects.toThrow(/No encontramos el logo/)
+  })
+  it('imagen sin márgenes: lo dice', async () => {
+    const full = await sharp({ create: { width: 800, height: 600, channels: 3, background: '#aa2222' } })
+      .composite([{ input: await sharp({ create: { width: 200, height: 200, channels: 3, background: '#2222aa' } }).png().toBuffer(), left: 0, top: 0 },
+        { input: await sharp({ create: { width: 200, height: 200, channels: 3, background: '#22aa22' } }).png().toBuffer(), left: 600, top: 400 }]).png().toBuffer()
+    await expect(findLogoBox(full)).rejects.toThrow(/ya no tiene márgenes/)
+  })
+  it('rechaza lo que no es imagen', async () => {
+    await expect(findLogoBox(Buffer.from('hola'))).rejects.toBeInstanceOf(LogoError)
   })
 })

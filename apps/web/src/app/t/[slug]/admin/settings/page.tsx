@@ -62,15 +62,18 @@ export default function SettingsPage() {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['settings'] }).then(() => queryClient.invalidateQueries({ queryKey: ['tenant-config'] })),
   })
 
-  // Changing the logo updates the loyalty cards already installed on customers' phones: ask first.
+  // Changing the logo changes the loyalty card of customers who use the store logo. Ask only when the
+  // server says some program does (it knows; this page must not guess), and say what matters to the owner.
   const save = async () => {
-    if (logoDirty && info?.config?.modules?.loyalty === true) {
-      const ok = await ask({
-        title: logo ? 'Cambiar el logo de la tienda' : 'Quitar el logo de la tienda',
-        message: 'Las tarjetas de lealtad que no tienen un logo propio se actualizarán en los teléfonos de tus clientes. ¿Continuar?',
-        confirmLabel: 'Guardar',
-      })
-      if (!ok) return
+    if (logoDirty) {
+      let programs = 1 // if the server cannot answer, ask anyway (the safe side)
+      try { programs = (await api<{ programs: number }>('/api/admin/branding/logo/impact', { token })).programs } catch { /* ask */ }
+      if (programs > 0) {
+        const ok = await ask(logo
+          ? { title: 'Cambiar el logo de la tienda', message: 'Tus clientes verán el nuevo logo en la tarjeta de lealtad de su celular. No reciben ningún aviso y no tienen que hacer nada.', confirmLabel: 'Guardar', cancelLabel: 'Cancelar', danger: false }
+          : { title: 'Quitar el logo de la tienda', message: 'La tarjeta de lealtad de tus clientes mostrará el dibujo de sellos en lugar del logo. No reciben ningún aviso.', confirmLabel: 'Quitar logo', cancelLabel: 'Cancelar', danger: true })
+        if (!ok) return
+      }
     }
     saveMutation.mutate()
   }
@@ -107,10 +110,10 @@ export default function SettingsPage() {
         <div className="card p-5">
           <h2 className="text-sm font-semibold text-[var(--color-text-dark)] mb-4">Logo de la tienda</h2>
           <LogoUploader
-            value={logo} token={token} endpoint="/api/admin/branding/logo" unsaved={logoDirty}
+            value={logo} token={token} endpoint="/api/admin/branding/logo" trimEndpoint="/api/admin/branding/logo/trim"
+            previewColor={form.primaryColor} unsaved={logoDirty}
             onChange={(url) => { setLogo(url); setLogoDirty(true) }}
-            help="Se muestra en tu tienda, en el ícono de la pestaña y en las tarjetas de lealtad (Apple y Google Wallet). PNG, JPG o WebP de al menos 660 px por el lado largo; con fondo transparente se ve mejor."
-            removeMessage="Se quitará el logo de la tienda al guardar los cambios. Las tarjetas de lealtad volverán a mostrar el dibujo de sellos."
+            help="Aparece en tu tienda en línea, en la pestaña del navegador y en la tarjeta de lealtad que tus clientes guardan en su celular. Usa una imagen grande y nítida; si tiene fondo transparente, se ve mejor."
           />
         </div>
 

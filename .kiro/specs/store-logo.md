@@ -333,3 +333,15 @@ Flujo: elegir archivo → se abre el recortador (ventana propia) → "Usar este 
 - Recomendación general: (a) = B con react-easy-crop si quieres el camino más corto y seguro; (a) = A con cropperjs 2 si el recorte libre importa más que el riesgo.
 
 **d) (menor)** Quitar el aviso propio del botón "Quitar logo" de la tienda (se pregunta una sola vez al guardar). Recomendación: sí, como está descrito arriba.
+
+## 9.6 Decisiones del dueño y cómo quedó
+
+| # | Decisión | Resultado |
+|---|---|---|
+| a | Proporción fija | Botones "Como la imagen", "Cuadrado", "Ancho" (3,2:1) y, tras "Quitar márgenes", "Ajustado al logo". |
+| b | No se vuelve a recortar un logo guardado | Solo hay recortador al elegir un archivo; se quitó ese caso. |
+| c | Librería | `react-easy-crop` 6.2.5 (MIT), versión fija. |
+| d | Una sola pregunta al guardar | "Quitar logo" de la tienda solo marca el cambio; el aviso sale al guardar y solo si `GET /api/admin/branding/logo/impact` dice que algún programa usa el logo de la tienda. En el programa se conserva la pregunta al quitar, con texto nuevo. |
+
+Diferencias con la propuesta: la copia reducida del recortador es de 1600 px (no 2048) y se usa también para "Quitar márgenes"; el marco siempre es de proporción fija, así que "Ajustado al logo" toma la proporción del logo encontrado.
+Los dibujos del logo de Apple y Google se extrajeron de `PassPreview.tsx` (`ApplePassLogo`, `GooglePassLogo`) y los usan la tarjeta y el recortador.
