@@ -135,7 +135,7 @@ try {
     const imgs = await d.evaluate(() => [...document.querySelectorAll('img[src^="/landing/"]')].map((i) => ({ src: i.getAttribute('src'), ok: i.complete && i.naturalWidth > 0, w: i.getAttribute('width'), h: i.getAttribute('height') })))
     check(imgs.length >= 7, `pocas imágenes (${imgs.length})`) // hero + 2 wallet + scanner + campaigns + notices + cards
     check(imgs.every((i) => i.ok && i.w && i.h), `imágenes rotas o sin tamaño: ${JSON.stringify(imgs.filter((i) => !i.ok || !i.w))}`)
-    check((await text(d)).match(/Próximamente/g).length >= 3, 'falta la etiqueta Próximamente')
+    check((await text(d)).match(/Próximamente/g).length >= 2, 'falta la etiqueta Próximamente') // título + 1 tarjeta (el logo ya salió en v0.53.0)
   })
   await test('sin número de WhatsApp configurado no hay botón de WhatsApp', async () => {
     check(!(await text(d)).includes('WhatsApp') || process.env.EXPECT_WHATSAPP === '1', 'aparece WhatsApp sin configuración')
