@@ -211,7 +211,7 @@ export function SellGiftCardModal({ token, programs, onClose, onSold }: {
 
 // ─── Reload, correct, undo ──────────────────────────────────────────────────
 
-const TX_WORD: Record<string, string> = { topup: 'la carga', cashback: 'el cashback', spend: 'el cobro' }
+const TX_WORD: Record<string, string> = { topup: 'la carga', cashback: 'el cashback', spend: 'el cobro', coupon_use: 'el uso del cupón' }
 
 export type BalanceAction =
   | { kind: 'topup'; card: { id: string; customerName: string; balanceCents: number } }
@@ -251,7 +251,9 @@ export function BalanceActionModal({ token, action, onClose, onDone }: { token: 
       if (!note.trim()) { setError('Escribe el motivo'); return }
       path = `/api/admin/loyalty/movements/${action.tx.id}/reverse`
       body = { note: note.trim() }
-      message = `Se revertirá ${TX_WORD[action.tx.type] ?? 'el movimiento'} de ${formatMoney(Math.abs(action.tx.amountCents))}. Quedará registrado en el historial.`
+      message = action.tx.type === 'coupon_use'
+        ? 'Se devolverá el uso del cupón al cliente. Quedará registrado en el historial.'
+        : `Se revertirá ${TX_WORD[action.tx.type] ?? 'el movimiento'} de ${formatMoney(Math.abs(action.tx.amountCents))}. Quedará registrado en el historial.`
     }
     if (!(await ask({ title: 'Confirmar', message, confirmLabel: 'Confirmar' }))) return
     setBusy(true)
@@ -264,7 +266,7 @@ export function BalanceActionModal({ token, action, onClose, onDone }: { token: 
     } finally { setBusy(false) }
   }
 
-  const title = action.kind === 'topup' ? 'Recargar saldo' : action.kind === 'adjust' ? 'Ajustar saldo' : 'Revertir movimiento'
+  const title = action.kind === 'topup' ? 'Recargar saldo' : action.kind === 'adjust' ? 'Ajustar saldo' : action.tx.type === 'coupon_use' ? 'Devolver uso del cupón' : 'Revertir movimiento'
   return (
     <Overlay label={title} onClose={onClose}>
       <h3 className="text-lg font-bold text-gray-900">{title}</h3>
@@ -272,7 +274,10 @@ export function BalanceActionModal({ token, action, onClose, onDone }: { token: 
       <div className="mt-4 space-y-3">
         {action.kind === 'topup' && <MoneyField label="Monto a recargar" value={amount} onChange={setAmount} autoFocus />}
         {action.kind === 'adjust' && <MoneyField label="Monto (usa - para quitar)" value={amount} onChange={setAmount} signed autoFocus />}
-        {action.kind === 'reverse' && (
+        {action.kind === 'reverse' && action.tx.type === 'coupon_use' && (
+          <p className="text-sm text-gray-700 bg-gray-50 rounded-lg px-3 py-2">Úsalo si el cupón se marcó como usado por error. Si el cupón ya venció, no se puede devolver.</p>
+        )}
+        {action.kind === 'reverse' && action.tx.type !== 'coupon_use' && (
           <p className="text-sm text-gray-700 bg-gray-50 rounded-lg px-3 py-2">
             {action.tx.type === 'topup' ? 'Carga' : action.tx.type === 'cashback' ? 'Cashback' : 'Cobro'} de {formatMoney(Math.abs(action.tx.amountCents))}. {action.tx.type === 'spend' ? 'El dinero vuelve al saldo.' : 'Solo se quita lo que todavía queda de saldo.'}
           </p>

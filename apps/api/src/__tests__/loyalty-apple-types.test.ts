@@ -74,6 +74,22 @@ describe('pase de Apple (.pkpass firmado con un certificado de prueba)', () => {
     expect(pass.storeCard.secondaryFields).toEqual([{ key: 'cashback', label: 'CASHBACK', value: '5 % de tus compras' }])
     expect(zipEntry(buf, 'strip.png')).toBeNull()
   })
+  it('cupón: la oferta en el principal; usos solo si son varios; vencimiento nativo; usado = pase inválido', async () => {
+    const { buildApplePass } = await import('../lib/loyalty/apple-pass.js')
+    const exp = new Date('2027-01-01T05:59:59.999Z')
+    const coupon = { description: '2x1 en cafés', usesLeft: 2, totalUses: 3, expiresAt: exp, state: 'available' }
+    let pass = JSON.parse(zipEntry(await buildApplePass({ ...base, cardType: 'coupon', balanceCents: 0, points: 0, coupon } as any), 'pass.json')!.toString())
+    expect(pass.storeCard.primaryFields).toEqual([{ key: 'coupon', label: 'CUPÓN', value: '2x1 en cafés' }])
+    expect(pass.storeCard.secondaryFields).toEqual([{ key: 'uses', label: 'USOS', value: '2 de 3' }, { key: 'expires', label: 'VENCE', value: '31 dic 2026' }])
+    expect(new Date(pass.expirationDate).toISOString()).toBe('2027-01-01T05:59:59.999Z')
+    expect(pass.voided).toBeUndefined()
+    // Single use and no expiry: neither field nor expirationDate.
+    pass = JSON.parse(zipEntry(await buildApplePass({ ...base, cardType: 'coupon', balanceCents: 0, points: 0, coupon: { ...coupon, totalUses: 1, usesLeft: 1, expiresAt: null } } as any), 'pass.json')!.toString())
+    expect(pass.storeCard.secondaryFields ?? []).toEqual([])
+    expect(pass.expirationDate).toBeUndefined()
+    pass = JSON.parse(zipEntry(await buildApplePass({ ...base, cardType: 'coupon', balanceCents: 0, points: 0, voided: true, coupon: { ...coupon, usesLeft: 0, state: 'used' } } as any), 'pass.json')!.toString())
+    expect(pass.voided).toBe(true)
+  })
   it('sellos: mismos campos que antes (contador, premios, premio en el reverso)', async () => {
     const { buildApplePass } = await import('../lib/loyalty/apple-pass.js')
     const buf = await buildApplePass({ ...base, cardType: 'stamps', balanceCents: 0, points: 3, rewardThreshold: 10, rewardDescription: 'Café' } as any)

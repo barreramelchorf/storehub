@@ -162,3 +162,55 @@ export async function reverseMovement(tx: Tx, card: Card, original: LedgerRow, o
   const txId = await moneyLedger(tx, card, updated, 'reversal', delta, { userId: o.userId, note, reversesTxId: original.id })
   return { ok: true, updated, txId, shortfallCents: shortfall }
 }
+
+// ─── Coupon movements ────────────────────────────────────────────────────────
+// Same contract: the caller holds the card row lock and has checked tenant, card/program status and type. The counter
+// is `uses_left` (never `points`, which is stamps only). The ledger row reuses `points` / `balance_after` for the change
+// of uses and the uses left (-1 / +1), so the history shows it like the stamp counter; the card's points are untouched.
+
+export type CouponFailure = 'used' | 'expired' | 'already_reversed' | 'not_reversible' | 'wrong_card'
+
+/** Use one coupon. Refuses (changing nothing) when no use is left or the coupon expired at `now`. */
+export async function redeemCoupon(tx: Tx, card: Card, o: { userId: string; requestId?: string | null; description: string; now?: Date }): Promise<{ ok: true; updated: Card; txId: string } | { ok: false; reason: CouponFailure }> {
+  const now = o.now ?? new Date()
+  if ((card.usesLeft ?? 0) <= 0) return { ok: false, reason: 'used' }
+  if (card.expiresAt && card.expiresAt.getTime() < now.getTime()) return { ok: false, reason: 'expired' }
+  const [updated] = await tx.update(loyaltyCards).set({
+    usesLeft: sql`${loyaltyCards.usesLeft} - 1`,
+    totalVisits: sql`${loyaltyCards.totalVisits} + 1`,
+    lastScanAt: sql`greatest(${loyaltyCards.lastScanAt}, ${now.toISOString()}::timestamp)`,
+  }).where(and(eq(loyaltyCards.id, card.id), sql`${loyaltyCards.usesLeft} > 0`)).returning()
+  if (!updated) return { ok: false, reason: 'used' }
+  const [row] = await tx.insert(loyaltyTransactions).values({
+    tenantId: card.tenantId, cardId: card.id, type: 'coupon_use', points: -1, balanceAfter: updated.usesLeft ?? 0,
+    performedBy: o.userId, note: o.description, requestId: o.requestId ?? null, createdAt: sql`clock_timestamp()`,
+  }).returning({ id: loyaltyTransactions.id })
+  await tx.insert(auditLog).values({
+    tenantId: card.tenantId, userId: o.userId, eventType: 'loyalty_coupon_use', entityType: 'loyalty_card', entityId: card.id,
+    payload: { txId: row.id, requestId: o.requestId ?? null, coupon: o.description, usesBefore: card.usesLeft, usesAfter: updated.usesLeft },
+  })
+  return { ok: true, updated, txId: row.id }
+}
+
+/**
+ * Give one coupon use back (used by mistake). Once per movement, and only while the coupon has not expired: an expired
+ * coupon given back could not be used anyway, and handing out a new one is a business decision (issue another card).
+ */
+export async function reverseCouponUse(tx: Tx, card: Card, original: LedgerRow, o: { userId: string; note: string; now?: Date }): Promise<{ ok: true; updated: Card; txId: string } | { ok: false; reason: CouponFailure }> {
+  const now = o.now ?? new Date()
+  if (original.cardId !== card.id || original.tenantId !== card.tenantId) return { ok: false, reason: 'wrong_card' }
+  if (original.type !== 'coupon_use') return { ok: false, reason: 'not_reversible' }
+  const [done] = await tx.select({ id: loyaltyTransactions.id }).from(loyaltyTransactions).where(eq(loyaltyTransactions.reversesTxId, original.id)).limit(1)
+  if (done) return { ok: false, reason: 'already_reversed' }
+  if (card.expiresAt && card.expiresAt.getTime() < now.getTime()) return { ok: false, reason: 'expired' }
+  const [updated] = await tx.update(loyaltyCards).set({ usesLeft: sql`coalesce(${loyaltyCards.usesLeft}, 0) + 1` }).where(eq(loyaltyCards.id, card.id)).returning()
+  const [row] = await tx.insert(loyaltyTransactions).values({
+    tenantId: card.tenantId, cardId: card.id, type: 'reversal', points: 1, balanceAfter: updated.usesLeft ?? 0,
+    performedBy: o.userId, note: o.note, reversesTxId: original.id, createdAt: sql`clock_timestamp()`,
+  }).returning({ id: loyaltyTransactions.id })
+  await tx.insert(auditLog).values({
+    tenantId: card.tenantId, userId: o.userId, eventType: 'loyalty_coupon_reversal', entityType: 'loyalty_card', entityId: card.id,
+    payload: { txId: row.id, reversesTxId: original.id, usesBefore: card.usesLeft, usesAfter: updated.usesLeft },
+  })
+  return { ok: true, updated, txId: row.id }
+}

@@ -42,6 +42,22 @@ describe('pase de Google: tarjetas de sellos (sin cambios) y de regalo', () => {
     const g = buildObjectPayload({ ...base, cardType: 'gift', balanceCents: 4500, points: 0, offer: null } as any, 'ISS', 'prog', { heroUri: null })
     expect(g).not.toHaveProperty('textModulesData')
   })
+  it('cupón: usos en el lugar de los puntos, la oferta y el vencimiento; Google lo vence solo', () => {
+    const exp = new Date('2027-01-01T05:59:59.999Z')
+    const data = { ...base, cardType: 'coupon', balanceCents: 0, points: 4, offer: null, coupon: { description: '2x1 en cafés', usesLeft: 1, totalUses: 1, expiresAt: exp, state: 'available' } } as any
+    const p = buildObjectPayload(data, 'ISS', 'prog', { heroUri: null })
+    expect(p.loyaltyPoints).toEqual({ label: 'Usos', balance: { int: 1 } })
+    expect(p.textModulesData).toEqual([{ id: 'coupon', header: 'Cupón', body: '2x1 en cafés' }, { id: 'expires', header: 'Vence', body: '31 dic 2026' }])
+    expect(p.validTimeInterval).toEqual({ end: { date: '2027-01-01T05:59:59.999Z' } })
+    expect(p).not.toHaveProperty('heroImage')
+    expect(p.state).toBe('ACTIVE')
+    // Without expiry: no interval, no "Vence" line (no placeholder values).
+    const open = buildObjectPayload({ ...data, coupon: { ...data.coupon, expiresAt: null } }, 'ISS', 'prog', { heroUri: null })
+    expect(open).not.toHaveProperty('validTimeInterval')
+    expect(open.textModulesData).toEqual([{ id: 'coupon', header: 'Cupón', body: '2x1 en cafés' }])
+    // Used: the builder marks it voided -> expired passes.
+    expect(buildObjectPayload({ ...data, voided: true }, 'ISS', 'prog', { heroUri: null }).state).toBe('EXPIRED')
+  })
   it('regalo con centavos y tarjeta anulada', () => {
     const p = buildObjectPayload({ ...base, cardType: 'gift', balanceCents: 5, points: 0, offer: null, voided: true } as any, 'ISS', 'prog', { heroUri: null })
     expect(p.loyaltyPoints.balance).toEqual({ string: '$0.05' })

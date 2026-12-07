@@ -496,6 +496,13 @@ Los tipos nuevos se construyen para **solo lealtad**; esto es lo que falta para 
   ser automática, como el sello (loyalty-pos.md 4.6).
 - **Reportes** (ingresos de clientes leales, costo de beneficios) no incluyen dinero de tarjetas hasta integrarlo.
 - Mientras tanto el panel muestra un aviso fijo en los programas de regalo/cashback sobre el efectivo y el corte de caja.
+- **Cupón en una venta del POS:** hoy el cajero lo usa en el escáner de Lealtad y aplica el descuento a mano en la venta; ligarlo a la venta
+  (como el premio en $0) y devolverlo al cancelarla queda para la integración.
+
+Detalles menores de los tipos (solo lealtad), por si se vuelven un problema:
+- El cartel con QR de un cupón agotado o terminado sigue mostrando el QR; la página que abre ya dice que se acabó.
+- Las campañas llegan también a cupones usados (el pase sigue instalado, marcado inválido); filtrarlos sería una regla por tipo en
+  `campaigns.ts`.
 
 ---
 

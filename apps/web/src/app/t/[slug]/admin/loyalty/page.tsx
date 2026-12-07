@@ -9,8 +9,9 @@ import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { PassPreview } from './PassPreview'
 import { LogoUploader } from '@/components/LogoUploader'
 import { HandoffModal } from './HandoffModal'
+import { CouponScanPanel } from './CouponUi'
 import { GiftScanPanel, CashbackScanPanel, SellGiftCardModal, BalanceActionModal, VoidWithBalanceModal, CASH_NOTICE, CASHBACK_NOTICE, type BalanceAction } from './MoneyCardUi'
-import { formatMoney, parseMoneyToCents, parsePercentToBp, formatPercentBp, cashbackConfigOf, giftConfigOf, isMoneyType, cardTypeOf, CARD_TYPE_LABELS, IMPLEMENTED_CARD_TYPES, defaultNotificationsFor, notificationVariablesFor, type CardType } from '@storehub/schemas'
+import { formatMoney, parseMoneyToCents, parsePercentToBp, formatPercentBp, cashbackConfigOf, giftConfigOf, couponConfigOf, couponState, formatShortDate, COUPON_STATE_LABELS, isMoneyType, cardTypeOf, CARD_TYPE_LABELS, IMPLEMENTED_CARD_TYPES, defaultNotificationsFor, notificationVariablesFor, type CardType } from '@storehub/schemas'
 import { normalizeMxPhone, normalizeMemberCode, MAX_STAMPS, DEFAULT_STAMP_COLORS, STAMP_ICONS, DEFAULT_STAMP_ICON, getStampIcon,
   resolveNotifications, resolveNoticeSendHour, DEFAULT_NOTICE_SEND_HOUR, renderNotification, NOTIFICATION_VARIABLES, NOTIFICATION_MESSAGE_MAX,
   type LoyaltyNotifications, type NotificationContext } from '@storehub/schemas'
@@ -181,11 +182,11 @@ function ScannerTab({ token }: { token: string }) {
               <div key={m.id} className="flex items-center justify-between border border-gray-100 rounded-lg p-3">
                 <div>
                   <p className="font-medium text-gray-800">{m.customerName}</p>
-                  <p className="text-xs text-gray-400">{m.program?.name ? `${m.program.name} · ` : ''}{isMoneyType(m.program?.cardType) ? `Saldo ${formatMoney(m.balanceCents ?? 0)}` : `${m.points} pts`}</p>
+                  <p className="text-xs text-gray-400">{m.program?.name ? `${m.program.name} · ` : ''}{isMoneyType(m.program?.cardType) ? `Saldo ${formatMoney(m.balanceCents ?? 0)}` : m.program?.cardType === 'coupon' ? `Cupón ${COUPON_STATE_LABELS[couponState(m)].toLowerCase()}` : `${m.points} pts`}</p>
                 </div>
                 <button onClick={() => handleScan(m.id, 'phone')} disabled={busy}
                   className="text-sm bg-green-600 text-white rounded-lg px-3 py-1.5 hover:bg-green-700 disabled:opacity-50">
-                  {isMoneyType(m.program?.cardType) ? 'Ver saldo' : 'Registrar visita'}
+                  {isMoneyType(m.program?.cardType) ? 'Ver saldo' : m.program?.cardType === 'coupon' ? 'Ver cupón' : 'Registrar visita'}
                 </button>
               </div>
             ))}
@@ -198,6 +199,10 @@ function ScannerTab({ token }: { token: string }) {
 
       {result?.needsInput && result.cardType === 'gift' && (
         <GiftScanPanel key={result.card.id} token={token} result={result} scannedCode={scannedCode}
+          onUpdated={(card) => setResult((prev: any) => ({ ...prev, card: { ...prev.card, ...card } }))} />
+      )}
+      {result?.needsInput && result.cardType === 'coupon' && (
+        <CouponScanPanel key={result.card.id} token={token} result={result} scannedCode={scannedCode}
           onUpdated={(card) => setResult((prev: any) => ({ ...prev, card: { ...prev.card, ...card } }))} />
       )}
       {result?.needsInput && result.cardType === 'cashback' && (
@@ -393,6 +398,7 @@ function CardDetail({ token, cardId, onClose, onHandOff, onVoid, onBlock, onUnbl
   const active = card?.status === 'active'
   const money = isMoneyType(card?.program?.cardType)
   const canTopUp = card?.program?.cardType === 'gift'
+  const coupon = card?.program?.cardType === 'coupon'
   const canCorrect = money && (card?.status === 'active' || card?.status === 'blocked')
   const reversed = new Set<string>((tx?.items ?? []).filter((t: any) => t.reversesTxId).map((t: any) => t.reversesTxId))
   const Row = ({ label, children }: { label: string; children: React.ReactNode }) => (
@@ -433,7 +439,15 @@ function CardDetail({ token, cardId, onClose, onHandOff, onVoid, onBlock, onUnbl
               </div>
               <div>
                 <Row label="Programa">{card.program?.name ?? '—'}</Row>
-                {money ? (
+                {coupon ? (
+                  <>
+                    <Row label="Cupón"><span data-testid="card-coupon-state">{COUPON_STATE_LABELS[couponState(card)]}</span></Row>
+                    <Row label="Usos disponibles">{card.usesLeft ?? 0}</Row>
+                    <Row label="Vence">{card.expiresAt ? formatShortDate(card.expiresAt, TZ) : 'Sin vencimiento'}</Row>
+                    <Row label="Fecha de alta">{formatDateTime(card.createdAt)}</Row>
+                    <Row label="Último uso">{formatDateTime(card.lastScanAt)}</Row>
+                  </>
+                ) : money ? (
                   <>
                     <Row label="Saldo"><span className="font-bold" data-testid="card-balance">{formatMoney(card.balanceCents ?? 0)}</span></Row>
                     <Row label="Fecha de alta">{formatDateTime(card.createdAt)}</Row>
@@ -480,11 +494,11 @@ function CardDetail({ token, cardId, onClose, onHandOff, onVoid, onBlock, onUnbl
                     <tr className="text-left text-xs text-gray-500 border-b border-gray-100">
                       <th className="py-1.5 pr-3 font-medium">Fecha</th>
                       <th className="py-1.5 pr-3 font-medium">Tipo</th>
-                      <th className="py-1.5 pr-3 font-medium text-right">{money ? 'Monto' : 'Puntos'}</th>
+                      <th className="py-1.5 pr-3 font-medium text-right">{money ? 'Monto' : coupon ? 'Usos' : 'Puntos'}</th>
                       <th className="py-1.5 pr-3 font-medium text-right">Saldo</th>
                       <th className="py-1.5 pr-3 font-medium">Hecho por</th>
                       <th className="py-1.5 font-medium">Nota</th>
-                      {canCorrect && <th className="py-1.5 pl-3 font-medium"><span className="sr-only">Acciones</span></th>}
+                      {(canCorrect || coupon) && <th className="py-1.5 pl-3 font-medium"><span className="sr-only">Acciones</span></th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -511,6 +525,14 @@ function CardDetail({ token, cardId, onClose, onHandOff, onVoid, onBlock, onUnbl
                           )}
                           <td className="py-1.5 pr-3 text-gray-700">{t.performedByName ?? 'Sistema'}</td>
                           <td className="py-1.5 text-gray-500">{t.note || '—'}</td>
+                          {coupon && (
+                            <td className="py-1.5 pl-3 text-right">
+                              {t.type === 'coupon_use' && !reversed.has(t.id) && (card.status === 'active' || card.status === 'blocked') && (
+                                <button onClick={() => onMoney({ kind: 'reverse', card, tx: { id: t.id, type: t.type, amountCents: 0 } })}
+                                  className="text-xs text-gray-500 hover:text-red-600 border border-gray-200 rounded-lg px-2.5 min-h-[40px]">Devolver uso</button>
+                              )}
+                            </td>
+                          )}
                           {canCorrect && (
                             <td className="py-1.5 pl-3 text-right">
                               {(t.type === 'topup' || t.type === 'cashback' || t.type === 'spend') && !reversed.has(t.id) && (
@@ -643,7 +665,12 @@ function CardsTab({ token }: { token: string }) {
             </div>
             <div className="flex items-center gap-3">
               <div className="text-right">
-                {isMoneyType(c.program?.cardType) ? (
+                {c.program?.cardType === 'coupon' ? (
+                  <>
+                    <p className="font-bold text-gray-900">{COUPON_STATE_LABELS[couponState(c)]}</p>
+                    <p className="text-xs text-gray-400">cupón</p>
+                  </>
+                ) : isMoneyType(c.program?.cardType) ? (
                   <>
                     <p className="font-bold text-gray-900">{formatMoney(c.balanceCents ?? 0)}</p>
                     <p className="text-xs text-gray-400">saldo</p>
@@ -1008,7 +1035,9 @@ function ProgramTab({ token }: { token: string }) {
                   {!p.active && <span className="ml-2 text-xs bg-gray-100 text-gray-500 rounded-full px-2 py-0.5">inactivo</span>}
                 </p>
                 <p className="text-sm text-gray-400">
-                  {cardTypeOf(p.cardType) === 'cashback'
+                  {cardTypeOf(p.cardType) === 'coupon'
+                    ? couponSummary(couponConfigOf(p.typeConfig))
+                    : cardTypeOf(p.cardType) === 'cashback'
                     ? `${formatPercentBp(cashbackConfigOf(p.typeConfig).percentBp)} de cada compra · máximo ${formatMoney(cashbackConfigOf(p.typeConfig).maxOperationCents)} por operación`
                     : cardTypeOf(p.cardType) === 'gift'
                     ? `Máximo ${formatMoney(giftConfigOf(p.typeConfig).maxOperationCents)} por operación${giftConfigOf(p.typeConfig).allowTopUp ? '' : ' · sin recargas'}`
@@ -1065,7 +1094,9 @@ function NotificationsSection({ value, onChange, example, sendHour, onSendHourCh
   const defaults = defaultNotificationsFor(cardType)
   const variables = notificationVariablesFor(cardType)
   // Money cards: "earn" is a load and "redeem" a spend; there is no prize notice.
-  const rows = (money
+  const rows = (cardType === 'coupon'
+    ? NOTIFICATION_ROWS.filter((r) => r.key !== 'prize' && r.key !== 'earn').map((r) => r.key === 'redeem' ? { ...r, title: 'Al usar el cupón', when: 'Cuando se usa el cupón en caja.' } : r)
+    : money
     ? NOTIFICATION_ROWS.filter((r) => r.key !== 'prize').map((r) =>
       r.key === 'earn' ? (cardType === 'cashback' ? { ...r, title: 'Al ganar cashback', when: 'Cada compra que genera cashback.' } : { ...r, title: 'Al cargar saldo', when: 'Cuando se carga o se recarga saldo en la tarjeta.' })
         : r.key === 'redeem' ? { ...r, title: 'Al usar saldo', when: 'Cada vez que se usa saldo en caja.' } : r)
@@ -1150,8 +1181,20 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
   )
 }
 
+const TZ = process.env.NEXT_PUBLIC_TIMEZONE ?? 'America/Mexico_City'
+
+/** "2x1 en cafés · 1 uso · vence 30 días después del registro · tope 100". */
+function couponSummary(c: ReturnType<typeof couponConfigOf>): string {
+  const parts = [c.description, c.uses === 1 ? '1 uso' : `${c.uses} usos`]
+  if (c.validity.mode === 'days') parts.push(`vence ${c.validity.days} días después del registro`)
+  if (c.validity.mode === 'until') parts.push(`hasta el ${formatShortDate(`${c.validity.until}T18:00:00Z`, TZ)}`)
+  if (c.maxCards) parts.push(`tope ${c.maxCards}`)
+  return parts.join(' · ')
+}
+
 const TYPE_CHOICES: Partial<Record<CardType, { title: string; help: string }>> = {
   stamps: { title: '⭐ Sellos', help: 'Visitas o compras que dan un premio.' },
+  coupon: { title: '🎟 Cupón', help: 'Una promoción de uno o pocos usos para atraer clientes.' },
   cashback: { title: '💰 Cashback', help: 'Un porcentaje de cada compra regresa como saldo.' },
   gift: { title: '🎁 Tarjeta de regalo', help: 'Saldo prepagado que se regala y se gasta en caja.' },
 }
@@ -1162,7 +1205,16 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
   const cardType: CardType = program ? cardTypeOf(program.cardType) : newType
   const gift = cardType === 'gift'
   const cashback = cardType === 'cashback'
+  const couponType = cardType === 'coupon'
   const money = gift || cashback
+  const nonStamps = money || couponType
+  const cpRules = program && couponType ? couponConfigOf(program.typeConfig) : null
+  const [cpDescription, setCpDescription] = useState(cpRules?.description ?? '')
+  const [cpUses, setCpUses] = useState(String(cpRules?.uses ?? 1))
+  const [cpMode, setCpMode] = useState<'none' | 'days' | 'until'>(cpRules?.validity.mode ?? 'none')
+  const [cpDays, setCpDays] = useState(String(cpRules?.validity.mode === 'days' ? cpRules.validity.days : 30))
+  const [cpUntil, setCpUntil] = useState(cpRules?.validity.mode === 'until' ? cpRules.validity.until : '')
+  const [cpMax, setCpMax] = useState(cpRules?.maxCards ? String(cpRules.maxCards) : '')
   const giftRules = giftConfigOf(program?.typeConfig)
   const cbRules = program && cashback ? cashbackConfigOf(program.typeConfig) : { percentBp: 500, minPurchaseCents: 0, maxOperationCents: 200_000 }
   const [maxOperation, setMaxOperation] = useState(((cashback ? cbRules.maxOperationCents : giftRules.maxOperationCents) / 100).toFixed(2))
@@ -1184,8 +1236,17 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
   const maxOperationCents = parseMoneyToCents(maxOperation)
   const percentBp = parsePercentToBp(percent)
   const minPurchaseCents = parseMoneyToCents(minPurchase)
+  const cpUsesN = Number(cpUses), cpDaysN = Number(cpDays), cpMaxN = cpMax.trim() === '' ? null : Number(cpMax)
+  const couponProblem = !couponType ? null
+    : !cpDescription.trim() ? 'Escribe qué da el cupón.'
+    : !Number.isInteger(cpUsesN) || cpUsesN < 1 || cpUsesN > 10 ? 'Los usos van de 1 a 10.'
+    : cpMode === 'days' && (!Number.isInteger(cpDaysN) || cpDaysN < 1 || cpDaysN > 3650) ? 'Los días de vigencia van de 1 a 3650.'
+    : cpMode === 'until' && !/^\d{4}-\d{2}-\d{2}$/.test(cpUntil) ? 'Elige la fecha en que termina la promoción.'
+    : cpMaxN !== null && (!Number.isInteger(cpMaxN) || cpMaxN < 1) ? 'El tope de cupones debe ser un número entero mayor a 0, o déjalo vacío.'
+    : null
   const giftInvalid = money && (maxOperationCents === null || maxOperationCents < 100)
     || (cashback && (percentBp === null || percentBp < 1 || percentBp > 10000 || minPurchaseCents === null))
+    || !!couponProblem
 
   // Store branding (for color inheritance in the preview). Same query key as the
   // admin layout, so it is normally already cached.
@@ -1202,6 +1263,8 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
       cardType={cardType}
       sampleBalanceCents={25000}
       cashbackPercentBp={cashback ? (percentBp ?? undefined) : undefined}
+      couponDescription={couponType ? (cpDescription.trim() || 'Tu cupón') : undefined}
+      couponUses={couponType ? (cpUsesN || 1) : undefined}
       samplePoints={Number(current.welcomePoints) || 0}
       rewardThreshold={current.rewardThreshold === '' ? null : Number(current.rewardThreshold) || null}
       rewardDescription={current.rewardDescription === '' ? null : current.rewardDescription}
@@ -1226,6 +1289,10 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
           cardType,
           ...(gift ? { typeConfig: { maxOperationCents: maxOperationCents ?? 500000, allowTopUp } } : {}),
           ...(cashback ? { typeConfig: { percentBp: percentBp ?? 500, minPurchaseCents: minPurchaseCents ?? 0, maxOperationCents: maxOperationCents ?? 200000 } } : {}),
+          ...(couponType ? { typeConfig: {
+            description: cpDescription.trim(), uses: cpUsesN, maxCards: cpMaxN,
+            validity: cpMode === 'days' ? { mode: 'days', days: cpDaysN } : cpMode === 'until' ? { mode: 'until', until: cpUntil } : { mode: 'none' },
+          } } : {}),
         }),
       },
     ),
@@ -1251,7 +1318,7 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
           {!program && IMPLEMENTED_CARD_TYPES.length > 1 && (
             <div>
               <p className="text-sm font-medium text-gray-700 mb-2">Tipo de tarjeta</p>
-              <div role="radiogroup" aria-label="Tipo de tarjeta" className="grid sm:grid-cols-3 gap-2">
+              <div role="radiogroup" aria-label="Tipo de tarjeta" className="grid sm:grid-cols-2 gap-2">
                 {IMPLEMENTED_CARD_TYPES.map((t) => (
                   <button key={t} type="button" role="radio" aria-checked={newType === t} onClick={() => pickType(t)}
                     className={`text-left min-h-[44px] rounded-lg border px-3 py-2 text-sm ${newType === t ? 'border-gray-900 bg-gray-50 font-medium' : 'border-gray-200 text-gray-600 hover:bg-gray-50'}`}>
@@ -1265,8 +1332,51 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
           )}
           {program && cardType !== 'stamps' && <p className="text-xs text-gray-500">Tipo: <strong>{CARD_TYPE_LABELS[cardType]}</strong> (no se puede cambiar).</p>}
           <Field label="Nombre del programa">
-            <input type="text" value={current.name} onChange={(e) => set({ name: e.target.value })} placeholder={gift ? 'Ej. Tarjeta de regalo' : cashback ? 'Ej. Cashback' : 'Ej. Puntos del Café'} className={input} />
+            <input type="text" value={current.name} onChange={(e) => set({ name: e.target.value })} placeholder={gift ? 'Ej. Tarjeta de regalo' : cashback ? 'Ej. Cashback' : couponType ? 'Ej. Cupón de bienvenida' : 'Ej. Puntos del Café'} className={input} />
           </Field>
+          {couponType && (
+            <div className="grid sm:grid-cols-2 gap-4">
+              <div className="sm:col-span-2">
+                <Field label="Qué da el cupón" hint="Aparece en la tarjeta del cliente y en el escáner. Máximo 60 caracteres.">
+                  <input type="text" value={cpDescription} maxLength={60} onChange={(e) => setCpDescription(e.target.value)} placeholder="Ej. 2x1 en cafés" aria-label="Qué da el cupón" className={input} />
+                </Field>
+              </div>
+              <Field label="Usos por cliente" hint="1 = un solo uso.">
+                <input type="number" min={1} max={10} value={cpUses} onChange={(e) => setCpUses(e.target.value)} aria-label="Usos por cliente" className={input} />
+              </Field>
+              <Field label="Tope de cupones (opcional)" hint="Cuántos clientes pueden obtenerlo. Vacío = sin tope.">
+                <input type="number" min={1} value={cpMax} onChange={(e) => setCpMax(e.target.value)} placeholder="Sin tope" aria-label="Tope de cupones" className={input} />
+              </Field>
+              <div className="sm:col-span-2">
+                <p className="text-sm font-medium text-gray-700 mb-1">Vigencia</p>
+                <div role="radiogroup" aria-label="Vigencia" className="grid sm:grid-cols-3 gap-2">
+                  {([['none', 'Sin vencimiento'], ['days', 'Días desde el registro'], ['until', 'Hasta una fecha']] as const).map(([k, l]) => (
+                    <button key={k} type="button" role="radio" aria-checked={cpMode === k} onClick={() => setCpMode(k)}
+                      className={`min-h-[44px] rounded-lg border px-3 text-sm ${cpMode === k ? 'border-gray-900 bg-gray-50 font-medium' : 'border-gray-200 text-gray-600 hover:bg-gray-50'}`}>{l}</button>
+                  ))}
+                </div>
+                {cpMode === 'days' && (
+                  <label className="mt-2 flex items-center gap-2 text-sm text-gray-700">
+                    Vence
+                    <input type="number" min={1} max={3650} value={cpDays} onChange={(e) => setCpDays(e.target.value)} aria-label="Días de vigencia" className="w-24 border border-gray-300 rounded-lg px-2 min-h-[40px] text-sm" />
+                    días después de que el cliente se registra.
+                  </label>
+                )}
+                {cpMode === 'until' && (
+                  <label className="mt-2 flex items-center gap-2 text-sm text-gray-700">
+                    Último día de la promoción:
+                    <input type="date" value={cpUntil} onChange={(e) => setCpUntil(e.target.value)} aria-label="Último día" className="border border-gray-300 rounded-lg px-2 min-h-[40px] text-sm" />
+                  </label>
+                )}
+                <p className="text-xs text-gray-400 mt-1">Vence al final del día, hora de la tienda. Cambiar la vigencia o los usos solo aplica a los cupones que se entreguen después.</p>
+              </div>
+              <label className="flex items-center gap-2 text-sm text-gray-700">
+                <input type="checkbox" checked={current.active} onChange={(e) => set({ active: e.target.checked })} />
+                Programa activo
+              </label>
+              {couponProblem && <p className="sm:col-span-2 text-xs text-red-600">{couponProblem}</p>}
+            </div>
+          )}
           {cashback && (
             <div className="grid sm:grid-cols-2 gap-4">
               <Field label="Cashback (% de la compra)" hint="Se calcula sobre lo que paga el cliente, sin contar el saldo que usa. Ej. 5 o 2.5.">
@@ -1317,7 +1427,7 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
               <p className="sm:col-span-2 text-xs text-amber-700 bg-amber-50 rounded-lg px-3 py-2">{CASH_NOTICE}</p>
             </div>
           )}
-          {!money && <div className="grid sm:grid-cols-2 gap-4">
+          {!nonStamps && <div className="grid sm:grid-cols-2 gap-4">
             <Field label="Meta de premio (puntos)" hint={showStamps ? `Se muestran ${thr} sellos en la tarjeta.` : `De 1 a ${MAX_STAMPS} se muestran sellos; más, solo el número.`}>
               <input type="number" min={1} value={current.rewardThreshold} onChange={(e) => set({ rewardThreshold: e.target.value })} placeholder="Ej. 10" className={input} />
             </Field>
@@ -1367,7 +1477,7 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
               <ColorField label="Etiquetas" value={current.branding?.labelColor ?? ''} onChange={(v) => brand({ labelColor: v || undefined })} />
             </div>
           </div>
-          {!money && <div className="border-t border-gray-100 pt-4">
+          {!nonStamps && <div className="border-t border-gray-100 pt-4">
             <p className="text-sm font-medium text-gray-700 mb-1">Sellos</p>
             {showStamps ? (
               <div className="grid sm:grid-cols-[12rem_1fr] gap-4 items-start">
@@ -1411,6 +1521,7 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
             rewardThreshold: thr || null,
             rewardDescription: current.rewardDescription || null,
             cardType, balanceCents: 25000, amountCents: 5000,
+            couponDescription: cpDescription.trim() || 'Tu cupón', usesLeft: Math.max(0, (cpUsesN || 1) - 1), expiresText: cpMode === 'none' ? null : '31 dic 2026',
           }}
         />
 

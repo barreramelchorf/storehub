@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   parseMoneyToCents, parseSignedMoneyToCents, formatMoney, formatMoneyShort, percentOfCents, amountProblem, validateTypeConfig,
   giftConfigOf, allowsPublicEnrollment, cardTypeOf, isMoneyType, resolveNotifications, renderNotification, notificationVariablesFor,
-  DEFAULT_NOTIFICATIONS, loyaltyProgramSchema, parsePercentToBp, formatPercentBp, cashbackOutcome, cashbackConfigOf, maxOperationOf, publicCardCopy,
+  DEFAULT_NOTIFICATIONS, loyaltyProgramSchema, couponConfigOf, couponExpiry, couponClosedReason, couponState, businessDayEnd, businessYmd, formatShortDate, notificationVariablesFor as varsFor, parsePercentToBp, formatPercentBp, cashbackOutcome, cashbackConfigOf, maxOperationOf, publicCardCopy,
 } from '@storehub/schemas'
 import { resolveProgramType } from '../lib/loyalty/program-type.js'
 
@@ -64,7 +64,7 @@ describe('tipos de tarjeta', () => {
     expect(validateTypeConfig('gift', { maxOperationCents: 100000, allowTopUp: false })).toEqual({ ok: true, config: { maxOperationCents: 100000, allowTopUp: false } })
     expect(validateTypeConfig('gift', { maxOperationCents: 5 }).ok).toBe(false)
     expect(validateTypeConfig('gift', { maxOperationCents: 1.5 }).ok).toBe(false)
-    for (const t of ['coupon', 'discount'] as const) expect(validateTypeConfig(t, {}).ok).toBe(false)
+    expect(validateTypeConfig('discount', {}).ok).toBe(false)
     expect(giftConfigOf({ maxOperationCents: 'x' })).toEqual({ maxOperationCents: 500000, allowTopUp: true })
   })
   it('el programa acepta el tipo y lo deja opcional (programas existentes siguen igual)', () => {
@@ -172,5 +172,67 @@ describe('cashback', () => {
     expect(r).toEqual({ ok: true, cardType: 'cashback', typeConfig: { percentBp: 300, minPurchaseCents: 0, maxOperationCents: 200000 }, welcomePoints: 0, rewardThreshold: null, rewardDescription: null })
     expect(resolveProgramType(null, { welcomePoints: 1, cardType: 'cashback' })).toMatchObject({ ok: false, status: 400 }) // sin porcentaje
     expect(resolveProgramType({ cardType: 'cashback', typeConfig: { percentBp: 300 } }, { welcomePoints: 1, cardType: 'gift' })).toMatchObject({ ok: false, status: 409 })
+  })
+})
+
+describe('cupón', () => {
+  const MX = 'America/Mexico_City'
+  it('reglas: la descripción es obligatoria; usos 1..10; vigencia de tres formas; tope opcional', () => {
+    expect(validateTypeConfig('coupon', { description: '2x1 en cafés' })).toEqual({ ok: true, config: { description: '2x1 en cafés', uses: 1, validity: { mode: 'none' }, maxCards: null } })
+    expect(validateTypeConfig('coupon', {}).ok).toBe(false)
+    expect(validateTypeConfig('coupon', { description: '   ' }).ok).toBe(false)
+    expect(validateTypeConfig('coupon', { description: 'x'.repeat(61) }).ok).toBe(false)
+    for (const uses of [0, 11, 1.5]) expect(validateTypeConfig('coupon', { description: 'x', uses }).ok, String(uses)).toBe(false)
+    expect(validateTypeConfig('coupon', { description: 'x', validity: { mode: 'days', days: 0 } }).ok).toBe(false)
+    expect(validateTypeConfig('coupon', { description: 'x', validity: { mode: 'until', until: '31/12/2026' } }).ok).toBe(false)
+    expect(validateTypeConfig('coupon', { description: 'x', validity: { mode: 'otra' } }).ok).toBe(false)
+    expect(validateTypeConfig('coupon', { description: 'x', maxCards: 0 }).ok).toBe(false)
+    expect(validateTypeConfig('coupon', { description: 'x', uses: 3, validity: { mode: 'days', days: 30 }, maxCards: 100 }).ok).toBe(true)
+  })
+  it('fin del día en la zona de la tienda (no en UTC)', () => {
+    expect(businessDayEnd('2026-12-31', MX).toISOString()).toBe('2027-01-01T05:59:59.999Z') // UTC-6
+    expect(businessDayEnd('2026-07-15', 'America/New_York').toISOString()).toBe('2026-07-16T03:59:59.999Z') // UTC-4 en verano
+    expect(businessDayEnd('2026-03-08', 'America/New_York').toISOString()).toBe('2026-03-09T03:59:59.999Z') // día del cambio de horario
+    expect(businessYmd(new Date('2027-01-01T05:30:00Z'), MX)).toBe('2026-12-31')
+  })
+  it('vencimiento: sin, días desde el registro (contando en hora de la tienda) o fecha fija', () => {
+    const cfg = (validity: any) => couponConfigOf({ description: 'x', validity })
+    expect(couponExpiry(cfg({ mode: 'none' }), new Date(), MX)).toBeNull()
+    // Registered 23:30 on Dec 31 (store time) = 05:30 UTC Jan 1: the 30 days count from Dec 31.
+    expect(couponExpiry(cfg({ mode: 'days', days: 30 }), new Date('2027-01-01T05:30:00Z'), MX)!.toISOString()).toBe('2027-01-31T05:59:59.999Z')
+    expect(couponExpiry(cfg({ mode: 'days', days: 1 }), new Date('2026-12-07T18:00:00Z'), MX)!.toISOString()).toBe('2026-12-09T05:59:59.999Z')
+    expect(couponExpiry(cfg({ mode: 'until', until: '2026-12-24' }), new Date('2026-12-01T00:00:00Z'), MX)!.toISOString()).toBe('2026-12-25T05:59:59.999Z')
+  })
+  it('la promoción se cierra al pasar la fecha fija o al llegar al tope', () => {
+    const until = couponConfigOf({ description: 'x', validity: { mode: 'until', until: '2026-12-24' } })
+    expect(couponClosedReason(until, 0, new Date('2026-12-25T05:59:00Z'), MX)).toBeNull() // 23:59 del 24, hora de la tienda
+    expect(couponClosedReason(until, 0, new Date('2026-12-25T06:00:01Z'), MX)).toBe('Esta promoción ya terminó.')
+    const cap = couponConfigOf({ description: 'x', maxCards: 2 })
+    expect(couponClosedReason(cap, 1, new Date(), MX)).toBeNull()
+    expect(couponClosedReason(cap, 2, new Date(), MX)).toBe('Ya se entregaron todos los cupones de esta promoción.')
+    expect(couponClosedReason(couponConfigOf({ description: 'x' }), 1_000_000, new Date(), MX)).toBeNull()
+  })
+  it('estado: usado gana sobre vencido', () => {
+    const now = new Date('2026-12-10T00:00:00Z')
+    expect(couponState({ usesLeft: 1, expiresAt: null }, now)).toBe('available')
+    expect(couponState({ usesLeft: 1, expiresAt: '2026-12-11T00:00:00Z' }, now)).toBe('available')
+    expect(couponState({ usesLeft: 1, expiresAt: new Date('2026-12-09T00:00:00Z') }, now)).toBe('expired')
+    expect(couponState({ usesLeft: 0, expiresAt: new Date('2026-12-09T00:00:00Z') }, now)).toBe('used')
+    expect(couponState({ usesLeft: null, expiresAt: null }, now)).toBe('used')
+  })
+  it('avisos y variables del cupón; fecha corta en español', () => {
+    const n = resolveNotifications({}, 'coupon')
+    expect([n.earn.enabled, n.prize.enabled, n.redeem.enabled]).toEqual([false, false, true])
+    const ctx = { customerName: 'ANA', businessName: 'X', points: 0, cardType: 'coupon', couponDescription: '2x1 en cafés', usesLeft: 2, expiresText: '31 dic 2026' }
+    expect(renderNotification(n.redeem.message, ctx)).toBe('¡Gracias por usar tu cupón: 2x1 en cafés!')
+    expect(renderNotification('{nombre}: {usos} hasta el {vence} {saldo}{faltan}', ctx)).toBe('Ana: 2 usos hasta el 31 dic 2026')
+    expect(renderNotification('{usos} · {vence}', { ...ctx, usesLeft: 1, expiresText: null })).toBe('1 uso · sin fecha de vencimiento')
+    expect(varsFor('coupon').map((v) => v.key)).toEqual(['{nombre}', '{negocio}', '{cupon}', '{usos}', '{vence}'])
+    expect(formatShortDate('2027-01-01T05:59:59.999Z', MX)).toBe('31 dic 2026')
+    expect(publicCardCopy('coupon').tagline).toBe('Regístrate y recibe tu cupón.')
+  })
+  it('el programa de cupón se crea sin sellos ni meta', () => {
+    const r = resolveProgramType(null, { welcomePoints: 2, rewardThreshold: 5, cardType: 'coupon', typeConfig: { description: 'Postre gratis' } })
+    expect(r).toMatchObject({ ok: true, cardType: 'coupon', welcomePoints: 0, rewardThreshold: null, typeConfig: { description: 'Postre gratis', uses: 1 } })
   })
 })
