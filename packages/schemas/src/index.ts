@@ -312,11 +312,12 @@ const requestIdField = z.string().uuid({ message: 'requestId inválido' })
 // Spend balance: ONLY with the member code the QR carries (like redeeming a prize).
 // op 'spend' (gift): `amount` is taken off the balance. op 'purchase' (cashback): `amount` is the purchase total, `useBalance`
 // the part paid with the balance; the cashback is earned on the rest.
+// op 'coupon': use one coupon (no amount).
 export const loyaltyOperateSchema = z.object({
-  code: z.string().trim().refine((v) => normalizeMemberCode(v) !== null, { message: 'Escanea el QR de la tarjeta para usar el saldo' }),
+  code: z.string().trim().refine((v) => normalizeMemberCode(v) !== null, { message: 'Escanea el QR de la tarjeta' }),
   requestId: requestIdField,
-  op: z.enum(['spend', 'purchase']),
-  amount: moneyInput,
+  op: z.enum(['spend', 'purchase', 'coupon']),
+  amount: moneyInput.optional(),
   useBalance: moneyInput.optional(),
 })
 // Sell a gift card (staff): creates the card with its first balance.

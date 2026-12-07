@@ -7,5 +7,7 @@ export function scanCardView(card: typeof loyaltyCards.$inferSelect) {
     totalVisits: card.totalVisits, status: card.status, lastScanAt: card.lastScanAt,
     // Money cards (gift): the balance in cents. 0 for stamps cards.
     balanceCents: card.balanceCents,
+    // Coupon cards: uses left and expiry (null for other types).
+    usesLeft: card.usesLeft, expiresAt: card.expiresAt,
   }
 }

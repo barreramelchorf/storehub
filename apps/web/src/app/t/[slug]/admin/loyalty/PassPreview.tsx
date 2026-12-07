@@ -34,6 +34,9 @@ export interface PassPreviewProps {
   sampleBalanceCents?: number
   /** Cashback programs print their percent (basis points) on the card. */
   cashbackPercentBp?: number
+  /** Coupon programs: what the coupon gives and its uses. */
+  couponDescription?: string
+  couponUses?: number
 }
 
 function SampleQr({ size }: { size: number }) {
@@ -89,8 +92,9 @@ export function PassPreview(p: PassPreviewProps) {
   const reward = p.rewardDescription || 'Recompensa'
 
   const money = isMoneyType(p.cardType)
+  const coupon = p.cardType === 'coupon'
   const state = stampState(p.samplePoints, p.rewardThreshold)
-  const stampsMode = !money && state.mode === 'stamps'
+  const stampsMode = !money && !coupon && state.mode === 'stamps'
   const colors = resolveStampColors({ ...p.programBranding, bgColor: bg }, bg)
   const stampsLabel = stampsMode ? `${state.filled} de ${state.total} sellos` : ''
   const appleStrip = stampsMode
@@ -100,9 +104,9 @@ export function PassPreview(p: PassPreviewProps) {
     ? buildStampsSvg({ filled: state.filled, total: state.total, colors, width: 1032, height: 516, padY: 0.12 })
     : ''
   // Same rule as the real pass: progress toward the next prize + prizes waiting.
-  const progress = money ? null : rewardProgress(p.samplePoints, p.rewardThreshold)
-  const counterLabel = money ? 'SALDO' : state.mode === 'stamps' ? 'SELLOS' : 'PUNTOS'
-  const counterValue = money ? formatMoney(p.sampleBalanceCents ?? 0) : progress ? `${progress.current} de ${progress.threshold}` : String(p.samplePoints)
+  const progress = money || coupon ? null : rewardProgress(p.samplePoints, p.rewardThreshold)
+  const counterLabel = coupon ? 'CUPÓN' : money ? 'SALDO' : state.mode === 'stamps' ? 'SELLOS' : 'PUNTOS'
+  const counterValue = coupon ? (p.couponDescription ?? 'Tu cupón') : money ? formatMoney(p.sampleBalanceCents ?? 0) : progress ? `${progress.current} de ${progress.threshold}` : String(p.samplePoints)
 
   // Apple without logo: the real pass uses one pending stamp as logo (see renderAppleLogos).
   // Google without logo: the same stamp on the stamp background, shown inside a circle.
@@ -141,7 +145,7 @@ export function PassPreview(p: PassPreviewProps) {
           {!stampsMode && (
             <div className="px-4">
               <p className="text-[10px] tracking-wide" style={{ color: label }}>{counterLabel}</p>
-              <p className="text-4xl font-light leading-none mb-3" data-testid="pass-counter">{counterValue}</p>
+              <p className={`${coupon ? 'text-2xl' : 'text-4xl'} font-light leading-none mb-3`} data-testid="pass-counter">{counterValue}</p>
             </div>
           )}
           <div className="flex justify-between gap-3 px-4 pt-3 mb-4">
@@ -151,6 +155,12 @@ export function PassPreview(p: PassPreviewProps) {
                 <p className="text-sm" data-testid="pass-counter">{counterValue}</p>
               </div>
             )}
+            {coupon && (p.couponUses ?? 1) > 1 ? (
+              <div>
+                <p className="text-[10px] tracking-wide" style={{ color: label }}>USOS</p>
+                <p className="text-sm">{p.couponUses} de {p.couponUses}</p>
+              </div>
+            ) : null}
             {money && p.cashbackPercentBp ? (
               <div>
                 <p className="text-[10px] tracking-wide" style={{ color: label }}>CASHBACK</p>
@@ -190,10 +200,16 @@ export function PassPreview(p: PassPreviewProps) {
             <p className="text-xs font-medium tracking-wider mt-1.5">{SAMPLE_CODE}</p>
           </div>
           <div className="px-4 pb-3 flex justify-between text-xs">
-            <div><p className="opacity-75">{money ? 'Saldo' : state.mode === 'stamps' ? 'Sellos' : 'Puntos'}</p><p className="font-medium" data-testid="pass-counter">{counterValue}</p></div>
+            <div><p className="opacity-75">{coupon ? 'Usos' : money ? 'Saldo' : state.mode === 'stamps' ? 'Sellos' : 'Puntos'}</p><p className="font-medium" data-testid="pass-counter">{coupon ? (p.couponUses ?? 1) : counterValue}</p></div>
             {progress && <div className="text-right"><p className="opacity-75">Premios</p><p className="font-medium" data-testid="pass-prizes">{progress.prizes}</p></div>}
           </div>
           {stampsMode && <Stamps svg={googleHero} label={stampsLabel} />}
+          {coupon ? (
+            <div className="px-4 py-3 text-xs">
+              <p className="opacity-75">Cupón</p>
+              <p className="font-medium">{p.couponDescription ?? 'Tu cupón'}</p>
+            </div>
+          ) : null}
           {money && p.cashbackPercentBp ? (
             <div className="px-4 py-3 text-xs">
               <p className="opacity-75">Cashback</p>
@@ -211,7 +227,9 @@ export function PassPreview(p: PassPreviewProps) {
       )}
 
       {!p.bare && <p className="text-xs text-gray-400 text-center">
-        {money
+        {coupon
+          ? 'Vista aproximada de un cupón recién entregado. Cuando se usa, el pase queda inválido en el celular; al vencer, Wallet lo marca como vencido.'
+          : money
           ? 'Vista aproximada con un saldo de ejemplo. El nombre del cliente va al reverso.'
           : platform === 'apple'
           ? 'Vista aproximada con los puntos de bienvenida. El premio y el nombre del cliente van al reverso. Bajo el QR no hay texto.'

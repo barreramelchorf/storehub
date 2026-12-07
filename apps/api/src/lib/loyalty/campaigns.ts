@@ -13,7 +13,11 @@
  *    offer of a newer one halfway through.
  */
 import { db, loyaltyCards, loyaltyCampaigns } from '@storehub/db'
-import { renderNotification } from '@storehub/schemas'
+import { renderNotification, couponConfigOf, formatShortDate } from '@storehub/schemas'
+
+const TZ = process.env.BUSINESS_TIMEZONE ?? 'America/Mexico_City'
+/** Per-card coupon values for the campaign text ({usos}, {vence}). */
+const couponOf = (c: { usesLeft: number | null; expiresAt: Date | null }) => ({ usesLeft: c.usesLeft, expiresText: c.expiresAt ? formatShortDate(c.expiresAt, TZ) : null })
 import { and, asc, eq, gt, inArray, sql } from 'drizzle-orm'
 import { getRateConfig } from './config.js'
 import { reachableSql } from './install-state-sql.js'
@@ -40,7 +44,8 @@ type CampaignRow = typeof loyaltyCampaigns.$inferSelect
 async function campaignContext(campaign: CampaignRow) {
   const program = await db.query.loyaltyPrograms.findFirst({ where: (p, { eq }) => eq(p.id, campaign.programId) })
   const tenant = await db.query.tenants.findFirst({ where: (t, { eq }) => eq(t.id, campaign.tenantId), columns: { name: true } })
-  return { businessName: tenant?.name ?? program?.name ?? '', rewardThreshold: program?.rewardThreshold ?? null, rewardDescription: program?.rewardDescription ?? null, cardType: program?.cardType ?? 'stamps' }
+  return { businessName: tenant?.name ?? program?.name ?? '', rewardThreshold: program?.rewardThreshold ?? null, rewardDescription: program?.rewardDescription ?? null, cardType: program?.cardType ?? 'stamps',
+    ...(program?.cardType === 'coupon' ? { couponDescription: couponConfigOf(program.typeConfig).description } : {}) }
 }
 
 /** Render and save the campaign text on every active card of the program (in pages, one UPDATE per page). */
@@ -48,12 +53,12 @@ async function saveRenderedOffers(campaign: CampaignRow) {
   const base = await campaignContext(campaign)
   let after: string | null = null
   for (;;) {
-    const page: Array<{ id: string; customerName: string; points: number; balanceCents: number }> = await db.select({ id: loyaltyCards.id, customerName: loyaltyCards.customerName, points: loyaltyCards.points, balanceCents: loyaltyCards.balanceCents })
+    const page: Array<{ id: string; customerName: string; points: number; balanceCents: number; usesLeft: number | null; expiresAt: Date | null }> = await db.select({ id: loyaltyCards.id, customerName: loyaltyCards.customerName, points: loyaltyCards.points, balanceCents: loyaltyCards.balanceCents, usesLeft: loyaltyCards.usesLeft, expiresAt: loyaltyCards.expiresAt })
       .from(loyaltyCards)
       .where(and(eq(loyaltyCards.programId, campaign.programId), eq(loyaltyCards.status, 'active'), ...(after ? [gt(loyaltyCards.id, after)] : [])))
       .orderBy(asc(loyaltyCards.id)).limit(500)
     if (page.length === 0) return
-    const values = sql.join(page.map((c) => sql`(${c.id}::uuid, ${renderCampaignMessage(campaign.message, { ...base, customerName: c.customerName, points: c.points, balanceCents: c.balanceCents })})`), sql`, `)
+    const values = sql.join(page.map((c) => sql`(${c.id}::uuid, ${renderCampaignMessage(campaign.message, { ...base, customerName: c.customerName, points: c.points, balanceCents: c.balanceCents, ...couponOf(c) })})`), sql`, `)
     await db.execute(sql`update loyalty_cards as c set current_offer = v.offer from (values ${values}) as v(id, offer) where c.id = v.id`)
     after = page[page.length - 1].id
     if (page.length < 500) return
@@ -95,10 +100,10 @@ export async function processCampaign(campaignId: string, opts: { shouldStop?: (
     const batch = await reachableBatch(campaign.programId, cursor, pushRateMax)
     if (batch.length === 0) break
     // Each card gets the text saved for it; a card created after the send started has none yet: render it now.
-    const offers = await db.select({ id: loyaltyCards.id, offer: loyaltyCards.currentOffer, customerName: loyaltyCards.customerName, points: loyaltyCards.points, balanceCents: loyaltyCards.balanceCents })
+    const offers = await db.select({ id: loyaltyCards.id, offer: loyaltyCards.currentOffer, customerName: loyaltyCards.customerName, points: loyaltyCards.points, balanceCents: loyaltyCards.balanceCents, usesLeft: loyaltyCards.usesLeft, expiresAt: loyaltyCards.expiresAt })
       .from(loyaltyCards).where(inArray(loyaltyCards.id, batch))
     const base = offers.some((o) => !o.offer) ? await campaignContext(campaign) : null
-    await Promise.all(offers.map((o) => sendCardUpdate(o.id, o.offer || renderCampaignMessage(campaign.message, { ...base!, customerName: o.customerName, points: o.points, balanceCents: o.balanceCents }))))
+    await Promise.all(offers.map((o) => sendCardUpdate(o.id, o.offer || renderCampaignMessage(campaign.message, { ...base!, customerName: o.customerName, points: o.points, balanceCents: o.balanceCents, ...couponOf(o) }))))
     sent += batch.length
     cursor = batch[batch.length - 1]
     await db.update(loyaltyCampaigns).set({ sentCount: sent, cursorCardId: cursor }).where(eq(loyaltyCampaigns.id, campaignId))

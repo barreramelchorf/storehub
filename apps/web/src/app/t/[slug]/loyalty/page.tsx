@@ -62,7 +62,14 @@ export default async function LoyaltyEnrollPage({ params, searchParams }: { para
       </header>
 
       <div className="max-w-md mx-auto px-6 py-8">
-        <LoyaltyEnrollClient slug={params.slug} programId={program.programId} cardType={program.cardType} walletPendingMs={walletPendingMs()} />
+        {program.closedReason ? (
+          <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6 text-center" data-testid="enroll-closed">
+            <p className="text-lg font-semibold text-gray-800">{program.closedReason}</p>
+            <p className="text-sm text-gray-500 mt-2">Si ya tienes tu cupón, sigue en tu Wallet. Pregunta en el negocio por otras promociones.</p>
+          </div>
+        ) : (
+          <LoyaltyEnrollClient slug={params.slug} programId={program.programId} cardType={program.cardType} walletPendingMs={walletPendingMs()} />
+        )}
       </div>
     </main>
   )

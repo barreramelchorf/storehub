@@ -8,7 +8,7 @@ export const CARD_TYPES = ['stamps', 'coupon', 'cashback', 'gift', 'discount'] a
 export type CardType = (typeof CARD_TYPES)[number]
 
 /** Types the product can create today. The database already accepts all of CARD_TYPES (each part adds its own). */
-export const IMPLEMENTED_CARD_TYPES: readonly CardType[] = ['stamps', 'cashback', 'gift']
+export const IMPLEMENTED_CARD_TYPES: readonly CardType[] = ['stamps', 'coupon', 'cashback', 'gift']
 
 export const CARD_TYPE_LABELS: Record<CardType, string> = {
   stamps: 'Sellos', coupon: 'Cupón', cashback: 'Cashback', gift: 'Tarjeta de regalo', discount: 'Descuento',
@@ -133,12 +133,93 @@ export function cashbackOutcome(cfg: Pick<CashbackConfig, 'percentBp' | 'minPurc
   return { baseCents: base, earnedCents, toPayCents: Math.max(0, base) }
 }
 
+// ─── Coupon ───────────────────────────────────────────────────────────────
+
+const YMD = /^\d{4}-\d{2}-\d{2}$/
+export const couponConfigSchema = z.object({
+  // What the coupon gives, printed on the pass and shown to the cashier ("2x1 en cafés").
+  description: z.string().trim().min(1, 'Escribe qué da el cupón').max(60, 'Máximo 60 caracteres'),
+  // Uses per card (1 = single use).
+  uses: z.number().int().min(1).max(10).default(1),
+  // none = no expiry; days = N days after the customer registers; until = a fixed last day (YYYY-MM-DD, store time).
+  validity: z.discriminatedUnion('mode', [
+    z.object({ mode: z.literal('none') }),
+    z.object({ mode: z.literal('days'), days: z.number().int().min(1).max(3650) }),
+    z.object({ mode: z.literal('until'), until: z.string().regex(YMD, 'Fecha inválida') }),
+  ]).default({ mode: 'none' }),
+  // Most coupons the program can hand out (null = no limit). Voided cards do not count.
+  maxCards: z.number().int().min(1).max(1_000_000).nullable().default(null),
+})
+export type CouponConfig = z.infer<typeof couponConfigSchema>
+
+export function couponConfigOf(raw: unknown): CouponConfig {
+  const parsed = couponConfigSchema.safeParse(raw ?? {})
+  return parsed.success ? parsed.data : couponConfigSchema.parse({ description: 'Cupón' })
+}
+
+/** Moment a business day ends (23:59:59.999 in the store time zone) as a UTC Date. Pure: Intl only. */
+export function businessDayEnd(ymd: string, timeZone: string): Date {
+  // Start of the NEXT day in the time zone, minus 1 ms. Found by correcting a UTC guess with the zone's offset at it.
+  const [y, m, d] = ymd.split('-').map(Number)
+  const next = new Date(Date.UTC(y, m - 1, d + 1))
+  const guess = Date.UTC(next.getUTCFullYear(), next.getUTCMonth(), next.getUTCDate())
+  const offsetAt = (t: number) => {
+    const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
+      .formatToParts(new Date(t)).map((x) => [x.type, x.value]))
+    return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second) - t
+  }
+  let start = guess - offsetAt(guess)
+  start = guess - offsetAt(start) // second pass: correct across an offset change
+  return new Date(start - 1)
+}
+
+/** Business date (YYYY-MM-DD) of a moment in the store time zone. */
+export function businessYmd(d: Date, timeZone: string): string {
+  return d.toLocaleDateString('en-CA', { timeZone })
+}
+
+/** When a coupon issued at `issuedAt` expires (end of its last business day), or null when it does not. */
+export function couponExpiry(cfg: CouponConfig, issuedAt: Date, timeZone: string): Date | null {
+  if (cfg.validity.mode === 'none') return null
+  if (cfg.validity.mode === 'until') return businessDayEnd(cfg.validity.until, timeZone)
+  const [y, m, d] = businessYmd(issuedAt, timeZone).split('-').map(Number)
+  const last = new Date(Date.UTC(y, m - 1, d + cfg.validity.days))
+  return businessDayEnd(last.toISOString().slice(0, 10), timeZone)
+}
+
+/** Why the program cannot hand out more coupons right now (Spanish, for the customer), or null. */
+export function couponClosedReason(cfg: CouponConfig, issuedCount: number, now: Date, timeZone: string): string | null {
+  if (cfg.validity.mode === 'until' && businessDayEnd(cfg.validity.until, timeZone).getTime() < now.getTime()) return 'Esta promoción ya terminó.'
+  if (cfg.maxCards !== null && issuedCount >= cfg.maxCards) return 'Ya se entregaron todos los cupones de esta promoción.'
+  return null
+}
+
+export type CouponState = 'available' | 'used' | 'expired'
+/** State of one coupon card. Used wins over expired (a used coupon stays "used" after its date). */
+export function couponState(card: { usesLeft: number | null; expiresAt: Date | string | null }, now: Date = new Date()): CouponState {
+  if ((card.usesLeft ?? 0) <= 0) return 'used'
+  if (card.expiresAt && new Date(card.expiresAt).getTime() < now.getTime()) return 'expired'
+  return 'available'
+}
+
+export const COUPON_STATE_LABELS: Record<CouponState, string> = { available: 'Disponible', used: 'Usado', expired: 'Vencido' }
+
+/** "31 dic 2026" in the store time zone. */
+export function formatShortDate(d: Date | string, timeZone: string): string {
+  return new Date(d).toLocaleDateString('es-MX', { timeZone, day: 'numeric', month: 'short', year: 'numeric' }).replace('.', '')
+}
+
 export type TypeConfigResult = { ok: true; config: Record<string, unknown> } | { ok: false; error: string }
 
 /** Validate and complete the rules of a type. Stamps has none ({}). Types not built yet are rejected. */
 export function validateTypeConfig(cardType: CardType, raw: unknown): TypeConfigResult {
   if (!IMPLEMENTED_CARD_TYPES.includes(cardType)) return { ok: false, error: 'Este tipo de tarjeta todavía no está disponible' }
   if (cardType === 'stamps') return { ok: true, config: {} }
+  if (cardType === 'coupon') {
+    const c = couponConfigSchema.safeParse(raw ?? {})
+    if (!c.success) return { ok: false, error: c.error.errors[0]?.message ?? 'Reglas del cupón inválidas' }
+    return { ok: true, config: c.data }
+  }
   if (cardType === 'cashback') {
     const c = cashbackConfigSchema.safeParse(raw ?? {})
     if (!c.success) return { ok: false, error: c.error.errors[0]?.message ?? 'Reglas de la tarjeta inválidas' }
@@ -169,6 +250,7 @@ export function maxOperationOf(cardType: string | null | undefined, raw: unknown
 /** Texts of the public pages (registration, recovery) by card type. */
 export function publicCardCopy(cardType: string | null | undefined) {
   const t = cardTypeOf(cardType)
+  if (t === 'coupon') return { tagline: 'Regístrate y recibe tu cupón.', use: 'Muéstrala en caja para usar tu cupón.', recovered: 'Aquí está tu cupón.' }
   if (t === 'cashback') return { tagline: 'Gana cashback en cada compra.', use: 'Muéstrala en caja para ganar cashback y usar tu saldo.', recovered: 'Recuperamos tu tarjeta con tu saldo intacto.' }
   if (t === 'gift') return { tagline: 'Tarjeta de regalo.', use: 'Muéstrala en caja para usar tu saldo.', recovered: 'Aquí está tu tarjeta de regalo.' }
   return { tagline: 'Acumula puntos en cada visita.', use: 'Muéstrala en el negocio para acumular puntos en cada visita.', recovered: 'Recuperamos tu tarjeta con tus puntos intactos.' }

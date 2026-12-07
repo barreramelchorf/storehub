@@ -16,7 +16,7 @@
 import { PKPass } from 'passkit-generator'
 import { getAppleConfig, getWebServiceBaseUrl } from './config.js'
 import { appleLogoFilesFor } from './logo-images.js'
-import { stampState, rewardProgress, resolveStampColors, isMoneyType, formatMoney, formatPercentBp } from '@storehub/schemas'
+import { stampState, rewardProgress, resolveStampColors, isMoneyType, formatMoney, formatPercentBp, formatShortDate } from '@storehub/schemas'
 import { renderAppleStrips, renderAppleIcons, renderAppleLogos } from './card-visuals.js'
 import { type PassData, DEFAULT_BRANDING, hexToRgb } from './pass-data.js'
 import { installNativePassSigning } from './fast-sign.js'
@@ -70,8 +70,9 @@ export async function buildApplePass(data: PassData): Promise<Buffer> {
   // Started first so it renders while the logo downloads (the strips are the slowest image).
   // Money cards (gift) have no stamps: no strip, a balance instead of the counter.
   const money = isMoneyType(data.cardType)
+  const coupon = data.cardType === 'coupon' ? data.coupon : undefined
   const state = stampState(data.points, data.rewardThreshold)
-  const stripsPromise = !money && state.mode === 'stamps'
+  const stripsPromise = !money && !coupon && state.mode === 'stamps'
     ? renderAppleStrips(state.filled, state.total, stampColors)
     : Promise.resolve({})
   stripsPromise.catch(() => {}) // still awaited below; avoids an unhandled rejection while the logo downloads
@@ -122,7 +123,7 @@ export async function buildApplePass(data: PassData): Promise<Buffer> {
   // Notifications (changeMessage fires on ANY value change, up or down) are attached only
   // to the field that matters for the last movement: a scan that earned a prize announces
   // the prize; a normal scan announces the counter; a redemption/adjustment stays silent.
-  const progress = money ? null : rewardProgress(data.points, data.rewardThreshold)
+  const progress = money || coupon ? null : rewardProgress(data.points, data.rewardThreshold)
   // Visit notices ("Al comprar" / "Al alcanzar la recompensa") go through the "notice" back field
   // below: iOS only shows a custom text via '%@' (a literal changeMessage shows the generic
   // "the card changed", seen on a real iPhone 2026-12-02), so the counters carry none.
@@ -131,7 +132,16 @@ export async function buildApplePass(data: PassData): Promise<Buffer> {
     label: state.mode === 'stamps' ? 'SELLOS' : 'PUNTOS',
     value: progress ? `${progress.current} de ${progress.threshold}` : data.points,
   }
-  if (money) {
+  if (coupon) {
+    // What the coupon gives; uses (only when it has more than one) and expiry. No placeholder values: a field that has
+    // nothing to say is not added. iOS marks the pass expired by itself after expirationDate.
+    pass.primaryFields.push({ key: 'coupon', label: 'CUPÓN', value: coupon.description })
+    if (coupon.totalUses > 1) pass.secondaryFields.push({ key: 'uses', label: 'USOS', value: `${coupon.usesLeft} de ${coupon.totalUses}` })
+    if (coupon.expiresAt) {
+      pass.secondaryFields.push({ key: 'expires', label: 'VENCE', value: formatShortDate(coupon.expiresAt, process.env.BUSINESS_TIMEZONE ?? 'America/Mexico_City') })
+      pass.setExpirationDate(coupon.expiresAt)
+    }
+  } else if (money) {
     // The balance as text ("$250.00"). Its movements are announced through the "Último aviso" field like every
     // other notice (a changeMessage on the value shows a generic "the card changed" on iOS).
     pass.primaryFields.push({ key: 'balance', label: 'SALDO', value: formatMoney(data.balanceCents) })
@@ -161,7 +171,7 @@ export async function buildApplePass(data: PassData): Promise<Buffer> {
   })
   const notice = noticeBackField(data.lastNotice)
   if (notice) pass.backFields.push(notice)
-  if (!money && data.rewardThreshold && data.rewardThreshold > 0) {
+  if (!money && !coupon && data.rewardThreshold && data.rewardThreshold > 0) {
     const unit = state.mode === 'stamps' ? (data.rewardThreshold === 1 ? 'sello' : 'sellos') : 'puntos'
     pass.backFields.push({
       key: 'reward',

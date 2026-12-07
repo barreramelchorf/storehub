@@ -1,6 +1,6 @@
 # Tipos de tarjeta de lealtad (cupón, cashback, regalo, descuento)
 
-Estado: **decisiones cerradas (sección 10). Partes 1 (base + regalo) y 2 (cashback) construidas, en revisión** (2026-12-07). Partes 3 a 6 pendientes.
+Estado: **decisiones cerradas (sección 10). Partes 1 (base + regalo), 2 (cashback) y 3 (cupón) construidas, en revisión** (2026-12-07). Partes 4 a 6 pendientes.
 Rama: `feat/loyalty-card-types`. Origen: gap G1 de `analisis-loyalty-vs-woncards.md` (sección 1.1).
 
 ## 1. Alcance
@@ -269,3 +269,21 @@ Ajuste respecto al diseño: la operación de gasto no usa `purchase_cents` ni `p
   los pases del programa, sin aviso.
 - Reversa: un `cashback` se revierte como una carga (solo lo que queda de saldo). Recargar no aplica a cashback (409).
 - Las dos filas de una operación usan `clock_timestamp()` para que el historial las muestre en orden.
+
+## 13. Parte 3 construida: cupón (2026-12-07)
+
+- Programa `coupon`: `typeConfig = { description (1..60, obligatoria), uses (1..10, default 1), validity: none | days N | until YYYY-MM-DD,
+  maxCards (null = sin tope) }`. Registro público; la tarjeta nace con `uses_left = uses` y `expires_at` calculado al emitir (fin del día en
+  `BUSINESS_TIMEZONE`). Cambiar usos o vigencia solo aplica a cupones nuevos (los datos viven en la tarjeta, como en P2).
+- Tope: el registro bloquea la fila del programa (`FOR UPDATE`), cuenta las tarjetas no anuladas e inserta en la misma transacción. Una
+  tarjeta anulada libera su lugar. Promoción vencida (`until` pasado) o agotada: la página pública lo dice y no muestra el formulario; el
+  POST responde 409. Un correo o celular repetido recibe el enlace de recuperación (regla de siempre), no un segundo cupón.
+- Uso: `operate` con `op: 'coupon'`, solo con QR, tarjeta bloqueada, `requestId`; `redeemCoupon` en `movements.ts` (`UPDATE ... WHERE
+  uses_left > 0` como segunda defensa). Movimiento `coupon_use` con `points = -1` y `balance_after = usos restantes` (los puntos de la
+  tarjeta no se tocan). "Devolver uso" (`reverseCouponUse`, `loyalty.manage`, una vez, no si ya venció).
+- Pase: Apple, la oferta en el principal, USOS solo si son varios, VENCE y `expirationDate` nativo; usado = `voided`. Google, Usos en el
+  lugar de los puntos, oferta y vencimiento en módulos de texto, `validTimeInterval.end`; usado = `EXPIRED`. Sin valores de relleno.
+- Avisos: solo "Al usar el cupón" (más cumpleaños y última visita). Variables `{cupon}`, `{usos}`, `{vence}`. El recordatorio de última
+  visita no se manda a cupones usados o vencidos.
+- `ENROLL_IP_LIMIT_MAX` (variable de entorno, default 60 = igual que antes) solo se sube en el `docker-compose.yml` local para que una
+  corrida e2e no choque con el límite. El cluster no lo define.

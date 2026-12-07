@@ -63,8 +63,18 @@ export const CASHBACK_NOTIFICATIONS: LoyaltyNotifications = {
   redeem: { enabled: true, message: 'Usaste {monto} de tu saldo. Te quedan {saldo}.' },
 }
 
+/** Coupon: only `redeem` (the coupon was used) has a meaning among the counter notices. */
+export const COUPON_NOTIFICATIONS: LoyaltyNotifications = {
+  earn: { enabled: false, message: 'Sin uso en cupones.' },
+  prize: { enabled: false, message: 'Sin uso en cupones.' },
+  redeem: { enabled: true, message: '¡Gracias por usar tu cupón: {cupon}!' },
+  birthday: { enabled: false, message: '¡Feliz cumpleaños, {nombre}! En {negocio} te esperamos para celebrarte.' },
+  inactive: { enabled: false, days: 30, message: '{nombre}, todavía tienes tu cupón: {cupon}. ¡Te esperamos!' },
+}
+
 /** Default notification texts of a card type. */
 export function defaultNotificationsFor(cardType?: string | null): LoyaltyNotifications {
+  if (cardType === 'coupon') return COUPON_NOTIFICATIONS
   if (cardType === 'cashback') return CASHBACK_NOTIFICATIONS
   return isMoneyType(cardType) ? GIFT_NOTIFICATIONS : DEFAULT_NOTIFICATIONS
 }
@@ -86,7 +96,17 @@ export const MONEY_NOTIFICATION_VARIABLES = [
   { key: '{monto}', help: 'lo que se cargó o se usó, ej. "$50.00"' },
 ] as const
 
+/** Variables of coupon cards. */
+export const COUPON_NOTIFICATION_VARIABLES = [
+  { key: '{nombre}', help: 'nombre del cliente' },
+  { key: '{negocio}', help: 'nombre de tu negocio' },
+  { key: '{cupon}', help: 'lo que da el cupón, ej. "2x1 en cafés"' },
+  { key: '{usos}', help: 'usos que le quedan, ej. "1 uso"' },
+  { key: '{vence}', help: 'fecha de vencimiento, ej. "31 dic 2026"' },
+] as const
+
 export function notificationVariablesFor(cardType?: string | null) {
+  if (cardType === 'coupon') return COUPON_NOTIFICATION_VARIABLES
   return isMoneyType(cardType) ? MONEY_NOTIFICATION_VARIABLES : NOTIFICATION_VARIABLES
 }
 
@@ -122,6 +142,10 @@ export interface NotificationContext {
   cardType?: CardType | string | null
   balanceCents?: number
   amountCents?: number
+  /** Coupon cards: what the coupon gives, uses left and the expiry already formatted ("31 dic 2026"). */
+  couponDescription?: string
+  usesLeft?: number | null
+  expiresText?: string | null
 }
 
 /**
@@ -152,6 +176,15 @@ export function displayFirstName(fullName: string): string {
 
 /** Replace the {variables} of a message with the card's data. Unknown {words} stay as typed. */
 export function renderNotification(template: string, ctx: NotificationContext): string {
+  if (cardTypeOf(ctx.cardType) === 'coupon') {
+    const n = ctx.usesLeft ?? 0
+    const coupon: Record<string, string> = {
+      nombre: displayFirstName(ctx.customerName), negocio: ctx.businessName, cupon: ctx.couponDescription ?? 'tu cupón',
+      usos: n === 1 ? '1 uso' : `${n} usos`, vence: ctx.expiresText ?? 'sin fecha de vencimiento',
+      progreso: '', faltan: '', premio: ctx.couponDescription ?? 'tu cupón', saldo: '', monto: '',
+    }
+    return template.replace(/\{(\w+)\}/g, (m, k: string) => (k in coupon ? coupon[k] : m)).replace(/\s{2,}/g, ' ').trim()
+  }
   if (isMoneyType(cardTypeOf(ctx.cardType))) {
     const saldo = formatMoney(ctx.balanceCents ?? 0)
     const money: Record<string, string> = {

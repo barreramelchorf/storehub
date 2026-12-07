@@ -19,7 +19,7 @@ import { db, loyaltyPrograms, loyaltyCards, loyaltyTransactions, loyaltyCampaign
 import { eq, and, sql, gt, isNull, inArray, desc } from 'drizzle-orm'
 import crypto from 'node:crypto'
 import { HANDOFF_TTL_MS, handoffStatus, handoffBlockedReason } from '../lib/loyalty/card-handoff.js'
-import { loyaltyProgramSchema, loyaltyScanSchema, loyaltyRedeemSchema, loyaltyAdjustSchema, loyaltyCampaignSchema, normalizeMxPhone, normalizeMemberCode, cardTypeOf, isMoneyType, giftConfigOf, cashbackConfigOf, loyaltyVoidSchema, formatMoney } from '@storehub/schemas'
+import { loyaltyProgramSchema, loyaltyScanSchema, loyaltyRedeemSchema, loyaltyAdjustSchema, loyaltyCampaignSchema, normalizeMxPhone, normalizeMemberCode, cardTypeOf, isMoneyType, giftConfigOf, cashbackConfigOf, couponConfigOf, couponState, loyaltyVoidSchema, formatMoney } from '@storehub/schemas'
 import { adjustBalance } from '../lib/loyalty/movements.js'
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission } from '../middleware/permissions.js'
@@ -265,7 +265,7 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
         eq(c.status, 'active'),
         sql`right(regexp_replace(coalesce(${c.customerPhone}, ''), '[^0-9]', '', 'g'), 10) = ${normalized}`,
       ),
-      columns: { id: true, customerName: true, points: true, balanceCents: true },
+      columns: { id: true, customerName: true, points: true, balanceCents: true, usesLeft: true, expiresAt: true },
       with: { program: { columns: { id: true, name: true, cardType: true } } },
       limit: 10,
     })
@@ -534,7 +534,8 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
             programName: program.name,
             needsInput: true,
             canSpend: parsed.data.via === 'qr' && !isUuid && !!code,
-            config: cardTypeOf(program.cardType) === 'cashback' ? cashbackConfigOf(program.typeConfig) : giftConfigOf(program.typeConfig),
+            config: cardTypeOf(program.cardType) === 'cashback' ? cashbackConfigOf(program.typeConfig) : cardTypeOf(program.cardType) === 'coupon' ? couponConfigOf(program.typeConfig) : giftConfigOf(program.typeConfig),
+            ...(cardTypeOf(program.cardType) === 'coupon' ? { couponState: couponState(card, now) } : {}),
             recent: recent ?? null,
           },
         }

@@ -10,7 +10,7 @@
  */
 import { db, loyaltyNoticeLog } from '@storehub/db'
 import { sql, eq, and } from 'drizzle-orm'
-import { resolveNotifications, resolveNoticeSendHour, renderNotification, cardTypeOf } from '@storehub/schemas'
+import { resolveNotifications, resolveNoticeSendHour, renderNotification, cardTypeOf, couponConfigOf, formatShortDate } from '@storehub/schemas'
 import { localNow, birthdayMonthDaysToday, birthdayPeriod, isBirthdayToday, isSendTime, type NoticeKind } from './scheduled-notices-logic.js'
 import { sendCardUpdate } from './push-dispatcher.js'
 import { getGoogleConfig } from './config.js'
@@ -27,7 +27,7 @@ export const NOTICE_TIME_ZONE = process.env.BUSINESS_TIMEZONE ?? 'America/Mexico
 export interface NoticeJob { logId: string }
 type Log = (msg: string, extra?: Record<string, unknown>) => void
 
-interface ProgramRow { id: string; tenant_id: string; notifications: unknown }
+interface ProgramRow { id: string; tenant_id: string; notifications: unknown; card_type: string }
 
 /** Insert the log row (status by installation) unless the card already has one for this period. */
 async function record(p: ProgramRow, cardId: string, kind: NoticeKind, period: string, installed: boolean): Promise<string | null> {
@@ -43,13 +43,13 @@ export async function runNoticesTick(opts: { enqueue: (job: NoticeJob) => Promis
   const log: Log = opts.log ?? (() => {})
   const local = localNow(now, NOTICE_TIME_ZONE)
   const programs = (await db.execute(sql`
-    select p.id, p.tenant_id, p.notifications
+    select p.id, p.tenant_id, p.notifications, p.card_type
     from loyalty_programs p join tenants t on t.id = p.tenant_id
     where p.active and coalesce(t.config->'modules'->>'loyalty', 'false') = 'true'`)) as unknown as ProgramRow[]
   const totals = { programs: 0, queued: 0, skipped: 0 }
 
   for (const p of programs) {
-    const settings = resolveNotifications(p.notifications)
+    const settings = resolveNotifications(p.notifications, p.card_type)
     if (!settings.birthday.enabled && !settings.inactive.enabled) continue
     if (!isSendTime(local, resolveNoticeSendHour(p.notifications))) continue
     totals.programs++
@@ -71,6 +71,8 @@ export async function runNoticesTick(opts: { enqueue: (job: NoticeJob) => Promis
 
     if (settings.inactive.enabled) {
       // Period = local date of the last visit (enrollment if they never came): a new absence, a new period.
+      // Coupons: only while the coupon can still be used ("todavía tienes tu cupón" to a used or expired one is wrong).
+      const usable = p.card_type === 'coupon' ? sql`and coalesce(c.uses_left, 0) > 0 and (c.expires_at is null or c.expires_at > (now() at time zone 'UTC'))` : sql``
       const rows = (await db.execute(sql`
         select c.id, c.birth_date::text as birth_date,
           ${reachable()} as installed,
@@ -78,6 +80,7 @@ export async function runNoticesTick(opts: { enqueue: (job: NoticeJob) => Promis
         from loyalty_cards c
         where c.program_id = ${p.id} and c.status = 'active' and c.demo_expires_at is null
           and coalesce(c.last_scan_at, c.created_at) <= (now() at time zone 'UTC') - make_interval(days => ${settings.inactive.days})
+          ${usable}
           and not exists (
             select 1 from loyalty_notice_log l where l.card_id = c.id and l.kind = 'inactive'
               and l.period = to_char((coalesce(c.last_scan_at, c.created_at) at time zone 'UTC') at time zone ${NOTICE_TIME_ZONE}, 'YYYY-MM-DD'))`)) as unknown as Array<{ id: string; birth_date: string | null; installed: boolean; period: string }>
@@ -113,6 +116,7 @@ export async function deliverNotice(job: NoticeJob, opts: { isLastAttempt?: bool
       customerName: card.customerName, businessName: tenant?.name ?? program.name, points: card.points,
       rewardThreshold: program.rewardThreshold, rewardDescription: program.rewardDescription,
       cardType: cardTypeOf(program.cardType), balanceCents: card.balanceCents,
+      ...(cardTypeOf(program.cardType) === 'coupon' ? { couponDescription: couponConfigOf(program.typeConfig).description, usesLeft: card.usesLeft, expiresText: card.expiresAt ? formatShortDate(card.expiresAt, NOTICE_TIME_ZONE) : null } : {}),
     })
     await sendCardUpdate(card.id, undefined, { noticeText: text })
     await db.update(loyaltyNoticeLog).set({ status: 'sent', message: text, sentAt: sql`now()` })

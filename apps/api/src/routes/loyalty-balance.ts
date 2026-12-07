@@ -1,11 +1,12 @@
 /**
  * Money operations of gift cards (.kiro/specs/loyalty-card-types.md). Tenant-scoped, JWT + permissions.
- *  - POST /api/admin/loyalty/operate                  loyalty.scan    gift: spend the balance; cashback: register a purchase
+ *  - POST /api/admin/loyalty/operate                  loyalty.scan    gift: spend the balance; cashback: register a purchase;
+ *                                                                     coupon: use the coupon
  *                                                                     (only with the QR's member code)
  *  - POST /api/admin/loyalty/gift-cards               loyalty.manage  sell a gift card (creates the card with its balance)
  *  - POST /api/admin/loyalty/cards/:id/topup          loyalty.manage  reload
  *  - POST /api/admin/loyalty/cards/:id/balance-adjust loyalty.manage  manual correction (never leaves a negative balance)
- *  - POST /api/admin/loyalty/movements/:id/reverse    loyalty.manage  undo one load or spend
+ *  - POST /api/admin/loyalty/movements/:id/reverse    loyalty.manage  undo one load, cashback, spend or coupon use
  *
  * Every operation: one transaction with the card row locked (two cashiers at once are serialized), the movement and
  * the audit entry written by lib/loyalty/movements.ts, and an idempotency key (`requestId`, unique index) so a retry or
@@ -18,11 +19,11 @@ import { and, eq } from 'drizzle-orm'
 import {
   loyaltyOperateSchema, loyaltyGiftIssueSchema, loyaltyTopUpSchema, loyaltyReverseSchema, loyaltyBalanceAdjustSchema,
   normalizeMemberCode, normalizeMxPhone, parseMoneyToCents, parseSignedMoneyToCents, amountProblem, giftConfigOf, cashbackConfigOf, cashbackOutcome, maxOperationOf,
-  cardTypeOf, formatMoney, formatPercentBp, MAX_MONEY_BALANCE_CENTS, type CardType,
+  cardTypeOf, formatMoney, formatPercentBp, MAX_MONEY_BALANCE_CENTS, couponConfigOf, formatShortDate, type CardType,
 } from '@storehub/schemas'
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission } from '../middleware/permissions.js'
-import { loadBalance, spendBalance, adjustBalance, reverseMovement, type MoneyFailure } from '../lib/loyalty/movements.js'
+import { loadBalance, spendBalance, adjustBalance, reverseMovement, redeemCoupon, reverseCouponUse, type MoneyFailure, type CouponFailure } from '../lib/loyalty/movements.js'
 import { scanCardView } from '../lib/loyalty/card-view.js'
 import { generateMemberCode } from '../lib/loyalty/card-visuals.js'
 import { pushDispatcher } from '../lib/loyalty/push-dispatcher.js'
@@ -32,7 +33,11 @@ type Out = { status: number; body: Record<string, unknown>; cardId?: string; amo
 
 const isPgCode = (e: any, code: string) => e?.code === code || e?.cause?.code === code
 
-const FAILURES: Record<MoneyFailure, string> = {
+const TZ = process.env.BUSINESS_TIMEZONE ?? 'America/Mexico_City'
+
+const FAILURES: Record<MoneyFailure | CouponFailure, string> = {
+  used: 'Este cupón ya se usó.',
+  expired: 'Este cupón ya venció.',
   insufficient: 'El saldo no alcanza para esta operación.',
   over_max: `El saldo de una tarjeta no puede pasar de ${formatMoney(MAX_MONEY_BALANCE_CENTS)}.`,
   invalid: 'Monto inválido.',
@@ -88,6 +93,7 @@ export async function loyaltyBalanceRoutes(app: FastifyInstance) {
     const tenantId = request.tenant.id
     const code = normalizeMemberCode(parsed.data.code)!
     const { requestId, op } = parsed.data
+    if (op === 'coupon') return useCoupon(request, reply, tenantId, code, requestId)
     const cents = parseMoneyToCents(parsed.data.amount)
     if (cents === null || cents <= 0) return reply.code(400).send({ error: amountProblem(cents, 0) ?? 'Monto inválido' })
     const useCents = parsed.data.useBalance === undefined || parsed.data.useBalance === '' ? 0 : parseMoneyToCents(parsed.data.useBalance)
@@ -194,6 +200,52 @@ export async function loyaltyBalanceRoutes(app: FastifyInstance) {
     if (out.cardId) pushDispatcher.updateCard(out.cardId, undefined, out.kind === 'earned' ? { earned: true, amountCents: out.amountCents } : { redeemed: true, amountCents: out.amountCents })
     return reply.code(out.status).send(out.body)
   })
+
+  // ─── Coupon: use it (cashier, QR only) ─────────────────────────────────────
+  // One use per call. The lock serializes two cashiers; the requestId makes a retry answer with the first use. A second
+  // scan of a single-use coupon after it was used gets "Este cupón ya se usó." (a new requestId is a new attempt).
+  async function useCoupon(request: any, reply: any, tenantId: string, code: string, requestId: string) {
+    const replay = async () => {
+      const prev = await earlier(tenantId, requestId)
+      if (!prev) return null
+      if (prev.type !== 'coupon_use') return { status: 409, body: { error: 'Esta operación ya se registró con otros datos. Vuelve a escanear la tarjeta.' } }
+      const body = await replayBody(tenantId, prev)
+      return body ? { status: 200, body: { ...body, operation: { type: 'coupon', usesLeft: prev.balanceAfter } } } : null
+    }
+    const first = await replay()
+    if (first) return reply.code(first.status).send(first.body)
+    let out: Out
+    try {
+      out = await db.transaction(async (tx) => {
+        const [card] = await tx.select().from(loyaltyCards)
+          .where(and(eq(loyaltyCards.memberCode, code), eq(loyaltyCards.tenantId, tenantId))).for('update')
+        if (!card) return { status: 404, body: { error: 'Tarjeta no encontrada' } }
+        if (await usedInTx(tx, tenantId, requestId)) return { status: 0, body: {}, duplicate: true }
+        const g = await moneyProgramFor(tx, card, ['coupon'])
+        if (!g.program) return { status: 409, body: { error: g.error } }
+        const cfg = couponConfigOf(g.program.typeConfig)
+        const done = await redeemCoupon(tx, card, { userId: request.user.id, requestId, description: cfg.description })
+        if (!done.ok) {
+          const when = done.reason === 'expired' && card.expiresAt ? ` (el ${formatShortDate(card.expiresAt, TZ)})` : ''
+          return { status: 409, body: { error: `${FAILURES[done.reason].replace(/\.$/, '')}${when}.`, card: scanCardView(card) } }
+        }
+        return { status: 200, cardId: card.id, kind: 'redeemed' as const, body: { card: scanCardView(done.updated), operation: { type: 'coupon', usesLeft: done.updated.usesLeft }, replay: false } }
+      })
+    } catch (e) {
+      if (isPgCode(e, '23505')) {
+        const same = await replay()
+        if (same) return reply.code(same.status).send(same.body)
+      }
+      throw e
+    }
+    if (out.duplicate) {
+      const same = await replay()
+      if (same) return reply.code(same.status).send(same.body)
+      return reply.code(409).send({ error: 'Esta operación ya se registró. Vuelve a escanear la tarjeta.' })
+    }
+    if (out.cardId) pushDispatcher.updateCard(out.cardId, undefined, { redeemed: true, couponUsed: true })
+    return reply.code(out.status).send(out.body)
+  }
 
   // ─── Sell a gift card (staff) ────────────────────────────────────────────
   app.post('/api/admin/loyalty/gift-cards', { preHandler: requirePermission('loyalty.manage') }, async (request, reply) => {
@@ -344,6 +396,11 @@ export async function loyaltyBalanceRoutes(app: FastifyInstance) {
         const [card] = await tx.select().from(loyaltyCards).where(and(eq(loyaltyCards.id, original.cardId), eq(loyaltyCards.tenantId, tenantId))).for('update')
         if (!card) return { status: 404, body: { error: 'Tarjeta no encontrada' } }
         if (card.status === 'voided') return { status: 409, body: { error: 'La tarjeta está anulada; ya no se puede corregir.' } }
+        if (original.type === 'coupon_use') {
+          const back = await reverseCouponUse(tx, card, original, { userId: request.user.id, note: parsed.data.note })
+          if (!back.ok) return { status: 409, body: { error: back.reason === 'expired' ? 'El cupón ya venció; no se puede devolver el uso.' : FAILURES[back.reason] } }
+          return { status: 200, cardId: card.id, body: { card: scanCardView(back.updated), shortfallCents: 0 } }
+        }
         const done = await reverseMovement(tx, card, original, { userId: request.user.id, note: parsed.data.note })
         if (!done.ok) return { status: 409, body: { error: FAILURES[done.reason] } }
         return { status: 200, cardId: card.id, body: { card: scanCardView(done.updated), shortfallCents: done.shortfallCents } }

@@ -24,6 +24,7 @@ interface RecoverResult {
   points: number
   cardType?: string
   balanceCents?: number
+  coupon?: { description: string; usesLeft: number; state: 'available' | 'used' | 'expired'; expiresText: string | null }
   appleUrl: string | null
   googleUrl: string | null
 }
@@ -163,7 +164,17 @@ export function LoyaltyRecoverClient({ slug, token, walletPendingMs }: { slug: s
       <div className="text-4xl mb-3">🎉</div>
       <h2 className="text-xl font-bold text-gray-800">¡Listo, {result.customerName.split(' ')[0]}!</h2>
       <p className="text-gray-500 mt-1 mb-1">{publicCardCopy(result.cardType).recovered}</p>
-      <p className="text-2xl font-bold text-gray-900 mb-6">{isMoneyType(result.cardType) ? formatMoney(result.balanceCents ?? 0) : `${result.points} pts`}</p>
+      {result.coupon ? (
+        <div className="mb-6">
+          <p className="text-2xl font-bold text-gray-900">{result.coupon.description}</p>
+          <p className="text-sm text-gray-500 mt-1">
+            {result.coupon.state === 'used' ? 'Este cupón ya se usó.' : result.coupon.state === 'expired' ? 'Este cupón ya venció.'
+              : result.coupon.expiresText ? `Úsalo antes del ${result.coupon.expiresText}.` : 'Disponible.'}
+          </p>
+        </div>
+      ) : (
+        <p className="text-2xl font-bold text-gray-900 mb-6">{isMoneyType(result.cardType) ? formatMoney(result.balanceCents ?? 0) : `${result.points} pts`}</p>
+      )}
 
       <WalletButtons appleUrl={result.appleUrl} googleUrl={result.googleUrl} pendingMs={walletPendingMs} />
 

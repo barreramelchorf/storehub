@@ -5,7 +5,9 @@
 import { db } from '@storehub/db'
 import type { PassData, PassBranding } from './pass-data.js'
 import { isRedactedDemoCard } from './demo-logic.js'
-import { earnedPrizeNow, resolveNotifications, renderNotification, cardTypeOf, cashbackConfigOf } from '@storehub/schemas'
+import { earnedPrizeNow, resolveNotifications, renderNotification, cardTypeOf, cashbackConfigOf, couponConfigOf, couponState, formatShortDate } from '@storehub/schemas'
+
+const TZ = process.env.BUSINESS_TIMEZONE ?? 'America/Mexico_City'
 
 export interface CardRow {
   id: string
@@ -89,7 +91,7 @@ export async function buildPassData(card: CardRow, offer?: string | null, extra:
   // status, to mark the pass as voided when the card was revoked.
   const fullCard = await db.query.loyaltyCards.findFirst({
     where: (c, { eq }) => eq(c.id, card.id),
-    columns: { currentOffer: true, status: true, lastNotice: true, demoExpiresAt: true, balanceCents: true },
+    columns: { currentOffer: true, status: true, lastNotice: true, demoExpiresAt: true, balanceCents: true, usesLeft: true, expiresAt: true },
   })
   const resolvedOffer = offer !== undefined ? offer : (fullCard?.currentOffer ?? null)
 
@@ -112,11 +114,17 @@ export async function buildPassData(card: CardRow, offer?: string | null, extra:
   // Notification texts (program settings, with the card's data filled in).
   const cardType = cardTypeOf(program.cardType)
   const balanceCents = fullCard?.balanceCents ?? 0
+  const couponCfg = cardType === 'coupon' ? couponConfigOf(program.typeConfig) : null
+  const coupon = couponCfg ? {
+    description: couponCfg.description, usesLeft: fullCard?.usesLeft ?? 0, totalUses: couponCfg.uses, expiresAt: fullCard?.expiresAt ?? null,
+    state: couponState({ usesLeft: fullCard?.usesLeft ?? 0, expiresAt: fullCard?.expiresAt ?? null }),
+  } : undefined
   const settings = resolveNotifications(program.notifications, cardType)
   const ctx = {
     customerName: card.customerName, businessName, points: card.points,
     rewardThreshold: program.rewardThreshold, rewardDescription: program.rewardDescription,
     cardType, balanceCents, amountCents: extra.amountCents,
+    ...(coupon ? { couponDescription: coupon.description, usesLeft: coupon.usesLeft, expiresText: coupon.expiresAt ? formatShortDate(coupon.expiresAt, TZ) : null } : {}),
   }
   const notices = {
     earn: settings.earn.enabled ? renderNotification(settings.earn.message, ctx) : null,
@@ -136,12 +144,14 @@ export async function buildPassData(card: CardRow, offer?: string | null, extra:
     cardType,
     balanceCents,
     ...(cardType === 'cashback' ? { cashbackPercentBp: cashbackConfigOf(program.typeConfig).percentBp } : {}),
+    ...(coupon ? { coupon } : {}),
     rewardThreshold: program.rewardThreshold,
     rewardDescription: program.rewardDescription,
     offer: redacted ? null : resolvedOffer,
     customerName: redacted ? '' : card.customerName,
     ...(redacted ? { redacted: true } : {}),
-    voided: fullCard?.status === 'voided' || fullCard?.status === 'blocked',
+    // A coupon with no use left is void on the phone too (Apple shows it as void, Google moves it to expired passes).
+    voided: fullCard?.status === 'voided' || fullCard?.status === 'blocked' || coupon?.state === 'used',
     lastMovement,
     notices: redacted ? { earn: null, prize: null, redeem: null } : notices,
     lastNotice: redacted ? null : (fullCard?.lastNotice ?? null),

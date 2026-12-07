@@ -39,8 +39,12 @@ export const LOGIN_IP_LIMIT = { max: 30, windowMs: 15 * 60_000 } as const
 /** Money operations at the counter (spend balance) per client IP: the shop's cashiers share one, so it is roomy. */
 export const OPERATE_LIMIT = { max: 120, timeWindow: '1 minute' } as const
 
-/** Public card enrollment per client IP (a shop's WiFi shares one IP: keep it roomy). */
-export const ENROLL_IP_LIMIT = { max: 60, timeWindow: '1 hour' } as const
+/**
+ * Public card enrollment per client IP (a shop's WiFi shares one IP: keep it roomy). 60 by default; ENROLL_IP_LIMIT_MAX
+ * overrides it (local Docker Compose raises it so one e2e run, all from localhost, does not hit it). Not set in the cluster.
+ */
+const enrollMax = Number(process.env.ENROLL_IP_LIMIT_MAX)
+export const ENROLL_IP_LIMIT = { max: Number.isInteger(enrollMax) && enrollMax > 0 ? enrollMax : 60, timeWindow: '1 hour' } as const
 
 /** Logo uploads by the admin panel (each one is decoded and re-encoded by sharp). */
 export const LOGO_UPLOAD_LIMIT = { max: 60, timeWindow: '10 minutes' } as const
