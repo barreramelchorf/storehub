@@ -240,10 +240,14 @@ describe('gastar saldo', () => {
     await sql`update loyalty_cards set status = 'voided' where id = ${id}`
     expect((await spend(c, 10)).body.error).toBe('Tarjeta anulada')
     await sql`update loyalty_cards set status = 'active' where id = ${id}`
+    // D11: a deactivated program still lets the customer spend; it stops sales and reloads.
     await sql`update loyalty_programs set active = false where id = ${giftId}`
-    expect((await spend(c, 10)).body.error).toBe('Programa inactivo')
+    expect((await spend(c, 10)).status).toBe(200)
+    expect((await admin().post(`/api/admin/loyalty/cards/${id}/topup`, { requestId: randomUUID(), amount: 10 })).body.error).toBe('Programa inactivo')
+    expect((await admin().post('/api/admin/loyalty/gift-cards', { programId: giftId, requestId: randomUUID(), amount: 10 })).body.error).toBe('Programa inactivo')
     await sql`update loyalty_programs set active = true where id = ${giftId}`
     expect((await spend(c, 10)).status).toBe(200)
+    expect(await balance(id)).toBe(8000)
   })
   it('otra tienda no puede gastar ni ver una tarjeta de esta', async () => {
     const { id } = await sell(100)

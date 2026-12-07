@@ -1,4 +1,4 @@
-import { pgTable, uuid, text, boolean, integer, numeric, jsonb, timestamp, date, pgEnum, unique, index, uniqueIndex } from 'drizzle-orm/pg-core'
+import { pgTable, uuid, text, boolean, integer, numeric, jsonb, timestamp, date, pgEnum, unique, index, uniqueIndex, primaryKey } from 'drizzle-orm/pg-core'
 import { relations, sql } from 'drizzle-orm'
 
 // Enums
@@ -457,6 +457,31 @@ export const loyaltyNoticeLog = pgTable('loyalty_notice_log', {
 }, (t) => [
   uniqueIndex('loyalty_notice_log_card_kind_period').on(t.cardId, t.kind, t.period),
   index('loyalty_notice_log_program_created').on(t.programId, t.createdAt),
+])
+
+// "Vencer el saldo de tarjetas ya entregadas" (part 5, migration 0043): each application and the cards it changed, with the
+// expiry each had before, so a cancel restores exactly those cards.
+export const loyaltyExpiryApplications = pgTable('loyalty_expiry_applications', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id, { onDelete: 'cascade' }),
+  programId: uuid('program_id').notNull().references(() => loyaltyPrograms.id, { onDelete: 'cascade' }),
+  expiryDate: date('expiry_date').notNull(),
+  expiresAt: timestamp('expires_at').notNull(),
+  underResponsibility: boolean('under_responsibility').notNull().default(false),
+  createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at').notNull().defaultNow(),
+  cancelledAt: timestamp('cancelled_at'),
+  cancelledBy: uuid('cancelled_by').references(() => users.id, { onDelete: 'set null' }),
+}, (t) => [
+  uniqueIndex('loyalty_expiry_applications_live').on(t.programId, t.expiryDate).where(sql`${t.cancelledAt} IS NULL`),
+])
+
+export const loyaltyExpiryApplicationCards = pgTable('loyalty_expiry_application_cards', {
+  applicationId: uuid('application_id').notNull().references(() => loyaltyExpiryApplications.id, { onDelete: 'cascade' }),
+  cardId: uuid('card_id').notNull().references(() => loyaltyCards.id, { onDelete: 'cascade' }),
+  previousExpiresAt: timestamp('previous_expires_at'),
+}, (t) => [
+  primaryKey({ columns: [t.applicationId, t.cardId] }),
 ])
 
 export const loyaltyRecoveryTokens = pgTable('loyalty_recovery_tokens', {

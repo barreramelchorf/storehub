@@ -7,6 +7,10 @@ import type { QueueDefinition } from './queue.js'
 export const JOBS = {
   noticesTick: 'loyalty-notices-tick',
   noticeSend: 'loyalty-notice-send',
+  // Notices of the kinds added with the card types (expiring, expiry_applied, expiry_cancelled). A separate queue so a
+  // worker from before them (during a rolling deploy) never takes one and marks it failed: they wait for the new worker.
+  // Sent with the notice log id as the job id, so queueing the same pending notice twice creates one job.
+  expiryNoticeSend: 'loyalty-expiry-notice-send',
   // Campaign broadcast. Long-running: heartbeat 60 s, so a worker that dies (deploy, OOM) frees the job within about
   // a minute and the retry resumes after the campaign's cursor (no customer is notified twice, except at most the
   // batch that was in flight). expire 6 h bounds a stuck send.
@@ -22,6 +26,7 @@ export const JOBS = {
 export const QUEUES: QueueDefinition[] = [
   { name: JOBS.noticesTick, retryLimit: 0 },
   { name: JOBS.noticeSend, retryLimit: 3, retryDelaySeconds: 60 },
+  { name: JOBS.expiryNoticeSend, retryLimit: 3, retryDelaySeconds: 60 },
   { name: JOBS.campaignSend, retryLimit: 10, retryDelaySeconds: 15, heartbeatSeconds: 60, expireInSeconds: 6 * 3600 },
   { name: JOBS.programRefresh, retryLimit: 3, retryDelaySeconds: 30, heartbeatSeconds: 60, expireInSeconds: 3600 },
   { name: JOBS.googleReconcile, retryLimit: 0, heartbeatSeconds: 60, expireInSeconds: 3600 },

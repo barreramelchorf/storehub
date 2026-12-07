@@ -152,11 +152,18 @@ export function cashbackOutcome(cfg: Pick<CashbackConfig, 'percentBp' | 'minPurc
 // ─── Coupon ───────────────────────────────────────────────────────────────
 
 const YMD = /^\d{4}-\d{2}-\d{2}$/
+/** A real calendar day as YYYY-MM-DD ("2027-02-31" is not: Date would roll it over to March). */
+export function isCalendarYmd(s: unknown): s is string {
+  if (typeof s !== 'string' || !YMD.test(s)) return false
+  const [y, m, d] = s.split('-').map(Number)
+  const t = new Date(Date.UTC(y, m - 1, d))
+  return t.getUTCFullYear() === y && t.getUTCMonth() === m - 1 && t.getUTCDate() === d
+}
 /** Validity of a coupon or discount card: none, N days after it is issued, or until a fixed last day (store time). */
 export const validitySchema = z.discriminatedUnion('mode', [
   z.object({ mode: z.literal('none') }),
   z.object({ mode: z.literal('days'), days: z.number().int().min(1).max(3650) }),
-  z.object({ mode: z.literal('until'), until: z.string().regex(YMD, 'Fecha inválida') }),
+  z.object({ mode: z.literal('until'), until: z.string().refine(isCalendarYmd, 'Fecha inválida') }),
 ])
 export type Validity = z.infer<typeof validitySchema>
 
@@ -348,7 +355,7 @@ export const EXPIRY_NOTICE_MIN_DAYS = 30
  * Returns the Spanish problem, or null when the date can be used.
  */
 export function expiryApplyProblem(ymd: string, now: Date, timeZone: string, underResponsibility: boolean): string | null {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd) || Number.isNaN(Date.parse(`${ymd}T00:00:00Z`))) return 'Elige una fecha válida.'
+  if (!isCalendarYmd(ymd)) return 'Elige una fecha válida.'
   const today = businessYmd(now, timeZone)
   if (ymd <= today) return 'La fecha debe ser a partir de mañana: el saldo nunca vence de inmediato.'
   if (!underResponsibility && ymd < addDaysYmd(today, EXPIRY_NOTICE_MIN_DAYS)) {

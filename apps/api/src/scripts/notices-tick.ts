@@ -8,7 +8,7 @@ import { runNoticesTick, deliverNotice, type NoticeJob } from '../lib/loyalty/sc
 import { sweepExpiredBalances } from '../lib/loyalty/balance-expiry.js'
 
 // Same order as the worker's tick: expire due balances, then the notices.
-const expired = await sweepExpiredBalances()
+const expired = await sweepExpiredBalances().catch((err) => { console.error('sweep failed', err); return -1 })
 
 const due: NoticeJob[] = []
 const totals = await runNoticesTick({ enqueue: async (job) => { due.push(job) } })

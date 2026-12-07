@@ -11,7 +11,8 @@ export interface JobHandlerContext { retryCount: number; retryLimit: number }
 export interface JobQueue {
   start(queues: QueueDefinition[]): Promise<void>
   stop(): Promise<void>
-  send<T extends object>(name: string, data: T): Promise<void>
+  /** `id`: a fixed job id; sending again while that job exists is ignored (pg-boss keeps one job per id). */
+  send<T extends object>(name: string, data: T, opts?: { id?: string }): Promise<void>
   schedule(name: string, cron: string): Promise<void>
   work<T extends object>(name: string, handler: (data: T, ctx: JobHandlerContext) => Promise<void>): Promise<void>
 }
@@ -42,7 +43,7 @@ export function createPgBossQueue(opts: { connectionString: string; onError?: (e
       }
     },
     async stop() { await boss.stop({ graceful: true }) },
-    async send(name, data) { await boss.send(name, data) },
+    async send(name, data, o) { await boss.send(name, data, o?.id ? { id: o.id } : undefined) },
     async schedule(name, cron) { await boss.schedule(name, cron, null, { tz: 'UTC' }) },
     async work(name, handler) {
       await boss.work(name, async (jobs: Array<{ data: unknown; retryCount: number }>) => {
