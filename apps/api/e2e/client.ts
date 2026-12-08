@@ -29,6 +29,7 @@ export interface CallOptions {
 export interface ApiResult<T = any> {
   status: number
   body: T
+  headers: Headers
 }
 
 export async function call<T = any>(method: string, path: string, opts: CallOptions = {}): Promise<ApiResult<T>> {
@@ -44,7 +45,7 @@ export async function call<T = any>(method: string, path: string, opts: CallOpti
   const text = await res.text()
   let parsed: any = text
   try { parsed = text ? JSON.parse(text) : null } catch { /* keep text */ }
-  return { status: res.status, body: parsed }
+  return { status: res.status, body: parsed, headers: res.headers }
 }
 
 export interface World {

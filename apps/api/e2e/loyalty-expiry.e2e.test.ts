@@ -33,13 +33,13 @@ const giftRules = (over: Record<string, unknown> = {}) => ({ maxOperationCents: 
 const setGift = (over: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) => admin().put(`/api/admin/loyalty/programs/${giftId}`, { name: 'Regalo vence E2E', typeConfig: giftRules(over), ...extra })
 
 beforeAll(async () => {
-  expect((await platform(world().a.id, { multiProgramEnabled: true })).status).toBe(200)
+  expect((await platform(world().a.id, { multiProgramEnabled: true, cardTypesEnabled: true })).status).toBe(200)
   giftId = (await admin().post('/api/admin/loyalty/programs', { name: 'Regalo vence E2E', cardType: 'gift' })).body.id
   cbId = (await admin().post('/api/admin/loyalty/programs', { name: 'Cashback vence E2E', cardType: 'cashback', typeConfig: { percentBp: 1000, expiresMonths: 6 } })).body.id
 })
 afterAll(async () => {
   for (const id of [giftId, cbId]) if (id) await sql`delete from loyalty_programs where id = ${id}`
-  await platform(world().a.id, { multiProgramEnabled: false })
+  await platform(world().a.id, { multiProgramEnabled: false, cardTypesEnabled: false })
   await sql.end()
 })
 

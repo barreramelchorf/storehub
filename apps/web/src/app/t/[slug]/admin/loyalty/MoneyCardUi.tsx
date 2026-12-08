@@ -9,7 +9,7 @@
 import { useState, type ReactNode } from 'react'
 import { api } from '@/lib/api'
 import { useConfirmDialog } from '@/components/ConfirmDialog'
-import { formatMoney, parseMoneyToCents, parseSignedMoneyToCents, amountProblem, cashbackOutcome, formatPercentBp, formatShortDate, DEFAULT_GIFT_MAX_OPERATION_CENTS, DEFAULT_CASHBACK_MAX_OPERATION_CENTS } from '@storehub/schemas'
+import { formatMoney, parseMoneyToCents, parseSignedMoneyToCents, amountProblem, cashbackOutcome, formatPercentBp, formatShortDate, DEFAULT_GIFT_MAX_OPERATION_CENTS, DEFAULT_CASHBACK_MAX_OPERATION_CENTS, GIFT_SPEND_ONLY, CASHBACK_SPEND_ONLY } from '@storehub/schemas'
 
 /** Shown wherever money enters or leaves a gift card (decision D5: the cash drawer is not connected yet). */
 export const CASH_NOTICE = 'El dinero de las tarjetas de regalo no aparece en el corte de caja ni en los reportes de ventas. Si cobras una recarga en efectivo, llévala aparte.'
@@ -60,7 +60,7 @@ function MoneyField({ label, value, onChange, hint, signed, autoFocus }: { label
 /** Balance and "Usar saldo" for a scanned gift card. Spending needs the code read from the QR (never a phone lookup). */
 export function GiftScanPanel({ token, result, scannedCode, onUpdated }: {
   token: string
-  result: { card: { customerName: string; balanceCents: number; status: string; expiresAt?: string | null }; canSpend: boolean; programName?: string; config?: { maxOperationCents?: number } }
+  result: { card: { customerName: string; balanceCents: number; status: string; expiresAt?: string | null }; canSpend: boolean; spendOnly?: boolean; programName?: string; config?: { maxOperationCents?: number } }
   scannedCode: string | null
   onUpdated: (card: any) => void
 }) {
@@ -108,6 +108,7 @@ export function GiftScanPanel({ token, result, scannedCode, onUpdated }: {
       <p className="text-4xl font-bold text-gray-900" data-testid="gift-balance">{formatMoney(balance)}</p>
       <BalanceExpiry expiresAt={result.card.expiresAt} />
       {result.card.status !== 'active' && <p className="mt-3 bg-amber-50 text-amber-800 rounded-lg px-3 py-2 text-sm">Esta tarjeta no está activa; no se puede usar el saldo.</p>}
+      {result.spendOnly && result.card.status === 'active' && <p className="mt-3 bg-amber-50 text-amber-800 rounded-lg px-3 py-2 text-sm">{GIFT_SPEND_ONLY}</p>}
       {done && (
         <p className="mt-3 bg-green-50 text-green-800 rounded-lg px-3 py-2 text-sm font-medium" role="status">
           ✅ Se descontaron {formatMoney(done.spent)}. Saldo: {formatMoney(done.left)}
@@ -366,7 +367,7 @@ type CashbackCfg = { percentBp: number; minPurchaseCents: number; maxOperationCe
 /** Register a purchase on a scanned cashback card: the cashier types the total and, optionally, the balance used. */
 export function CashbackScanPanel({ token, result, scannedCode, onUpdated }: {
   token: string
-  result: { card: { customerName: string; balanceCents: number; status: string; expiresAt?: string | null }; canSpend: boolean; programName?: string; config?: CashbackCfg; recent?: { createdAt: string; type: string; amountCents: number | null; purchaseCents: number | null } | null }
+  result: { card: { customerName: string; balanceCents: number; status: string; expiresAt?: string | null }; canSpend: boolean; spendOnly?: boolean; programName?: string; config?: CashbackCfg; recent?: { createdAt: string; type: string; amountCents: number | null; purchaseCents: number | null } | null }
   scannedCode: string | null
   onUpdated: (card: any) => void
 }) {
@@ -385,7 +386,13 @@ export function CashbackScanPanel({ token, result, scannedCode, onUpdated }: {
 
   const p = parseMoneyToCents(purchase)
   const u = useBalance.trim() === '' ? 0 : parseMoneyToCents(useBalance)
-  const outcome = p !== null && p > 0 && u !== null && u <= p ? cashbackOutcome(cfg, p, u) : null
+  // D11: a deactivated program no longer gives cashback; the balance can still be used.
+  const spendOnly = !!result.spendOnly
+  const outcomeOf = (purchaseCents: number, usedCents: number) => {
+    const o = cashbackOutcome(cfg, purchaseCents, usedCents)
+    return spendOnly ? { ...o, earnedCents: 0 } : o
+  }
+  const outcome = p !== null && p > 0 && u !== null && u <= p ? outcomeOf(p, u) : null
   const recentMin = result.recent && !done ? Math.max(0, Math.round((mountedAt - new Date(result.recent.createdAt).getTime()) / 60000)) : null
 
   async function register() {
@@ -395,7 +402,8 @@ export function CashbackScanPanel({ token, result, scannedCode, onUpdated }: {
     if (u === null) { setError('Escribe un monto válido para el saldo que se usa'); return }
     if (u > p) { setError('El saldo que se usa no puede ser mayor que el total de la compra.'); return }
     if (u > balance) { setError(`El saldo (${formatMoney(balance)}) no alcanza para usar ${formatMoney(u)}.`); return }
-    const o = cashbackOutcome(cfg, p, u)
+    const o = outcomeOf(p, u)
+    if (spendOnly && u === 0) { setError(CASHBACK_SPEND_ONLY); return }
     if (u === 0 && o.earnedCents === 0) {
       setError(p < cfg.minPurchaseCents ? `La compra mínima para ganar cashback es ${formatMoney(cfg.minPurchaseCents)}.` : 'Esta compra es muy pequeña para generar cashback.')
       return
@@ -433,6 +441,7 @@ export function CashbackScanPanel({ token, result, scannedCode, onUpdated }: {
       <p className="text-4xl font-bold text-gray-900" data-testid="cashback-balance">{formatMoney(balance)}</p>
       <BalanceExpiry expiresAt={result.card.expiresAt} />
       {result.card.status !== 'active' && <p className="mt-3 bg-amber-50 text-amber-800 rounded-lg px-3 py-2 text-sm">Esta tarjeta no está activa; no se puede registrar la compra.</p>}
+      {spendOnly && result.card.status === 'active' && <p className="mt-3 bg-amber-50 text-amber-800 rounded-lg px-3 py-2 text-sm">{CASHBACK_SPEND_ONLY}</p>}
       {recentMin !== null && (
         <p className="mt-3 bg-amber-50 text-amber-800 rounded-lg px-3 py-2 text-sm" role="status">
           Hace {recentMin} min ya se registró una compra en esta tarjeta. Revisa que no sea la misma.

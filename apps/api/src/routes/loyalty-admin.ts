@@ -17,9 +17,10 @@ import { pruneLogosSafely } from '../lib/branding/logo-events.js'
 import { syncGoogleClassSafely } from '../lib/loyalty/google-pass.js'
 import { db, loyaltyPrograms, loyaltyCards, loyaltyTransactions, loyaltyCampaigns, applePassRegistrations, loyaltyRecoveryTokens, auditLog } from '@storehub/db'
 import { eq, and, sql, gt, isNull, inArray, desc } from 'drizzle-orm'
+import { guardCardCode } from '../lib/loyalty/code-guard.js'
 import crypto from 'node:crypto'
 import { HANDOFF_TTL_MS, handoffStatus, handoffBlockedReason } from '../lib/loyalty/card-handoff.js'
-import { loyaltyProgramSchema, loyaltyScanSchema, loyaltyRedeemSchema, loyaltyAdjustSchema, loyaltyCampaignSchema, normalizeMxPhone, normalizeMemberCode, cardTypeOf, isMoneyType, giftConfigOf, cashbackConfigOf, balanceExpiryMonthsOf, couponConfigOf, couponState, discountConfigOf, discountExpired, discountText, loyaltyVoidSchema, formatMoney } from '@storehub/schemas'
+import { loyaltyProgramSchema, loyaltyScanSchema, loyaltyRedeemSchema, loyaltyAdjustSchema, loyaltyCampaignSchema, normalizeMxPhone, normalizeMemberCode, cardTypeOf, isMoneyType, giftConfigOf, cashbackConfigOf, balanceExpiryMonthsOf, couponConfigOf, couponState, discountConfigOf, discountExpired, discountText, loyaltyVoidSchema, formatMoney, loyaltyAddonsOf, programCreationProblem, programTakesNew, cardTypeAllowed, CARD_TYPES_ADDON_REACTIVATE, CARD_TYPES_ADDON_REQUIRED } from '@storehub/schemas'
 import { adjustBalance, expireIfDue } from '../lib/loyalty/movements.js'
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission } from '../middleware/permissions.js'
@@ -65,6 +66,11 @@ async function expiryChangeRefusal(program: { id: string; cardType: string; type
 }
 
 /** What the scanner shows about the prize: description and how many are ready to redeem. */
+/** D14: a program of a type the store no longer has can be edited and deactivated, but not turned back on. */
+function reactivationRefused(before: { active: boolean; cardType: string | null }, nextActive: boolean, tenantConfig: unknown): boolean {
+  return !before.active && nextActive && !cardTypeAllowed(before.cardType, loyaltyAddonsOf(tenantConfig))
+}
+
 function rewardView(points: number, program: { rewardThreshold: number | null; rewardDescription: string | null }) {
   const threshold = program.rewardThreshold && program.rewardThreshold > 0 ? program.rewardThreshold : null
   return {
@@ -96,21 +102,17 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
     const ownLogoProblem = await managedLogoProblem(data.branding?.logoUrl, request.tenant.id)
     if (ownLogoProblem) return reply.code(400).send({ error: ownLogoProblem })
 
-    // Multi-program is a separate add-on. Without it, a tenant may have at most
-    // one program. Editing the existing one is always allowed (PUT); only
-    // creating additional programs is gated.
-    const modules = (request.tenant.config as any)?.modules ?? {}
-    if (modules.loyaltyMultiProgram !== true) {
-      const [{ count }] = await db.select({ count: sql<number>`count(*)::int` })
-        .from(loyaltyPrograms)
-        .where(eq(loyaltyPrograms.tenantId, request.tenant.id))
-      if ((count ?? 0) >= 1) {
-        return reply.code(409).send({ error: 'Crear más de un programa requiere el add-on de múltiples programas.' })
-      }
-    }
-
     const type = resolveProgramType(null, data)
     if (!type.ok) return reply.code(type.status).send({ error: type.error })
+
+    // Add-ons (D14): the types other than stamps need `loyaltyCardTypes`; a second program of the SAME type needs
+    // `loyaltyMultiProgram`. Editing an existing program is always allowed (PUT); only creating is gated.
+    const addons = loyaltyAddonsOf(request.tenant.config)
+    const [{ count }] = await db.select({ count: sql<number>`count(*)::int` })
+      .from(loyaltyPrograms)
+      .where(and(eq(loyaltyPrograms.tenantId, request.tenant.id), sql`coalesce(${loyaltyPrograms.cardType}, 'stamps') = ${type.cardType}`))
+    const creationProblem = programCreationProblem(type.cardType, addons, count ?? 0)
+    if (creationProblem) return reply.code(409).send({ error: creationProblem })
 
     const [created] = await db.insert(loyaltyPrograms).values({
       tenantId: request.tenant.id,
@@ -147,6 +149,7 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
     if (!before) return reply.code(404).send({ error: 'Programa no encontrado' })
     const type = resolveProgramType(before, data)
     if (!type.ok) return reply.code(type.status).send({ error: type.error })
+    if (reactivationRefused(before, data.active, request.tenant.config)) return reply.code(409).send({ error: CARD_TYPES_ADDON_REACTIVATE })
     const expiryRefusal = await expiryChangeRefusal(before, type.typeConfig, data.confirmExpiryChange)
     if (expiryRefusal) return reply.code(409).send(expiryRefusal)
     const [updated] = await db.update(loyaltyPrograms).set({
@@ -194,6 +197,9 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
     })
     const type = resolveProgramType(existing, data)
     if (!type.ok) return reply.code(type.status).send({ error: type.error })
+    if (existing ? reactivationRefused(existing, data.active, request.tenant.config) : !cardTypeAllowed(type.cardType, loyaltyAddonsOf(request.tenant.config))) {
+      return reply.code(409).send({ error: existing ? CARD_TYPES_ADDON_REACTIVATE : CARD_TYPES_ADDON_REQUIRED })
+    }
     const legacyRefusal = existing ? await expiryChangeRefusal(existing, type.typeConfig, data.confirmExpiryChange) : null
     if (legacyRefusal) return reply.code(409).send(legacyRefusal)
     if (existing) {
@@ -307,7 +313,7 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
 
     const card = await db.query.loyaltyCards.findFirst({
       where: (c, { eq, and }) => and(eq(c.id, id), eq(c.tenantId, tenantId)),
-      with: { program: { columns: { id: true, name: true, rewardThreshold: true, rewardDescription: true, cardType: true } } },
+      with: { program: { columns: { id: true, name: true, rewardThreshold: true, rewardDescription: true, cardType: true, active: true } } },
     })
     if (!card) return reply.code(404).send({ error: 'Tarjeta no encontrada' })
 
@@ -533,6 +539,14 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
     const code = normalizeMemberCode(scanned)
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(scanned)
     const now = new Date()
+    // D13: codes that do not exist, per cashier. A card UUID (phone lookup, old pass) is not guessable: never limited.
+    if (!isUuid) {
+      const stop = await guardCardCode(request, code)
+      if (stop) {
+        if (stop.retryAfterSec) reply.header('Retry-After', String(stop.retryAfterSec))
+        return reply.code(stop.status).send(stop.body)
+      }
+    }
 
     // One transaction with the card row locked: two scans of the same card at the same time (two cashiers,
     // a double read) are serialized, so the daily cap and the points are counted once each.
@@ -545,7 +559,12 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
       if (card.status !== 'active') return { status: 409, body: { error: 'Tarjeta bloqueada' } }
 
       const program = await tx.query.loyaltyPrograms.findFirst({ where: (p, { eq }) => eq(p.id, card.programId) })
-      if (!program || !program.active) return { status: 409, body: { error: 'Programa inactivo' } }
+      if (!program) return { status: 409, body: { error: 'Programa inactivo' } }
+      // D11: the balance of a deactivated gift or cashback program can still be used, so its card still scans (the
+      // panel only offers spending). Stamps, coupon and discount cards of an inactive program do not.
+      if (!program.active && !['gift', 'cashback'].includes(cardTypeOf(program.cardType))) return { status: 409, body: { error: 'Programa inactivo' } }
+      // D14: without the types add-on the same happens (only spending; coupons and discounts still work).
+      const spendOnly = !programTakesNew(program, loyaltyAddonsOf(request.tenant.config))
 
       // Other card types (gift): the scan only READS. The cashier types an amount and confirms, which is a second
       // call (routes/loyalty-balance.ts, with its own idempotency key). Spending needs the QR's member code: a phone
@@ -563,6 +582,7 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
             cardType: cardTypeOf(program.cardType),
             programName: program.name,
             needsInput: true,
+            spendOnly,
             canSpend: parsed.data.via === 'qr' && !isUuid && !!code,
             config: cardTypeOf(program.cardType) === 'cashback' ? cashbackConfigOf(program.typeConfig) : cardTypeOf(program.cardType) === 'coupon' ? couponConfigOf(program.typeConfig)
               : cardTypeOf(program.cardType) === 'discount' ? discountConfigOf(program.typeConfig) : giftConfigOf(program.typeConfig),

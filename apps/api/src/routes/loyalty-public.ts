@@ -10,7 +10,7 @@ import type { FastifyInstance } from 'fastify'
 import crypto from 'node:crypto'
 import { db, loyaltyCards, loyaltyPrograms, loyaltyRecoveryTokens, loyaltyTransactions } from '@storehub/db'
 import { eq, and, gt, desc, isNull, ne, sql } from 'drizzle-orm'
-import { loyaltyEnrollSchema, loyaltyRecoverRequestSchema, loyaltyRecoverCompleteSchema, missingCardData, allowsPublicEnrollment, cardTypeOf, cashbackConfigOf, formatPercentBp, couponConfigOf, couponExpiry, couponClosedReason, couponState, formatShortDate,
+import { loyaltyAddonsOf, cardTypeAllowed, type LoyaltyAddons, loyaltyEnrollSchema, loyaltyRecoverRequestSchema, loyaltyRecoverCompleteSchema, missingCardData, allowsPublicEnrollment, cardTypeOf, cashbackConfigOf, formatPercentBp, couponConfigOf, couponExpiry, couponClosedReason, couponState, formatShortDate,
   discountConfigOf, discountText, discountExpired, validityExpiry, validityEnded } from '@storehub/schemas'
 import { ENROLL_IP_LIMIT, RECOVER_IP_LIMIT } from '../lib/rate-limits.js'
 import { duplicateAction, welcomePointsFor, shouldSendRecovery } from '../lib/loyalty/enroll-logic.js'
@@ -45,20 +45,26 @@ function loyaltyEnabled(tenantConfig: unknown): boolean {
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 // An id from a URL that is not a UUID cannot exist: answer 'not found' instead of letting Postgres reject it.
-async function resolveProgram(tenantId: string, programId?: string) {
+// D14: a program of a type the store no longer has (types add-on removed) takes no new enrollments.
+const openToPublic = (p: { cardType: string | null; typeConfig: unknown }, addons: LoyaltyAddons) =>
+  allowsPublicEnrollment(p.cardType, p.typeConfig) && cardTypeAllowed(p.cardType, addons)
+
+// `tenantConfig` null: no add-on gate (card recovery: a customer with balance must still get the pass back).
+async function resolveProgram(tenantId: string, tenantConfig: unknown | null, programId?: string) {
+  const addons: LoyaltyAddons = tenantConfig === null ? { multiProgram: true, cardTypes: true } : loyaltyAddonsOf(tenantConfig)
   if (programId) {
     if (!UUID_RE.test(programId)) return null
     const found = await db.query.loyaltyPrograms.findFirst({
       where: (p, { eq, and }) => and(eq(p.id, programId), eq(p.tenantId, tenantId), eq(p.active, true)),
     })
     // Gift cards are sold by staff: the public page never enrolls into them.
-    return found && allowsPublicEnrollment(found.cardType, found.typeConfig) ? found : null
+    return found && openToPublic(found, addons) ? found : null
   }
   // Only programs customers can join by themselves count: a store that adds a gift program keeps its single
   // stamps program resolving from the old links and QR codes (without the program id).
   const active = (await db.query.loyaltyPrograms.findMany({
     where: (p, { eq, and }) => and(eq(p.tenantId, tenantId), eq(p.active, true)),
-  })).filter((p) => allowsPublicEnrollment(p.cardType, p.typeConfig))
+  })).filter((p) => openToPublic(p, addons))
   return active.length === 1 ? active[0] : null
 }
 
@@ -145,7 +151,7 @@ export async function loyaltyPublicRoutes(app: FastifyInstance) {
       return reply.code(404).send({ error: 'Programa de lealtad no disponible' })
     }
     const { program: programId } = request.query as { program?: string }
-    const program = await resolveProgram(request.tenant.id, programId)
+    const program = await resolveProgram(request.tenant.id, request.tenant.config, programId)
     if (!program) {
       // Could not resolve: either no program, or multiple and none specified.
       return reply.code(404).send({ error: 'Programa de lealtad no disponible', needsProgram: true })
@@ -185,7 +191,7 @@ export async function loyaltyPublicRoutes(app: FastifyInstance) {
     const programs = (await db.query.loyaltyPrograms.findMany({
       where: (p, { eq, and }) => and(eq(p.tenantId, request.tenant.id), eq(p.active, true)),
       columns: { id: true, name: true, rewardDescription: true, rewardThreshold: true, cardType: true, typeConfig: true },
-    })).filter((p) => allowsPublicEnrollment(p.cardType, p.typeConfig)).map(({ cardType: _t, typeConfig: _c, ...p }) => p)
+    })).filter((p) => openToPublic(p, loyaltyAddonsOf(request.tenant.config))).map(({ cardType: _t, typeConfig: _c, ...p }) => p)
     return { programs, businessName: request.tenant.name }
   })
 
@@ -201,7 +207,7 @@ export async function loyaltyPublicRoutes(app: FastifyInstance) {
     }
     const { customerName, customerEmail, customerPhone, birthDate, programId } = parsed.data
 
-    const program = await resolveProgram(request.tenant.id, programId)
+    const program = await resolveProgram(request.tenant.id, request.tenant.config, programId)
     if (!program) {
       return reply.code(404).send({ error: 'Programa de lealtad no disponible', needsProgram: true })
     }
@@ -328,7 +334,7 @@ export async function loyaltyPublicRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: parsed.error.errors[0]?.message ?? 'Datos inválidos' })
     }
     const { email, phone, programId } = parsed.data
-    const program = await resolveProgram(request.tenant.id, programId)
+    const program = await resolveProgram(request.tenant.id, null, programId)
     if (!program) {
       return reply.code(404).send({ error: 'Programa de lealtad no disponible', needsProgram: true })
     }

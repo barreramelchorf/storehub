@@ -9,7 +9,7 @@
  *  - Cancel an applied expiry before its date: the cards with exactly that date stop expiring; notice and audit.
  *
  * Each application is recorded with the cards it changed and their previous expiry (loyalty_expiry_applications, migration
- * 0043). Idempotent: the program row is locked while applying or cancelling; a second apply of the same date (double
+ * 0044). Idempotent: the program row is locked while applying or cancelling; a second apply of the same date (double
  * click, retry) finds the live application, answers with it and queues any notice still missing.
  */
 import { db, loyaltyCards, loyaltyPrograms, loyaltyExpiryApplications, loyaltyExpiryApplicationCards, auditLog } from '@storehub/db'

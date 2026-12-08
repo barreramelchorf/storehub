@@ -44,7 +44,7 @@ async function oldPass(cardId: string) {
 }
 
 beforeAll(async () => {
-  expect((await platform(world().a.id, { multiProgramEnabled: true })).status).toBe(200)
+  expect((await platform(world().a.id, { multiProgramEnabled: true, cardTypesEnabled: true })).status).toBe(200)
   giftId = (await admin().post('/api/admin/loyalty/programs', { name: 'Regalo revision', cardType: 'gift' })).body.id
   cbId = (await admin().post('/api/admin/loyalty/programs', { name: 'Cashback revision', cardType: 'cashback', typeConfig: { percentBp: 500 } })).body.id
   cpId = (await admin().post('/api/admin/loyalty/programs', { name: 'Cupon revision', cardType: 'coupon', typeConfig: { description: 'Postre', uses: 5 } })).body.id
@@ -54,7 +54,7 @@ afterAll(async () => {
   await sql`drop trigger if exists e2e_fail_expire on loyalty_transactions`
   await sql`drop function if exists e2e_fail_expire()`
   for (const id of [giftId, cbId, cpId, dsId]) if (id) await sql`delete from loyalty_programs where id = ${id}`
-  await platform(world().a.id, { multiProgramEnabled: false })
+  await platform(world().a.id, { multiProgramEnabled: false, cardTypesEnabled: false })
   await sql.end()
 })
 
@@ -258,6 +258,11 @@ describe('D11. programa desactivado', () => {
     const cp = await enroll(cpId), ds = await enroll(dsId)
     await sql`update loyalty_programs set active = false where id = any(${[giftId, cpId, dsId]}::uuid[])`
     try {
+      // The cashier scans first: the card shows, in spend-only mode. Coupon and discount cards still refuse the scan.
+      const scan = await cashier().post('/api/admin/loyalty/scan', { cardId: g.code, via: 'qr' })
+      expect(scan.status, JSON.stringify(scan.body)).toBe(200)
+      expect(scan.body).toMatchObject({ cardType: 'gift', spendOnly: true, canSpend: true })
+      for (const c of [cp, ds]) expect((await cashier().post('/api/admin/loyalty/scan', { cardId: c.code, via: 'qr' })).body.error).toBe('Programa inactivo')
       expect((await op(g.code, { op: 'spend', amount: 10 })).status).toBe(200)
       expect((await admin().post(`/api/admin/loyalty/movements/${spend.id}/reverse`, { note: 'error' })).status).toBe(200)
       expect((await card(g.id)).balance_cents).toBe(9000)

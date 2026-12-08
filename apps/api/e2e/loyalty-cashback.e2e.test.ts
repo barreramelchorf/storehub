@@ -36,7 +36,7 @@ async function cardWithBalance(cents: number) {
 
 beforeAll(async () => {
   const { a } = world()
-  expect((await platform(a.id, { multiProgramEnabled: true })).status).toBe(200)
+  expect((await platform(a.id, { multiProgramEnabled: true, cardTypesEnabled: true })).status).toBe(200)
   const r = await admin().post('/api/admin/loyalty/programs', { name: 'Cashback E2E', cardType: 'cashback', typeConfig: rules() })
   expect(r.status, JSON.stringify(r.body)).toBe(201)
   cbId = r.body.id
@@ -46,7 +46,7 @@ beforeAll(async () => {
 afterAll(async () => {
   const { a } = world()
   for (const id of [cbId, giftId]) if (id) await sql`delete from loyalty_programs where id = ${id}`
-  await platform(a.id, { multiProgramEnabled: false })
+  await platform(a.id, { multiProgramEnabled: false, cardTypesEnabled: false })
   await sql.end()
 })
 
@@ -226,7 +226,7 @@ describe('registrar una compra', () => {
     await sql`update loyalty_cards set status = 'active' where id = ${id}`
     // D11: deactivated = no new cashback; using the balance still works (and earns nothing).
     await sql`update loyalty_programs set active = false where id = ${cbId}`
-    expect((await purchase(c, '100')).body.error).toBe('Este programa está desactivado: ya no da cashback. El cliente sí puede usar su saldo.')
+    expect((await purchase(c, '100')).body.error).toBe('Este programa ya no da cashback. El cliente sí puede usar su saldo.')
     await sql`update loyalty_cards set balance_cents = 1000 where id = ${id}`
     const used = await purchase(c, '100', { useBalance: '10' })
     expect(used.status).toBe(200)

@@ -39,6 +39,7 @@ import { resolveTenant } from './middleware/tenant.js'
 import { GENERAL_LIMIT, TRUST_PROXY, formatWait } from './lib/rate-limits.js'
 import { warmUpWallet } from './lib/loyalty/warmup.js'
 import { stopProducer } from './lib/jobs/producer.js'
+import { getRedis, closeRedis } from './lib/redis.js'
 
 const app = Fastify({
   // Real client IP from X-Forwarded-For, trusted ONLY from the pod network (Traefik).
@@ -156,12 +157,15 @@ await app.register(async (tenantApp) => {
 // (deploy, restart, autoscaler) would otherwise make a customer pay it. Never throws; capped at 25 s.
 await warmUpWallet(app.log)
 
+// Connect to Redis before traffic (shared limits; optional: lib/redis.ts).
+getRedis()
+
 const port = Number(process.env.PORT ?? 3001)
 await app.listen({ port, host: '0.0.0.0' })
 
 // Bring Google Wallet classes in line with their programs (idempotent; never blocks startup).
 void syncAllGoogleClasses(app.log).catch((err) => app.log.error({ err }, 'google wallet: sync inicial falló'))
 
-const shutdown = async () => { await app.close(); await stopProducer().catch(() => {}); process.exit(0) }
+const shutdown = async () => { await app.close(); await stopProducer().catch(() => {}); await closeRedis(); process.exit(0) }
 process.on('SIGTERM', shutdown)
 process.on('SIGINT', shutdown)

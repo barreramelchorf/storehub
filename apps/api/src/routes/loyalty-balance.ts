@@ -24,6 +24,7 @@ import {
   normalizeMemberCode, normalizeMxPhone, parseMoneyToCents, parseSignedMoneyToCents, amountProblem, giftConfigOf, cashbackConfigOf, cashbackOutcome, maxOperationOf,
   cardTypeOf, formatMoney, formatPercentBp, MAX_MONEY_BALANCE_CENTS, couponConfigOf, formatShortDate, discountConfigOf, discountText, validityExpiry,
   loyaltyDiscountIssueSchema, balanceExpiryMonthsOf, balanceExpiryAt, type CardType,
+  loyaltyAddonsOf, programTakesNew, cardTypeAllowed, CARD_TYPES_ADDON_REMOVED, CASHBACK_SPEND_ONLY,
 } from '@storehub/schemas'
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission } from '../middleware/permissions.js'
@@ -32,6 +33,7 @@ import { scanCardView } from '../lib/loyalty/card-view.js'
 import { generateMemberCode } from '../lib/loyalty/card-visuals.js'
 import { pushDispatcher } from '../lib/loyalty/push-dispatcher.js'
 import { OPERATE_LIMIT } from '../lib/rate-limits.js'
+import { guardCardCode } from '../lib/loyalty/code-guard.js'
 import { previewExpiry, applyExpiry, cancelExpiry, listAppliedExpiries } from '../lib/loyalty/balance-expiry.js'
 
 // The operation zeroed an expired balance (expireIfDue) and committed it, even if it then refused: the pass is re-issued
@@ -125,6 +127,12 @@ export async function loyaltyBalanceRoutes(app: FastifyInstance) {
     const tenantId = request.tenant.id
     const code = normalizeMemberCode(parsed.data.code)!
     const { requestId, op } = parsed.data
+    // D13: codes that do not exist, per cashier (lib/loyalty/code-guard.ts).
+    const stop = await guardCardCode(request, code)
+    if (stop) {
+      if (stop.retryAfterSec) reply.header('Retry-After', String(stop.retryAfterSec))
+      return reply.code(stop.status).send(stop.body)
+    }
     if (op === 'coupon') return useCoupon(request, reply, tenantId, code, requestId)
     if (op === 'discount') return useDiscountCard(request, reply, tenantId, code, requestId, parsed.data.amount)
     const cents = parseMoneyToCents(parsed.data.amount)
@@ -197,10 +205,10 @@ export async function loyaltyBalanceRoutes(app: FastifyInstance) {
           return { status: 409, body: { error: `El saldo (${formatMoney(card.balanceCents)}) no alcanza para usar ${formatMoney(useCents)}.`, card: scanCardView(card) } }
         }
         const computed = cashbackOutcome(cfg, cents, useCents)
-        const outcome = g.program.active ? computed : { ...computed, earnedCents: 0 } // D11: no new cashback
-        if (!g.program.active && useCents === 0) {
-          return { status: 409, body: { error: 'Este programa está desactivado: ya no da cashback. El cliente sí puede usar su saldo.' } }
-        }
+        // D11 (deactivated) and D14 (types add-on removed): no new cashback; the balance can still be used.
+        const earns = programTakesNew(g.program, loyaltyAddonsOf(request.tenant.config))
+        const outcome = earns ? computed : { ...computed, earnedCents: 0 }
+        if (!earns && useCents === 0) return { status: 409, body: { error: CASHBACK_SPEND_ONLY } }
         if (useCents === 0 && outcome.earnedCents === 0) {
           const why = cents < cfg.minPurchaseCents ? `La compra mínima para ganar cashback es ${formatMoney(cfg.minPurchaseCents)}.` : 'Esta compra es muy pequeña para generar cashback.'
           return { status: 409, body: { error: why } }
@@ -409,6 +417,7 @@ export async function loyaltyBalanceRoutes(app: FastifyInstance) {
     const program = await db.query.loyaltyPrograms.findFirst({ where: (p, { eq, and }) => and(eq(p.id, programId), eq(p.tenantId, tenantId)) })
     if (!program || cardTypeOf(program.cardType) !== 'discount') return reply.code(404).send({ error: 'Programa de descuento no encontrado' })
     if (!program.active) return reply.code(409).send({ error: 'Programa inactivo' })
+    if (!cardTypeAllowed(program.cardType, loyaltyAddonsOf(request.tenant.config))) return reply.code(409).send({ error: CARD_TYPES_ADDON_REMOVED })
 
     const prev = await earlier(tenantId, requestId)
     if (prev) {
@@ -471,6 +480,7 @@ export async function loyaltyBalanceRoutes(app: FastifyInstance) {
     const program = await db.query.loyaltyPrograms.findFirst({ where: (p, { eq, and }) => and(eq(p.id, programId), eq(p.tenantId, tenantId)) })
     if (!program || cardTypeOf(program.cardType) !== 'gift') return reply.code(404).send({ error: 'Programa de tarjeta de regalo no encontrado' })
     if (!program.active) return reply.code(409).send({ error: 'Programa inactivo' })
+    if (!cardTypeAllowed(program.cardType, loyaltyAddonsOf(request.tenant.config))) return reply.code(409).send({ error: CARD_TYPES_ADDON_REMOVED })
     const problem = amountProblem(cents, giftConfigOf(program.typeConfig).maxOperationCents)
     if (problem) return reply.code(400).send({ error: problem })
 
@@ -546,6 +556,7 @@ export async function loyaltyBalanceRoutes(app: FastifyInstance) {
         if (expiredCents > 0) expiredId = card.id
         const g = await moneyProgramFor(tx, card, ['gift'])
         if (!g.program) return { status: 409, body: { error: g.error } }
+        if (!cardTypeAllowed(g.program.cardType, loyaltyAddonsOf(request.tenant.config))) return { status: 409, body: { error: CARD_TYPES_ADDON_REMOVED } }
         const cfg = giftConfigOf(g.program.typeConfig)
         if (!cfg.allowTopUp) return { status: 409, body: { error: 'Este programa no permite recargar las tarjetas.' } }
         const problem = amountProblem(cents, cfg.maxOperationCents)

@@ -13,7 +13,7 @@ import { CouponScanPanel, DiscountScanPanel, IssueDiscountCardModal } from './Co
 import { ExpiryApplySection, EXPIRY_LEGAL_WARNING } from './ExpiryUi'
 import { useConfirmDialog } from '@/components/ConfirmDialog'
 import { GiftScanPanel, CashbackScanPanel, SellGiftCardModal, BalanceActionModal, VoidWithBalanceModal, CASH_NOTICE, CASHBACK_NOTICE, type BalanceAction } from './MoneyCardUi'
-import { formatMoney, parseMoneyToCents, parsePercentToBp, formatPercentBp, cashbackConfigOf, giftConfigOf, couponConfigOf, couponState, formatShortDate, COUPON_STATE_LABELS, discountConfigOf, discountText, discountExpired, isMoneyType, cardTypeOf, CARD_TYPE_LABELS, IMPLEMENTED_CARD_TYPES, defaultNotificationsFor, notificationVariablesFor, type CardType } from '@storehub/schemas'
+import { formatMoney, parseMoneyToCents, parsePercentToBp, formatPercentBp, cashbackConfigOf, giftConfigOf, couponConfigOf, couponState, formatShortDate, COUPON_STATE_LABELS, discountConfigOf, discountText, discountExpired, isMoneyType, cardTypeOf, CARD_TYPE_LABELS, IMPLEMENTED_CARD_TYPES, defaultNotificationsFor, notificationVariablesFor, type CardType, loyaltyAddonsOf, cardTypeAllowed, programCreationProblem, type LoyaltyAddons } from '@storehub/schemas'
 import { normalizeMxPhone, normalizeMemberCode, MAX_STAMPS, DEFAULT_STAMP_COLORS, STAMP_ICONS, DEFAULT_STAMP_ICON, getStampIcon,
   resolveNotifications, resolveNoticeSendHour, DEFAULT_NOTICE_SEND_HOUR, renderNotification, NOTIFICATION_VARIABLES, NOTIFICATION_MESSAGE_MAX,
   type LoyaltyNotifications, type NotificationContext } from '@storehub/schemas'
@@ -398,12 +398,14 @@ function CardDetail({ token, cardId, onClose, onHandOff, onVoid, onBlock, onUnbl
     queryFn: () => api(`/api/admin/loyalty/cards/${cardId}?page=${page}&pageSize=${TX_PAGE_SIZE}`, { token }),
     placeholderData: (prev: any) => prev,
   })
+  const { data: tenantInfo } = useQuery({ queryKey: ['tenant-config'], queryFn: () => api('/api/public/info', { token }) })
+  const addons = loyaltyAddonsOf(tenantInfo?.config)
   const tx = card?.transactions
   const totalPages = tx ? Math.max(1, Math.ceil(tx.total / tx.pageSize)) : 1
   const status = card ? (CARD_STATUS_LABEL[card.status] ?? CARD_STATUS_LABEL.active) : null
   const active = card?.status === 'active'
   const money = isMoneyType(card?.program?.cardType)
-  const canTopUp = card?.program?.cardType === 'gift'
+  const canTopUp = card?.program?.cardType === 'gift' && card?.program?.active !== false && cardTypeAllowed('gift', addons)
   const coupon = card?.program?.cardType === 'coupon'
   const discount = card?.program?.cardType === 'discount'
   const canCorrect = money && (card?.status === 'active' || card?.status === 'blocked')
@@ -605,8 +607,11 @@ function CardsTab({ token }: { token: string }) {
     queryFn: () => api('/api/admin/loyalty/programs', { token }),
   })
   const multiple = (programs?.length ?? 0) > 1
-  const giftPrograms = (programs ?? []).filter((p: any) => p.cardType === 'gift' && p.active)
-  const discountPrograms = (programs ?? []).filter((p: any) => p.cardType === 'discount' && p.active)
+  const { data: tenantInfo } = useQuery({ queryKey: ['tenant-config'], queryFn: () => api('/api/public/info', { token }) })
+  const addons = loyaltyAddonsOf(tenantInfo?.config)
+  // D14: without the types add-on nothing new is sold or handed out.
+  const giftPrograms = (programs ?? []).filter((p: any) => p.cardType === 'gift' && p.active && addons.cardTypes)
+  const discountPrograms = (programs ?? []).filter((p: any) => p.cardType === 'discount' && p.active && addons.cardTypes)
   const [issuingDiscount, setIssuingDiscount] = useState(false)
   // A card with money cannot be voided with a plain confirmation: the administrator says what happens to the balance.
   const askVoid = (c: any) => ((c.balanceCents ?? 0) > 0 ? setToVoidWithBalance(c) : setToVoid(c))
@@ -1026,7 +1031,8 @@ function ProgramTab({ token }: { token: string }) {
     queryKey: ['tenant-config'],
     queryFn: () => api('/api/public/info', { token }),
   })
-  const multiProgram = info?.config?.modules?.loyaltyMultiProgram === true
+  const addons = loyaltyAddonsOf(info?.config)
+  const multiProgram = addons.multiProgram
   // editing: null = list view; 'new' = create form; object = edit that program
   const [editing, setEditing] = useState<any | null>(null)
 
@@ -1038,9 +1044,10 @@ function ProgramTab({ token }: { token: string }) {
       onCancel={() => setEditing(null)} />
   }
 
-  // Can create a new program if: multi-program add-on is on, OR there are no
-  // programs yet (every loyalty tenant gets at least one).
-  const canCreate = multiProgram || (programs?.length ?? 0) === 0
+  // Can create a new program while some type is still open (D14: types add-on for the types other than stamps,
+  // multi-program add-on for a second program of the same type).
+  const canCreate = creatableTypes(programs, addons).length > 0
+  const typesRemoved = !addons.cardTypes && (programs ?? []).some((p: any) => cardTypeOf(p.cardType) !== 'stamps')
 
   return (
     <div className="space-y-4">
@@ -1048,7 +1055,7 @@ function ProgramTab({ token }: { token: string }) {
         <p className="text-sm text-gray-500">
           {multiProgram
             ? 'Puedes tener varios programas (ej. "Café gratis" y "Postre gratis"), cada uno con su propio QR.'
-            : 'Tu plan incluye un programa de lealtad.'}
+            : addons.cardTypes ? 'Tu plan incluye un programa de cada tipo de tarjeta.' : 'Tu plan incluye un programa de lealtad.'}
         </p>
         {canCreate && (
           <button onClick={() => setEditing('new')} className="bg-gray-900 text-white rounded-lg px-4 py-2 text-sm font-medium hover:bg-gray-800 whitespace-nowrap">
@@ -1060,6 +1067,12 @@ function ProgramTab({ token }: { token: string }) {
       {!multiProgram && (programs?.length ?? 0) >= 1 && (
         <div className="bg-blue-50 border border-blue-100 rounded-lg px-4 py-3 text-sm text-blue-800">
           💡 ¿Quieres ofrecer varios programas a la vez? El add-on <strong>Múltiples programas</strong> lo habilita. Contáctanos para activarlo.
+        </div>
+      )}
+
+      {typesRemoved && (
+        <div className="bg-amber-50 border border-amber-100 rounded-lg px-4 py-3 text-sm text-amber-800" data-testid="types-addon-removed">
+          {TYPES_REMOVED_NOTICE}
         </div>
       )}
 
@@ -1090,7 +1103,9 @@ function ProgramTab({ token }: { token: string }) {
               <button onClick={() => setEditing(p)} className="text-sm text-gray-600 underline">Editar</button>
             </div>
             <div className="flex items-center gap-3 mt-3 pt-3 border-t border-gray-100 text-xs">
-              {cardTypeOf(p.cardType) === 'gift' ? (
+              {!cardTypeAllowed(p.cardType, addons) ? (
+                <span className="text-amber-700">Sin el add-on de tipos de tarjeta: solo se usa el saldo y los cupones vigentes.</span>
+              ) : cardTypeOf(p.cardType) === 'gift' ? (
                 <span className="text-gray-500">Estas tarjetas no se registran solas: se venden en la pestaña Tarjetas → «Vender tarjeta de regalo».</span>
               ) : cardTypeOf(p.cardType) === 'discount' && discountConfigOf(p.typeConfig).enrollment === 'staff' ? (
                 <span className="text-gray-500">Estas tarjetas las entrega tu negocio: pestaña Tarjetas → «Entregar tarjeta de descuento».</span>
@@ -1267,6 +1282,14 @@ const TYPE_CHOICES: Partial<Record<CardType, { title: string; help: string }>> =
   gift: { title: '🎁 Tarjeta de regalo', help: 'Saldo prepagado que se regala y se gasta en caja.' },
 }
 
+const TYPES_REMOVED_NOTICE = 'Tu tienda ya no tiene el add-on de tipos de tarjeta. Los clientes siguen usando su saldo y sus cupones y descuentos vigentes, pero ya no se venden, recargan ni entregan tarjetas nuevas, y no se da cashback.'
+
+/** Types a new program can have now (D14), given the programs the store already has. */
+function creatableTypes(programs: any[] | undefined, addons: LoyaltyAddons): CardType[] {
+  const count = (t: CardType) => (programs ?? []).filter((p: any) => cardTypeOf(p.cardType) === t).length
+  return IMPLEMENTED_CARD_TYPES.filter((t) => programCreationProblem(t, addons, count(t)) === null)
+}
+
 function ProgramForm({ token, program, onDone, onCancel }: { token: string; program: any | null; onDone: () => void; onCancel: () => void }) {
   // The type is chosen when the program is created and never changes (its cards mean something different per type).
   const [newType, setNewType] = useState<CardType>('stamps')
@@ -1342,6 +1365,14 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
     queryKey: ['tenant-config'],
     queryFn: () => api('/api/public/info', { token }),
   })
+  // D14: a new program only offers the types the store can create now (add-ons and the programs it already has).
+  const { data: allPrograms } = useQuery({ queryKey: ['loyalty-programs'], queryFn: () => api('/api/admin/loyalty/programs', { token }), enabled: !program })
+  const allowedTypes = program ? [] : creatableTypes(allPrograms, loyaltyAddonsOf(info?.config))
+  const allowedKey = allowedTypes.join()
+  useEffect(() => {
+    if (!program && allowedTypes.length > 0 && !allowedTypes.includes(newType)) pickType(allowedTypes[0])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allowedKey, program])
   const preview = (
     <PassPreview
       businessName={info?.config?.meta?.title || info?.name || ''}
@@ -1416,11 +1447,11 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
         {/* Rules */}
         <section className="bg-white rounded-xl border border-gray-100 p-5 space-y-4">
           <h4 className="text-xs font-semibold uppercase tracking-wide text-gray-400">Reglas</h4>
-          {!program && IMPLEMENTED_CARD_TYPES.length > 1 && (
+          {!program && allowedTypes.length > 1 && (
             <div>
               <p className="text-sm font-medium text-gray-700 mb-2">Tipo de tarjeta</p>
               <div role="radiogroup" aria-label="Tipo de tarjeta" className="grid sm:grid-cols-2 gap-2">
-                {IMPLEMENTED_CARD_TYPES.map((t) => (
+                {allowedTypes.map((t) => (
                   <button key={t} type="button" role="radio" aria-checked={newType === t} onClick={() => pickType(t)}
                     className={`text-left min-h-[44px] rounded-lg border px-3 py-2 text-sm ${newType === t ? 'border-gray-900 bg-gray-50 font-medium' : 'border-gray-200 text-gray-600 hover:bg-gray-50'}`}>
                     {TYPE_CHOICES[t]?.title}
