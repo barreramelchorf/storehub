@@ -41,7 +41,7 @@ function zipEntry(buf: Buffer, name: string): Buffer | null {
 }
 
 const base = {
-  cardId: 'c1', memberCode: 'ABCD2345', serialNumber: 'serial-1', authToken: 'tok-0123456789abcdef0123', programName: 'Regalo Xalli', businessName: 'Xalli',
+  cardId: 'c1', memberCode: 'ABCD2345', serialNumber: 'serial-1', authToken: 'tok-1234567890abcdef', programName: 'Regalo Xalli', businessName: 'Xalli',
   customerName: 'Ana López', branding: { bgColor: '#112233' }, offer: null, lastNotice: null, notices: { earn: null, prize: null, redeem: null },
 }
 
