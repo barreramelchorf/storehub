@@ -15,7 +15,11 @@ export default function PlatformPage() {
   const [modal, setModal] = useState<'create' | { id: string; name: string; customDomain: string; giro: string } | null>(null)
   const [form, setForm] = useState({ name: '', slug: '', giro: 'other', adminEmail: '', adminPassword: '', customDomain: '', loyaltyEnabled: false, multiProgramEnabled: false, cardTypesEnabled: false })
 
-  const { data: tenants } = useQuery({ queryKey: ['tenants'], queryFn: () => platformFetch('/api/platform/tenants') })
+  const { data: allTenants } = useQuery({ queryKey: ['tenants'], queryFn: () => platformFetch('/api/platform/tenants') })
+  // The landing demo store is listed apart and read-only: it is managed by seed-demo-store.ts and the server refuses edits.
+  const tenants = allTenants?.filter((t: any) => !t.demo)
+  const demoStores = allTenants?.filter((t: any) => t.demo) ?? []
+  const { data: demoStatus } = useQuery({ queryKey: ['demo-status'], queryFn: () => fetch('/api/public/demo/config').then((r) => r.json()).catch(() => null) })
 
   const createTenant = useMutation({
     mutationFn: (body: any) => platformFetch('/api/platform/tenants', { method: 'POST', body: JSON.stringify(body) }),
@@ -68,6 +72,26 @@ export default function PlatformPage() {
           </tbody>
         </table>
       </div>
+
+      <section className="card mt-6 p-4 text-sm" aria-labelledby="demo-store" data-testid="platform-demo-store">
+        <h3 id="demo-store" className="font-semibold text-[var(--color-text-dark)]">Demo de la landing (solo lectura)</h3>
+        <p className="mt-1 text-[var(--color-text)]">
+          Aquí viven las tarjetas de prueba de los visitantes de la landing (se borran a las 24 h). No se edita desde este panel:
+          se administra con <code className="text-xs bg-gray-100 px-1 rounded">seed-demo-store.ts</code>, que la crea o la repara.
+        </p>
+        {demoStores.length === 0
+          ? <p className="mt-2 text-amber-700">No existe la tienda de la demo: la landing muestra &quot;La demo no está disponible&quot;. Corre el seed.</p>
+          : demoStores.map((t: any) => (
+            <p key={t.id} className="mt-2">
+              <span className="font-medium text-[var(--color-text-dark)]">{t.name}</span>{' '}
+              <code className="text-xs bg-gray-100 px-2 py-0.5 rounded">{t.slug}</code>{' · '}
+              {demoStatus?.available
+                ? <span className="text-green-700">La demo está disponible</span>
+                : <span className="text-amber-700">La demo NO está disponible (revisa el log de la API y corre el seed)</span>}
+              {' · '}<a href="/#demo" target="_blank" className="text-[var(--color-primary)] hover:underline">Ver la demo</a>
+            </p>
+          ))}
+      </section>
 
       {/* Create Modal */}
       {modal === 'create' && (
