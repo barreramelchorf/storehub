@@ -1,4 +1,6 @@
 import { LandingDemo } from './LandingDemo'
+import { PassPreview } from '@/app/t/[slug]/admin/loyalty/PassPreview'
+import { demoCardProps, type DemoConfig } from '@/lib/landing-demo'
 import { PRIVACY_FOOTER, whatsappUrl } from '@/lib/landing-demo'
 
 /**
@@ -10,19 +12,19 @@ interface Shot { src: string; w: number; h: number; alt: string }
 const shot = (name: string, w: number, h: number, alt: string): Shot => ({ src: `/landing/${name}.webp`, w, h, alt })
 
 const SHOTS = {
-  apple: shot('wallet-apple', 420, 528, 'Tarjeta de sellos en Apple Wallet con cinco sellos por completar'),
-  google: shot('wallet-google', 420, 710, 'Tarjeta de sellos en Google Wallet con código QR y premio'),
   scanner: shot('scanner', 440, 776, 'Escáner de Lealtad en un celular: la tarjeta del cliente tiene un premio y se elige sumar visita o canjear'),
   campaigns: shot('campaigns', 760, 452, 'Pantalla para enviar una oferta a las tarjetas instaladas, con el nombre de cada cliente'),
   notices: shot('notices', 760, 400, 'Avisos de cumpleaños y de última visita, listos para activar'),
   cards: shot('cards', 760, 616, 'Lista de tarjetas con una etiqueta que indica cuáles están instaladas en un celular'),
 }
 
-const FEATURES: Array<{ title: string; text: string; shots: Shot[]; wide?: boolean }> = [
+// `cards`: the feature shows the wallet cards drawn live by PassPreview (the panel's preview component), not a screenshot.
+const FEATURES: Array<{ title: string; text: string; shots: Shot[]; wide?: boolean; cards?: boolean }> = [
   {
     title: 'La tarjeta vive en el celular de tu cliente',
     text: 'Se agrega a Apple Wallet o Google Wallet con un toque. No instalan ninguna app y no se les pierde la tarjeta de cartón. Tú pones tus colores, tu logo y tu premio.',
-    shots: [SHOTS.apple, SHOTS.google],
+    shots: [],
+    cards: true,
   },
   {
     title: 'Sellas con tu celular',
@@ -69,7 +71,11 @@ function Img({ s, priority = false, className = '' }: { s: Shot; priority?: bool
   )
 }
 
-export function LandingPage({ whatsapp, walletPendingMs }: { whatsapp?: string; walletPendingMs?: number }) {
+/** Stamps shown on the sample cards of the page (a card in progress reads better than an empty one). */
+const SAMPLE_POINTS = 3
+
+export function LandingPage({ whatsapp, walletPendingMs, demoConfig }: { whatsapp?: string; walletPendingMs?: number; demoConfig?: DemoConfig | null }) {
+  const sample = demoCardProps(demoConfig, SAMPLE_POINTS)
   const wa = whatsappUrl(whatsapp, 'Hola, vi StoreHub y quiero información para mi negocio.')
   const container = 'mx-auto w-full max-w-6xl px-5 md:px-8'
 
@@ -96,7 +102,7 @@ export function LandingPage({ whatsapp, walletPendingMs }: { whatsapp?: string; 
           <div className="mx-auto w-[260px] sm:w-[300px]">
             <div className="rounded-[2.2rem] bg-[#0b1220] p-3 shadow-2xl ring-1 ring-white/20">
               <div className="rounded-[1.6rem] bg-white p-3">
-                <Img s={SHOTS.apple} priority className="h-auto w-full rounded-xl" />
+                <PassPreview {...sample} bare platform="apple" />
               </div>
             </div>
           </div>
@@ -136,7 +142,11 @@ export function LandingPage({ whatsapp, walletPendingMs }: { whatsapp?: string; 
                 <h3 className="text-xl font-bold text-[var(--color-text-dark)]">{f.title}</h3>
                 <p className="mt-2 text-base">{f.text}</p>
               </div>
-              <div className={`flex items-start justify-center gap-4 ${i % 2 === 1 ? 'md:order-1' : ''}`}>
+              {/* min-w-0: a grid cell never shrinks below its content's min width; two cards side by side overflowed a 390 px phone. */}
+              <div className={`flex min-w-0 items-start justify-center gap-4 ${i % 2 === 1 ? 'md:order-1' : ''}`}>
+                {f.cards && (['apple', 'google'] as const).map((pl) => (
+                  <div key={pl} className="w-[46%] min-w-0 max-w-[240px]"><PassPreview {...sample} bare platform={pl} /></div>
+                ))}
                 {f.shots.map((s) => (
                   <Img key={s.src} s={s} className={`h-auto rounded-xl shadow-lg ring-1 ring-black/10 ${f.wide ? 'w-full max-w-[560px]' : 'w-[46%] max-w-[240px]'}`} />
                 ))}

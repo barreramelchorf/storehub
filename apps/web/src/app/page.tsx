@@ -6,6 +6,7 @@ import { storeIcons } from '@/lib/store-icons'
 import { assetUrl } from '@/lib/assets'
 import { LandingPage } from '@/components/landing/LandingPage'
 import { walletPendingMs } from '@/lib/wallet-config'
+import type { DemoConfig } from '@/lib/landing-demo'
 import { landingMetadata } from '@/lib/landing-metadata'
 import { CUSTOM_DOMAIN_UNAVAILABLE_TEXT, customDomainFailure } from '@/lib/custom-domain-fallback'
 import { notFound } from 'next/navigation'
@@ -97,5 +98,8 @@ export default async function RootPage() {
 
   // Platform landing (.kiro/specs/landing.md). The WhatsApp number comes from the stack config (LANDING_WHATSAPP), read at
   // request time; without it the page shows no WhatsApp button.
-  return <LandingPage whatsapp={process.env.LANDING_WHATSAPP} walletPendingMs={walletPendingMs()} />
+  // The demo store's look, so the sample cards are drawn like the real ones. Never blocks the page: on error or after 1.5 s the
+  // cards use PassPreview's neutral defaults.
+  const demoConfig = await api<DemoConfig>('/api/public/demo/config', { signal: AbortSignal.timeout(1500) } as any).catch(() => null)
+  return <LandingPage whatsapp={process.env.LANDING_WHATSAPP} walletPendingMs={walletPendingMs()} demoConfig={demoConfig?.available ? demoConfig : null} />
 }

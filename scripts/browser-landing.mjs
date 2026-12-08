@@ -75,6 +75,22 @@ const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebK
 const ANDROID = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36'
 
 const text = (p) => p.evaluate(() => document.body.innerText)
+// The demo card is PassPreview (same component and stamp rule as the panel and the real pass): read what it SHOWS.
+// Rule (rewardProgress): progress toward the next prize + prizes waiting, so 5 of 5 shows "0 de 5" with 1 prize.
+const cardShows = (p) => p.evaluate(() => {
+  const c = document.querySelector('[data-testid="demo-card"]')
+  return { counter: c?.querySelector('[data-testid="pass-counter"]')?.textContent ?? null, prizes: c?.querySelector('[data-testid="pass-prizes"]')?.textContent ?? null }
+})
+async function waitCard(p, counter, prizes) {
+  const until = Date.now() + 15000
+  let seen
+  for (;;) {
+    seen = await cardShows(p)
+    if (seen.counter === counter && (prizes === undefined || seen.prizes === String(prizes))) return
+    if (Date.now() > until) throw new Error(`la tarjeta muestra ${JSON.stringify(seen)}, se esperaba ${counter} y premios ${prizes}`)
+    await sleep(200)
+  }
+}
 async function waitText(p, re, timeout = 12000) {
   const t0 = Date.now()
   while (Date.now() - t0 < timeout) { if (re.test(await text(p))) return; await sleep(250) }
@@ -133,7 +149,10 @@ try {
     await d.evaluate(async () => { for (let y = 0; y < document.body.scrollHeight; y += 600) { window.scrollTo(0, y); await new Promise((r) => setTimeout(r, 120)) } })
     await sleep(800)
     const imgs = await d.evaluate(() => [...document.querySelectorAll('img[src^="/landing/"]')].map((i) => ({ src: i.getAttribute('src'), ok: i.complete && i.naturalWidth > 0, w: i.getAttribute('width'), h: i.getAttribute('height') })))
-    check(imgs.length >= 7, `pocas imágenes (${imgs.length})`) // hero + 2 wallet + scanner + campaigns + notices + cards
+    check(imgs.length >= 4, `pocas imágenes (${imgs.length})`) // scanner + campaigns + notices + cards (the wallet cards are drawn live)
+    const live = await d.evaluate(() => document.querySelectorAll('[data-testid="pass-counter"]').length)
+    check(live >= 3, `faltan las tarjetas dibujadas con PassPreview (${live}): encabezado + Apple + Android`)
+    check(await d.evaluate(() => !document.querySelector('img[src*="wallet-apple"], img[src*="wallet-google"]')), 'quedan capturas de tarjetas')
     check(imgs.every((i) => i.ok && i.w && i.h), `imágenes rotas o sin tamaño: ${JSON.stringify(imgs.filter((i) => !i.ok || !i.w))}`)
     check((await text(d)).match(/Próximamente/g).length >= 2, 'falta la etiqueta Próximamente') // título + 1 tarjeta (el logo ya salió en v0.53.0)
   })
@@ -151,7 +170,7 @@ try {
     await waitText(d, /Escribe tu nombre/)
     await createCard(d, `${MARK} Ana`)
     check(await d.evaluate(() => !!document.querySelector('img[alt*="QR"]')), 'no hay QR en escritorio')
-    check(/de 5 sellos/.test(await text(d)) && /Caduca en (23|24) h/.test(await text(d)), 'faltan los sellos o la caducidad')
+    check((await cardShows(d)).counter === '0 de 5' && /Caduca en (23|24) h/.test(await text(d)), 'faltan los sellos o la caducidad')
     const card = await text(d)
     check(/nuestros sistemas/.test(card) && /vencida hasta que la quites/.test(card) && !/borra sola/.test(card), 'el texto de privacidad de la tarjeta no es el exacto')
     await d.screenshot({ path: `${SHOTS}/desktop-card.png` })
@@ -188,12 +207,12 @@ try {
 
   await test('visita: suma un sello; una segunda muy rápida recibe el aviso de espera', async () => {
     await clickButton(d, 'Simular una visita')
-    await waitText(d, /1 de 5 sellos/)
+    await waitCard(d, '1 de 5', 0)
     await clickButton(d, 'Simular una visita')
     await waitText(d, /Espera unos segundos/)
   })
   await test('cinco visitas el mismo día llegan a la meta y habilitan "Canjear premio"', async () => {
-    for (let n = 2; n <= 5; n++) { await sleep(3200); await clickButton(d, 'Simular una visita'); await waitText(d, new RegExp(`${n} de 5 sellos`)) }
+    for (let n = 2; n <= 5; n++) { await sleep(3200); await clickButton(d, 'Simular una visita'); await waitCard(d, n === 5 ? '0 de 5' : `${n} de 5`, n === 5 ? 1 : 0) }
     await waitText(d, /Completaste tus sellos/)
     check((await isDisabled(d, 'Canjear premio')) === false, '"Canjear premio" sigue desactivado')
     check((await isDisabled(d, 'Simular una visita')) === true, 'con un premio sin canjear la visita se apaga')
@@ -202,7 +221,7 @@ try {
   await test('canjear: llega la confirmación y los sellos vuelven a 0; el botón se desactiva', async () => {
     await clickButton(d, 'Canjear premio')
     await waitText(d, /Premio canjeado/)
-    await waitText(d, /0 de 5 sellos/)
+    await waitCard(d, '0 de 5', 0)
     check((await isDisabled(d, 'Canjear premio')) === true, '"Canjear premio" debe quedar desactivado')
   })
 
@@ -211,7 +230,7 @@ try {
     await sleep(3200)
     await clickButton(d, '🎁 Ganar mi premio')
     await waitText(d, /Premio ganado/)
-    await waitText(d, /5 de 5 sellos · Premios: 1/)
+    await waitCard(d, '0 de 5', 1)
     check((await isDisabled(d, 'Canjear premio')) === false, '"Canjear premio" debe habilitarse')
     const kinds = dbOne(`select string_agg(payload->>'kind', ',' order by created_at) from (select * from audit_log where entity_id = '${anaId}' and event_type = 'demo_notice' order by created_at desc limit 1) x`)
     check(kinds === 'prize', `el último aviso debe ser el de premio (fue ${kinds})`)
@@ -220,17 +239,17 @@ try {
     await d.screenshot({ path: `${SHOTS}/desktop-win.png` })
     await sleep(3200)
     await clickButton(d, '🎁 Ganar mi premio')
-    await waitText(d, /5 de 5 sellos · Premios: 2/)
+    await waitCard(d, '0 de 5', 2)
     // 3 prizes in total is the limit (5 visits + 2 rounds = 15 stamps): "Ganar mi premio" turns off and says why.
     check((await isDisabled(d, '🎁 Ganar mi premio')) === true, 'con 15 sellos ganados debe apagarse')
     await waitText(d, /Ya ganaste los 3 premios/)
   })
   await test('canjear los dos premios: "Premios: 1", luego "Premios: 0" y "Canjear premio" se apaga con su razón', async () => {
     await clickButton(d, 'Canjear premio')
-    await waitText(d, /Premios: 1/)
+    await waitCard(d, '0 de 5', 1)
     await sleep(300)
     await clickButton(d, 'Canjear premio')
-    await waitText(d, /Premios: 0/)
+    await waitCard(d, '0 de 5', 0)
     await waitText(d, /Gana tu premio primero/)
     check((await isDisabled(d, 'Canjear premio')) === true, '"Canjear premio" debe apagarse sin premios')
   })
@@ -320,7 +339,7 @@ try {
     await waitText(p, /Tarjeta agregada a tu celular/)
     check((await isDisabled(p, 'Simular una visita')) === false, 'con la tarjeta instalada el botón debe activarse')
     await clickButton(p, 'Simular una visita')
-    await waitText(p, /1 de 5 sellos/)
+    await waitCard(p, '1 de 5')
     await sleep(3200)
     await clickButton(p, 'Mandar una oferta')
     await waitText(p, /Oferta enviada/)
@@ -346,7 +365,7 @@ try {
     await waitText(p, /Esperando la confirmación de Google Wallet/, 20000)
     check((await isDisabled(p, 'Simular una visita')) === false, 'con el enlace abierto no se bloquea (Google confirma tarde)')
     await waitText(p, /Te quedan 3 avisos con sonido hoy/)
-    await clickButton(p, 'Simular una visita'); await waitText(p, /1 de 5 sellos/)
+    await clickButton(p, 'Simular una visita'); await waitCard(p, '1 de 5')
     await waitText(p, /Te quedan 2 avisos con sonido hoy/)
     await sleep(3200); await clickButton(p, 'Mandar una oferta'); await waitText(p, /Oferta enviada/)
     await waitText(p, /Te quedan 1 aviso con sonido hoy/)
