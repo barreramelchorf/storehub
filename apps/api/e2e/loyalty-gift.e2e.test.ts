@@ -30,7 +30,7 @@ const spend = (c: string, amount: string | number, requestId = randomUUID(), who
 
 beforeAll(async () => {
   const { a } = world()
-  expect((await platform(a.id, { multiProgramEnabled: true })).status).toBe(200)
+  expect((await platform(a.id, { multiProgramEnabled: true, cardTypesEnabled: true })).status).toBe(200)
   const existing = await sql`select id, card_type from loyalty_programs where tenant_id = ${a.id} and card_type = 'stamps' order by created_at limit 1`
   if (existing.length) stampsId = existing[0].id
   else {
@@ -44,7 +44,7 @@ afterAll(async () => {
   const { a } = world()
   if (giftId) await sql`delete from loyalty_programs where id = ${giftId}`
   if (createdStamps) await sql`delete from loyalty_programs where id = ${stampsId}`
-  await platform(a.id, { multiProgramEnabled: false })
+  await platform(a.id, { multiProgramEnabled: false, cardTypesEnabled: false })
   await sql.end()
 })
 

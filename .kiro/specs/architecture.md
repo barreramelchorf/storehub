@@ -68,7 +68,7 @@ Ambientes: `staging` (despliegue automático en cada push a `main`) y `prod` (al
 |----------|--------|------|
 | BD principal | `postgres:17.12-bookworm` (oficial), servicio `postgres-v2` | Debe ser Debian/glibc: Alpine ordena el texto distinto. Extensión `unaccent` |
 | Object storage | `dxflrs/garage:v2.5.0` (S3, un nodo), servicio `garage:9000` | Bucket `storehub`. La app usa variables `STORAGE_*` (S3 genérico) |
-| Redis | `redis:7.4.12-bookworm` (oficial), servicio `redis-v2` | Desplegado, **ningún código lo usa** (ARCH-3) |
+| Redis | `redis:7.4.12-bookworm` (oficial), servicio `redis-v2` | Desplegado; solo lo usa el límite de códigos de tarjeta no válidos por cajero (`lib/redis.ts`, D13 de lealtad). Los demás límites siguen en memoria (ARCH-3) |
 
 Migrado desde los charts Bitnami (`bitnamilegacy`) el 2026-11-29 (TECH_DEBT SEC-2). PVC con retención Retain.
 

@@ -31,7 +31,7 @@ const issue = (body: Record<string, unknown>, who: 'admin' | 'cashier' = 'admin'
   as(world().a, who).post('/api/admin/loyalty/discount-cards', { programId: staffId, requestId: randomUUID(), customerName: 'Socio E2E', ...body })
 
 beforeAll(async () => {
-  expect((await platform(world().a.id, { multiProgramEnabled: true })).status).toBe(200)
+  expect((await platform(world().a.id, { multiProgramEnabled: true, cardTypesEnabled: true })).status).toBe(200)
   const r = await admin().post('/api/admin/loyalty/programs', { name: 'Descuento E2E', cardType: 'discount', typeConfig: rules() })
   expect(r.status, JSON.stringify(r.body)).toBe(201)
   dsId = r.body.id
@@ -41,7 +41,7 @@ beforeAll(async () => {
 })
 afterAll(async () => {
   for (const id of [dsId, staffId]) if (id) await sql`delete from loyalty_programs where id = ${id}`
-  await platform(world().a.id, { multiProgramEnabled: false })
+  await platform(world().a.id, { multiProgramEnabled: false, cardTypesEnabled: false })
   await sql.end()
 })
 

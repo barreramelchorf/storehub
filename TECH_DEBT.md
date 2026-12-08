@@ -650,9 +650,10 @@ Detalles menores de los tipos (solo lealtad), por si se vuelven un problema:
   grande: todas las queries, transacciones y el pool); (b) más barato: pruebas automáticas que
   verifiquen que cada ruta admin filtra por tenant, y un rol de BD sin superusuario.
 
-### ARCH-3 — Redis sin uso; propuesta: store compartido de límites de peticiones
-- Desplegado en staging y prod desde junio; 0 llaves, 0 lecturas/escrituras (solo sondas de salud).
-  `ioredis` 5.3.2 en dependencias sin importarse.
+### ARCH-3 — Redis casi sin uso; propuesta: store compartido de límites de peticiones
+- Desplegado en staging y prod desde junio. Primer uso (rama `feat/loyalty-card-types`, D13): el límite de códigos de tarjeta
+  no válidos por cajero (`apps/api/src/lib/redis.ts`, `lib/loyalty/code-guard.ts`), que falla abierto si Redis no responde.
+  El resto de los límites sigue en memoria.
 - Problema real que resolvería: los contadores de `@fastify/rate-limit` viven en memoria de cada pod
   (prod 2-6 réplicas), así que los topes (login 10/15 min por cuenta, 30/15 min por IP; registro 60/h;
   recuperación 30/h) son hasta N veces más altos. Nota: el límite de login por IP usa un limitador

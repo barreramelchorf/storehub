@@ -34,7 +34,7 @@ Solo escáner de Lealtad y panel `/admin/loyalty`. **No se toca** `routes/sales.
 | **NO se reutiliza:** `dailyLimitReached` para dinero | Cuenta `earn` hechos por una persona; cashback puede acumularse varias veces al día. Los movimientos de dinero usan tipos propios y no entran a ese conteo. |
 | **NO se reutiliza:** `/api/admin/loyalty/adjust` tal cual para dinero | Hace `Math.max(0, …)` y guarda el `delta` original aunque se haya recortado: libro y saldo se desfasan. Para dinero se rechaza en vez de recortar. |
 
-## 3. Modelo de datos (migraciones desde 0040, a mano e idempotentes)
+## 3. Modelo de datos (migraciones desde 0041; 0040 es de la demo de la landing, a mano e idempotentes)
 
 ### 3.1 `loyalty_programs`
 - `card_type text not null default 'stamps'` con `CHECK (card_type in ('stamps','coupon','cashback','gift','discount'))`.
@@ -214,7 +214,7 @@ Regla del dueño: listados antes de proponer. Marcados con su resolución.
 
 ## 8. Partes (cada una con pruebas unitarias, e2e en Compose y navegador con la imagen de producción)
 
-1. **Base común + regalo.** Migraciones (0040 enum, 0041 columnas), Zod, `movements.ts` (dinero), `operate`/`scan`, programa con tipo (crear, editar reglas, tipo inmutable), pase Apple/Google de saldo, escáner con monto + `ConfirmDialog`, vender y recargar regalo, reversa, anular con saldo, borrado bloqueado, snapshots de sellos. Es la parte grande; el resto reutiliza su infraestructura.
+1. **Base común + regalo.** Migraciones (0041 enum, 0042 columnas), Zod, `movements.ts` (dinero), `operate`/`scan`, programa con tipo (crear, editar reglas, tipo inmutable), pase Apple/Google de saldo, escáner con monto + `ConfirmDialog`, vender y recargar regalo, reversa, anular con saldo, borrado bloqueado, snapshots de sellos. Es la parte grande; el resto reutiliza su infraestructura.
 2. **Cashback.** Acumular, gastar y combinar; avisos.
 3. **Cupón.** Canje de un uso, vigencia, tope, pase.
 4. **Descuento.** Pase y pantalla del escáner, registro de uso.
@@ -244,9 +244,44 @@ D1 `storeCard` + `LoyaltyClass` para todos. D2 vencimiento opcional, default sin
 
 P1 la recarga renueva la vigencia de toda la tarjeta. P2 diseño de 4.6 (mínimo hoy + 30 días con aviso a los pases; botón rojo para saltarlo bajo responsabilidad del negocio). Formatos de uso: solo POS, solo lealtad, lealtad + POS; esta fase es solo lealtad y lo pendiente del POS está en `TECH_DEBT.md`.
 
+**Decisiones del 2026-12-07 (revisión de integración):**
+- **D11.** Programa de regalo o cashback desactivado: el saldo se sigue gastando y los movimientos se pueden revertir. Desactivar solo
+  detiene ventas y recargas de regalo, registros y cashback nuevo. El saldo sigue venciendo con su regla. La tarjeta se escanea en modo
+  "solo usar saldo". Cupón y descuento desactivados: sin cambio ("Programa inactivo").
+- **D12.** Ajuste positivo (`/balance-adjust`) en una tarjeta con fecha vencida: se rechaza sin mover nada. Regalo: "Esta tarjeta
+  venció el {fecha}. Para darle saldo usa Recargar." Cashback: "Esta tarjeta venció el {fecha}. El saldo vuelve con su siguiente
+  compra." La recarga sigue renovando la fecha (P1). Ajustes negativos y anulación: sin cambio.
+- **D13.** Límite de códigos que no existen en la tienda, por cajero, en `/scan` y `/operate`: más de 20 en cualquier tramo de 10
+  minutos bloquea a ese cajero 10 minutos (429, "Demasiados códigos no válidos. Espera unos minutos e intenta de nuevo.", con
+  `Retry-After`). Detalles acordados el mismo día:
+  - Contador en Redis (el `redis-v2` ya desplegado), compartido por todas las réplicas. Si Redis no responde, no se bloquea y se
+    registra en el log (una línea por minuto).
+  - Solo cuentan los códigos con formato válido. Un UUID de tarjeta (búsqueda por celular, pases viejos) no cuenta y no se bloquea.
+  - Durante el bloqueo se rechaza todo lo que llega por código, válido o no. Si los válidos pasaran, la respuesta diría cuáles existen.
+  - Un código válido no reinicia la cuenta. Nadie lo desbloquea antes. Otros usuarios no se afectan. Una fila de `audit_log`
+    (`loyalty_code_lockout`) al empezar el bloqueo.
+  - El límite por IP actual se queda.
+  - El escáner del POS (`/api/admin/pos/loyalty/scan`) queda fuera, por decisión del dueño: riesgo aceptado. Los códigos tienen
+    32^8 ≈ 1.1 billones de combinaciones.
+- **D14.** Los tipos nuevos son UN add-on por tienda (`config.modules.loyaltyCardTypes`), activado en `/platform` y dependiente de
+  lealtad. Hay dos add-ons sobre lealtad:
+
+  | Add-ons | Programas permitidos |
+  |---|---|
+  | ninguno | un programa de sellos |
+  | solo múltiples programas | varios de sellos |
+  | solo tipos de tarjeta | uno de cada tipo |
+  | los dos | los que quieran de cualquier tipo |
+
+  Si se quita el add-on con programas existentes, sigue lo mismo que en D11: se usa el saldo y los cupones y descuentos vigentes, y se
+  puede editar, desactivar, anular, revertir, ajustar y aplicar o cancelar vencimientos. Se bloquea reactivar, crear programas, vender,
+  recargar, entregar descuentos, el registro público y el cashback. La recuperación de la tarjeta por correo sigue funcionando.
+- **D15.** Fiscal: sin contador; la tarjeta de regalo la habilita el add-on. Sin cambio de código; el aviso de D5 se queda.
+- **D16.** Vencimiento: el aviso legal actual basta; sin bloqueo extra en producción.
+
 ## 11. Parte 1 construida (2026-12-06)
 
-Hecho: migraciones 0040 (valores del enum) y 0041 (columnas), tipo de programa (se elige al crear y no cambia: más estricto que
+Hecho: migraciones 0041 (valores del enum) y 0042 (columnas), tipo de programa (se elige al crear y no cambia: más estricto que
 "mientras no haya tarjetas"), libro con dinero, `movements.ts` (`loadBalance`, `spendBalance`, `adjustBalance`, `reverseMovement`),
 rutas en `routes/loyalty-balance.ts`, escaneo de solo lectura para tipos distintos de sellos, vender/recargar/ajustar/revertir/anular con
 saldo, borrado bloqueado, pases Apple y Google con saldo, avisos por tipo, pantallas del panel y del escáner.
@@ -324,17 +359,17 @@ Ajuste respecto al diseño: la operación de gasto no usa `purchase_cents` ni `p
   tarjeta y fecha de vencimiento.
 - Pase: «VENCE» como texto mientras haya saldo y la fecha no haya pasado. **Sin** `expirationDate` / `validTimeInterval`: el saldo se
   puede renovar y el pase no debe irse a "vencidos" y volver.
-- Migración 0042: el `CHECK` de `loyalty_notice_log.kind` acepta `expiring`, `expiry_applied`, `expiry_cancelled`.
+- Migración 0043: el `CHECK` de `loyalty_notice_log.kind` acepta `expiring`, `expiry_applied`, `expiry_cancelled`.
 
 ## 16. Entrega para la sesión integradora (2026-12-07)
 
 Rama `feat/loyalty-card-types` (worktree `/Users/fernando/Code/storehub-tipos`), al día con `origin/main` (incluye logo y `a7ea123`).
 Sin push. Un commit por parte, archivos agregados por nombre.
 
-**Migraciones** (a mano, idempotentes, corridas dos veces en Compose): 0040 (valores del enum `loyalty_tx_type`, archivo propio), 0041
-(columnas nuevas con default o null), 0042 (`CHECK` de tipos de aviso). Consultas para producción antes de desplegar, todas deben dar 0:
-`select count(*) from loyalty_programs where card_type <> 'stamps'` (después de 0041) y
-`select count(*) from loyalty_notice_log where kind not in ('birthday', 'inactive')` (antes de 0042).
+**Migraciones** (a mano, idempotentes, corridas dos veces en Compose): 0041 (valores del enum `loyalty_tx_type`, archivo propio), 0042
+(columnas nuevas con default o null), 0043 (`CHECK` de tipos de aviso). Consultas para producción antes de desplegar, todas deben dar 0:
+`select count(*) from loyalty_programs where card_type <> 'stamps'` (después de 0042) y
+`select count(*) from loyalty_notice_log where kind not in ('birthday', 'inactive')` (antes de 0043).
 
 **Lo que toca fuera de lealtad:** `lib/rate-limits.ts` (`GENERAL_IP_LIMIT_MAX`, `ENROLL_IP_LIMIT_MAX`, `OPERATE_IP_LIMIT_MAX`, mismos
 valores por defecto que antes (600/min, 60/h, 120/min); solo `docker-compose.yml` local los sube para la suite e2e; el cluster no los define), `docker-compose.yml`, `server.ts` (registra
@@ -373,4 +408,66 @@ suite completa pasó 3 veces seguidas (244/244).
 
 **Notas para integrar:** `apps/web/tsconfig.tsbuildinfo` está versionado y `tsc` lo modifica (se restauró en cada commit). Dos
 corridas e2e seguidas chocan con el límite de inicio de sesión por IP (ya existía): reiniciar la API entre corridas. Las migraciones
-0040–0042 se pueden renumerar si `main` agrega otras antes.
+se renumeraron el 2026-12-07 a 0041–0044 porque `main` agregó `0040_loyalty_demo_cards` (ya en producción en v0.53.0); los `when` van después del suyo (1796470000000), como exige `migrations-journal.test.ts`.
+
+## 17. Correcciones de la revisión de integración y D11–D14 (2026-12-07)
+
+Commits en la rama: `fix(loyalty): correcciones de la revisión de integración (puntos 1-7, D11, D12)` y
+`feat(loyalty): add-on de tipos de tarjeta (D14) y límite de códigos no válidos (D13)`.
+
+- **Punto 1.** Compra con saldo + cashback en un savepoint: si el cashback falla se deshace también el gasto; el reintento no responde 200.
+- **Punto 2.** Migración **0044** (`loyalty_expiry_applications` y `loyalty_expiry_application_cards`, tablas nuevas, sin
+  restricciones sobre datos existentes: no hay consulta previa en producción). Cancelar solo restaura las tarjetas de esa aplicación
+  que aún tienen su fecha. Una fecha nunca aplicada se rechaza.
+- **Punto 3.** El reintento de aplicar encola los avisos que falten. Los avisos de vencimiento van en una cola propia
+  (`loyalty-expiry-notice-send`), con el id del aviso como id del trabajo.
+- **Punto 4.** El pase se reemite cuando una operación rechazada venció un saldo (gasto, compra, reversa, recarga, ajuste). En anular,
+  el caso no se puede dar hoy porque el vencimiento deja el saldo en 0. Queda como protección.
+- **Punto 5.** La pasada de vencimiento tiene try/catch por tarjeta. Los avisos de cumpleaños e inactividad no dependen de ella.
+- **Punto 6.** Fechas de calendario reales ("2027-02-31" se rechaza antes de llegar a PostgreSQL).
+- **Punto 7.** Una clave repetida en otra tarjeta responde 409 sin datos de la otra tarjeta.
+
+**Fuera de lealtad:**
+- `lib/redis.ts` (nuevo, primer uso de `REDIS_URL`, que ya llega al API en staging y prod) y `server.ts`, que conecta y cierra Redis.
+- `routes/platform.ts` y `/platform` (casilla "Tipos de tarjeta").
+- Filtro `loyalty_code_lockout` en Auditoría.
+- `e2e/client.ts`, que ahora devuelve los headers.
+- Al rebasar sobre `main` (demo de la landing):
+  - `lib/loyalty/create-card.ts` (`insertCard`, compartido con la demo) acepta una revisión opcional dentro de la misma
+    transacción. El registro de cupones la usa para bloquear el programa y contar el tope, así que sigue habiendo una sola
+    forma de crear una tarjeta.
+  - En `pass-builder.ts` y `google-pass.ts` quedaron los dos lados: la tarjeta de demo vencida sin datos del cliente, y los
+    datos de cupón, descuento y saldo.
+
+**Despliegue (para la sesión integradora):**
+- **Volver a la imagen anterior no es seguro en cuanto una tienda tiene un programa de otro tipo.** La versión vieja suma sellos a
+  tarjetas de regalo, acepta registros en programas de regalo y edita puntos. Con D14 eso solo pasa después de activar el add-on en
+  una tienda. Antes de eso, volver atrás es seguro (Xalli solo tiene sellos).
+- **Worker en despliegue gradual:** los Deployments de api y web usan RollingUpdate (maxSurge 1, maxUnavailable 0,
+  `infra/applications/storehub/kubernetes/index.ts`). El worker no define estrategia: usa el RollingUpdate por defecto de Kubernetes,
+  con `workerReplicas` 1. Un worker viejo y uno nuevo pueden convivir unos segundos. Los avisos `expiry_applied` y `expiry_cancelled`
+  van por una cola que el worker viejo no escucha, así que no los marca como fallidos. **No hace falta cambiar infra.**
+- **Redis:** si `redis-v2` no está sano en producción, D13 no bloquea (falla abierto) y el resto funciona igual. Vale la pena mirar el
+  log `invalid-code limit skipped` tras desplegar.
+- **Migración 0044:** solo crea tablas, es idempotente y se corrió dos veces en Compose.
+
+**Verificado (Compose, imagen de producción de API, worker y web):**
+- tsc del API; unitarios del API 519/519 (incluye `loyalty-addons.test.ts`); unitarios de la web 65/65; build de la web.
+- e2e completo 265/265, con `loyalty-review`, `loyalty-addons` y `loyalty-code-guard` nuevos.
+- Navegador 38/38, con la sección nueva del add-on retirado: `/platform`, panel del administrador y escáner del cajero.
+- Cada corrección se quitó a propósito y su prueba falló (puntos 1–7, D11, D12 y cada regla de D13 y D14). Esa revisión encontró una
+  carrera en D13: dos códigos no válidos al mismo tiempo al empezar el bloqueo. Quedó corregida dentro del script de Redis.
+- Redis detenido: 25 códigos no válidos respondieron 404 sin bloquear.
+
+**No verificado:**
+- Redis real del cluster (contraseña y red de `redis-v2` en producción).
+- Apple Wallet y Google Wallet reales.
+- Varias réplicas del API a la vez: en Compose hay una. El contador está en Redis y el script es atómico, pero no se probó con dos
+  procesos.
+
+**Supuestos sobre producción:**
+- Ninguna tienda tiene `loyaltyCardTypes` hoy: el campo es nuevo.
+- Ningún programa es de otro tipo.
+- `REDIS_URL` del secret apunta a `redis-v2` con su contraseña (`infra/applications/storehub/index.ts:52`).
+- Un cajero normal no escanea más de 20 códigos inexistentes en 10 minutos. La prueba "100 escaneos válidos + 20 no válidos no
+  bloquean" lo cubre.

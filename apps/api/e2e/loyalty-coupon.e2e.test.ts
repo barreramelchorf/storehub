@@ -33,14 +33,14 @@ const use = (c: string, requestId = randomUUID(), who: 'admin' | 'cashier' = 'ca
 
 beforeAll(async () => {
   const { a } = world()
-  expect((await platform(a.id, { multiProgramEnabled: true })).status).toBe(200)
+  expect((await platform(a.id, { multiProgramEnabled: true, cardTypesEnabled: true })).status).toBe(200)
   const r = await admin().post('/api/admin/loyalty/programs', { name: 'Cupón E2E', cardType: 'coupon', typeConfig: rules() })
   expect(r.status, JSON.stringify(r.body)).toBe(201)
   cpId = r.body.id
 })
 afterAll(async () => {
   if (cpId) await sql`delete from loyalty_programs where id = ${cpId}`
-  await platform(world().a.id, { multiProgramEnabled: false })
+  await platform(world().a.id, { multiProgramEnabled: false, cardTypesEnabled: false })
   await sql.end()
 })
 

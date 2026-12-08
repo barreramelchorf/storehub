@@ -263,7 +263,7 @@ export const campaignCategories = pgTable('campaign_categories', {
 export const loyaltyPlatformEnum = pgEnum('loyalty_platform', ['apple', 'google', 'unknown'])
 export const loyaltyCardStatusEnum = pgEnum('loyalty_card_status', ['active', 'blocked', 'voided'])
 // earn/redeem/adjust: stamps. topup/spend/cashback/reversal/expire: money (gift, cashback). coupon_use, discount_use: coupon
-// and discount cards (migration 0040, .kiro/specs/loyalty-card-types.md).
+// and discount cards (migration 0041, .kiro/specs/loyalty-card-types.md).
 export const loyaltyTxTypeEnum = pgEnum('loyalty_tx_type', ['earn', 'redeem', 'adjust', 'topup', 'spend', 'cashback', 'coupon_use', 'discount_use', 'reversal', 'expire'])
 export const loyaltyCampaignStatusEnum = pgEnum('loyalty_campaign_status', ['pending', 'sending', 'sent', 'failed'])
 
@@ -287,7 +287,7 @@ export const loyaltyPrograms = pgTable('loyalty_programs', {
   // notifications jsonb: { earn, prize, redeem, birthday, inactive } → { enabled, message[, days] }.
   // Missing keys use the defaults in @storehub/schemas (resolveNotifications).
   notifications: jsonb('notifications').notNull().default({}),
-  // Card type (migration 0041): stamps (default, every program before this) | coupon | cashback | gift | discount. Cannot be
+  // Card type (migration 0042): stamps (default, every program before this) | coupon | cashback | gift | discount. Cannot be
   // changed once the program has cards. typeConfig holds the rules of the type (validated by @storehub/schemas).
   cardType: text('card_type').notNull().default('stamps'),
   typeConfig: jsonb('type_config').notNull().default({}),
@@ -310,7 +310,7 @@ export const loyaltyCards = pgTable('loyalty_cards', {
   // asks the customer for the full date.
   birthYearUnknown: boolean('birth_year_unknown').notNull().default(false),
   points: integer('points').notNull().default(0),
-  // Money balance in cents (gift, cashback); CHECK >= 0 in the database. `points` is stamps only (migration 0041).
+  // Money balance in cents (gift, cashback); CHECK >= 0 in the database. `points` is stamps only (migration 0042).
   balanceCents: integer('balance_cents').notNull().default(0),
   // Uses left of a coupon card, and the card's expiry (NULL = none).
   usesLeft: integer('uses_left'),
@@ -366,7 +366,7 @@ export const loyaltyTransactions = pgTable('loyalty_transactions', {
   requestId: uuid('request_id'),
   // Sale that produced this movement (stamp at checkout, reversal on cancel). Migration 0038.
   saleId: uuid('sale_id').references(() => sales.id, { onDelete: 'set null' }),
-  // Money movements (migration 0041): signed cents, the card's balance after it, the purchase total the cashier typed,
+  // Money movements (migration 0042): signed cents, the card's balance after it, the purchase total the cashier typed,
   // the movement it belongs to (second row of one operation) and the movement it undoes (once per movement).
   amountCents: integer('amount_cents'),
   balanceAfterCents: integer('balance_after_cents'),
@@ -459,7 +459,7 @@ export const loyaltyNoticeLog = pgTable('loyalty_notice_log', {
   index('loyalty_notice_log_program_created').on(t.programId, t.createdAt),
 ])
 
-// "Vencer el saldo de tarjetas ya entregadas" (part 5, migration 0043): each application and the cards it changed, with the
+// "Vencer el saldo de tarjetas ya entregadas" (part 5, migration 0044): each application and the cards it changed, with the
 // expiry each had before, so a cancel restores exactly those cards.
 export const loyaltyExpiryApplications = pgTable('loyalty_expiry_applications', {
   id: uuid('id').primaryKey().defaultRandom(),

@@ -35,6 +35,49 @@ export function allowsPublicEnrollment(t: string | null | undefined, typeConfig?
   return true
 }
 
+// ─── Add-ons (D14) ─────────────────────────────────────────────────────────
+// Two add-ons on top of loyalty, turned on by the platform owner in /platform:
+//  - `loyaltyMultiProgram`: more than one program of the SAME type,
+//  - `loyaltyCardTypes`: the types other than stamps (one program of each without multi-program).
+// Without the types add-on (never had it, or it was removed) a program of another type keeps working for what the
+// customer already has: balance, valid coupons and discounts. Nothing new comes in (sales, reloads, enrollments,
+// cashback), the same as a deactivated program (D11).
+
+export interface LoyaltyAddons { multiProgram: boolean; cardTypes: boolean }
+
+/** The add-ons of a tenant, from its `config`. Both depend on loyalty being on. */
+export function loyaltyAddonsOf(tenantConfig: unknown): LoyaltyAddons {
+  const m = ((tenantConfig as { modules?: Record<string, unknown> } | null | undefined)?.modules ?? {}) as Record<string, unknown>
+  const loyalty = m.loyalty === true
+  return { multiProgram: loyalty && m.loyaltyMultiProgram === true, cardTypes: loyalty && m.loyaltyCardTypes === true }
+}
+
+export const CARD_TYPES_ADDON_REQUIRED = 'Las tarjetas de regalo, cashback, cupón y descuento requieren el add-on de tipos de tarjeta.'
+export const MULTI_PROGRAM_REQUIRED = 'Crear más de un programa del mismo tipo requiere el add-on de múltiples programas.'
+/** Refusal for a sale, a reload or a hand-out on a program whose type the store no longer has. */
+export const CARD_TYPES_ADDON_REMOVED = 'Esta tienda ya no tiene el add-on de tipos de tarjeta: no se pueden vender, recargar ni entregar tarjetas nuevas. El saldo y los cupones vigentes sí se pueden usar.'
+/** Cashier-facing, on a program that takes nothing new (deactivated, or the add-on removed). */
+export const CASHBACK_SPEND_ONLY = 'Este programa ya no da cashback. El cliente sí puede usar su saldo.'
+export const GIFT_SPEND_ONLY = 'Esta tarjeta ya no se puede recargar. El cliente sí puede usar su saldo.'
+export const CARD_TYPES_ADDON_REACTIVATE = 'Para reactivar este programa la tienda necesita el add-on de tipos de tarjeta.'
+
+/** Whether the store may create (or reactivate) a program of this type. */
+export function cardTypeAllowed(t: string | null | undefined, addons: LoyaltyAddons): boolean {
+  return cardTypeOf(t) === 'stamps' || addons.cardTypes
+}
+
+/** Why a new program of `t` cannot be created, or null. `sameTypeCount`: programs of that type the store already has. */
+export function programCreationProblem(t: string | null | undefined, addons: LoyaltyAddons, sameTypeCount: number): string | null {
+  if (!cardTypeAllowed(t, addons)) return CARD_TYPES_ADDON_REQUIRED
+  if (!addons.multiProgram && sameTypeCount >= 1) return MULTI_PROGRAM_REQUIRED
+  return null
+}
+
+/** D11 + D14: whether a program takes anything new (sales, reloads, enrollments, cashback). Spending never depends on it. */
+export function programTakesNew(program: { active: boolean; cardType: string | null }, addons: LoyaltyAddons): boolean {
+  return program.active && cardTypeAllowed(program.cardType, addons)
+}
+
 /** Whether staff hand out the cards of the program from the panel (gift cards, discount cards issued by staff). */
 export function issuedByStaff(t: string | null | undefined, typeConfig?: unknown): boolean {
   const type = cardTypeOf(t)

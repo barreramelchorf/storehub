@@ -49,7 +49,7 @@ export async function platformRoutes(app: FastifyInstance) {
 
   app.put('/api/platform/tenants/:id', async (request, reply) => {
     const { id } = request.params as { id: string }
-    const { name, customDomain, giro, loyaltyEnabled, multiProgramEnabled } = request.body as any
+    const { name, customDomain, giro, loyaltyEnabled, multiProgramEnabled, cardTypesEnabled } = request.body as any
     const updates: any = {}
     if (name) updates.name = name
     if (customDomain !== undefined) updates.customDomain = customDomain || null
@@ -57,9 +57,9 @@ export async function platformRoutes(app: FastifyInstance) {
 
     // Loyalty add-ons toggled centrally from the platform panel (NOT by tenant).
     // Merge into config.modules so we don't clobber branding/other modules.
-    // `loyaltyMultiProgram` depends on `loyalty`: it can only be on if loyalty is
-    // on, and turning loyalty off also turns multi-program off.
-    if (loyaltyEnabled !== undefined || multiProgramEnabled !== undefined) {
+    // `loyaltyMultiProgram` and `loyaltyCardTypes` (gift, cashback, coupon, discount: D14) depend on `loyalty`: they
+    // can only be on if loyalty is on, and turning loyalty off also turns them off.
+    if (loyaltyEnabled !== undefined || multiProgramEnabled !== undefined || cardTypesEnabled !== undefined) {
       const current = await db.query.tenants.findFirst({ where: (t, { eq }) => eq(t.id, id), columns: { config: true } })
       const config = (current?.config as any) ?? {}
       const modules = { ...(config.modules ?? {}) }
@@ -70,9 +70,13 @@ export async function platformRoutes(app: FastifyInstance) {
       if (multiProgramEnabled !== undefined) {
         modules.loyaltyMultiProgram = Boolean(multiProgramEnabled)
       }
-      // Enforce dependency: multi-program requires loyalty.
+      if (cardTypesEnabled !== undefined) {
+        modules.loyaltyCardTypes = Boolean(cardTypesEnabled)
+      }
+      // Enforce dependency: both add-ons require loyalty.
       if (!modules.loyalty) {
         modules.loyaltyMultiProgram = false
+        modules.loyaltyCardTypes = false
       }
 
       updates.config = { ...config, modules }
