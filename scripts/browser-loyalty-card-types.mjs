@@ -754,7 +754,7 @@ try {
     await shot(k, '17-cupon-usado')
   })
   await k.close()
-  await step('el administrador devuelve el uso marcado por error desde el detalle', async () => {
+  await step('el administrador ve que un cupón usado no se puede entregar y devuelve el uso marcado por error desde el detalle', async () => {
     const pg = await browser2.newPage()
     await pg.setViewport({ width: 1280, height: 900 })
     trackDialogs(pg, dialogs)
@@ -763,9 +763,15 @@ try {
     await pg.goto(`${WEB}/t/${slug}/admin/loyalty`, { waitUntil: 'networkidle2' })
     await clickText(pg, 'Tarjetas')
     await waitText(pg, 'Cliente Cupon')
+    // A used coupon is not delivered again (cardDeliveryProblem): the list says why instead of "Entregar tarjeta".
+    await waitText(pg, 'Cupón usado')
     await clickText(pg, 'Cliente Cupon', { tag: 'p' })
     await waitText(pg, 'Historial de movimientos')
     assert((await pg.$eval('[data-testid="card-coupon-state"]', (e) => e.textContent)) === 'Usado', 'el detalle no muestra Usado')
+    await waitText(pg, 'Este cupón ya se usó; no se puede entregar.')
+    // Only inside the card detail (the dialog): the other cards of the list behind it keep their own button.
+    const handoffButtons = async () => pg.evaluate(() => [...(document.querySelector('[role="dialog"][aria-label="Detalle del cliente"]')?.querySelectorAll('button') ?? [])].filter((b) => b.textContent.trim() === 'Entregar tarjeta' && b.getClientRects().length).length)
+    assert((await handoffButtons()) === 0, 'un cupón usado no debe ofrecer "Entregar tarjeta"')
     await clickText(pg, 'Devolver uso')
     await waitText(pg, 'Devolver uso del cupón')
     await typeInto(pg, 'input[placeholder="Ej. Se cobró dos veces"]', 'Se escaneó por error')
@@ -773,6 +779,8 @@ try {
     await waitText(pg, 'Se devolverá el uso del cupón al cliente.')
     await clickText(pg, 'Confirmar', { last: true })
     await pg.waitForFunction(() => document.querySelector('[data-testid="card-coupon-state"]')?.textContent === 'Disponible', { timeout: 10000 })
+    // Available again: it can be delivered again.
+    await pg.waitForFunction(() => [...(document.querySelector('[role="dialog"][aria-label="Detalle del cliente"]')?.querySelectorAll('button') ?? [])].some((b) => b.textContent.trim() === 'Entregar tarjeta' && b.getClientRects().length), { timeout: 10000 })
     await shot(pg, '18-cupon-devuelto')
     assert(psql(`select uses_left from loyalty_cards where id='${created.cpCard}'`) === '1', 'el uso no se devolvió')
     await pg.close()

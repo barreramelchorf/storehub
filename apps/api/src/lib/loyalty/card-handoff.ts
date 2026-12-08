@@ -3,6 +3,8 @@
  * same single-use page as the recovery email. For customers who struggle with the self-service flow
  * (scan, enroll, open the email, come back). Pure rules here; routes in routes/loyalty-admin.ts.
  */
+import { cardDeliveryProblem } from '@storehub/schemas'
+
 export const HANDOFF_TTL_MS = 10 * 60 * 1000
 
 export type HandoffStatus = 'pending' | 'used' | 'expired'
@@ -14,8 +16,7 @@ export function handoffStatus(t: { usedAt: Date | null; expiresAt: Date }, now: 
 }
 
 /** Whether a card can be handed over; returns the Spanish message for the staff otherwise. */
-export function handoffBlockedReason(status: string): string | null {
-  if (status === 'blocked') return 'Este cliente está bloqueado; no se le puede entregar la tarjeta.'
-  if (status === 'voided') return 'Esta tarjeta está anulada; no se puede entregar.'
-  return null
+/** Why this card cannot be delivered (same rule as the panel: cardDeliveryProblem in @storehub/schemas), or null. */
+export function handoffBlockedReason(card: { status: string; usesLeft?: number | null; expiresAt?: Date | string | null }, cardType?: string | null): string | null {
+  return cardDeliveryProblem(card, cardType, { timeZone: process.env.BUSINESS_TIMEZONE })?.staff ?? null
 }

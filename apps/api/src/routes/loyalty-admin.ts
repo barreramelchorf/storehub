@@ -439,10 +439,11 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
     const tenantId = request.tenant.id
     const card = await db.query.loyaltyCards.findFirst({
       where: (c, { eq, and }) => and(eq(c.id, id), eq(c.tenantId, tenantId)),
-      columns: { id: true, status: true },
+      columns: { id: true, status: true, usesLeft: true, expiresAt: true },
+      with: { program: { columns: { cardType: true } } },
     })
     if (!card) return reply.code(404).send({ error: 'Tarjeta no encontrada' })
-    const blocked = handoffBlockedReason(card.status)
+    const blocked = handoffBlockedReason(card, card.program?.cardType)
     if (blocked) return reply.code(409).send({ error: blocked })
 
     const now = new Date()
