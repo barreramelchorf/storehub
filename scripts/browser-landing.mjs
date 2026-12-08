@@ -156,8 +156,18 @@ try {
     check(imgs.every((i) => i.ok && i.w && i.h), `imágenes rotas o sin tamaño: ${JSON.stringify(imgs.filter((i) => !i.ok || !i.w))}`)
     // The card types are available (not "coming soon"): one card per type, drawn with PassPreview, with its use cases.
     check(!/Próximamente/.test(await text(d)), 'no debe haber "Próximamente": los tipos de tarjeta ya están disponibles')
-    const types = await d.evaluate(() => [...document.querySelectorAll('[data-testid="card-types"] article h3')].map((h) => h.textContent))
-    check(JSON.stringify(types) === JSON.stringify(['Tarjeta de sellos', 'Cupón', 'Cashback', 'Tarjeta de regalo', 'Tarjeta de descuento']), `tipos de tarjeta: ${JSON.stringify(types)}`)
+    const types = await d.evaluate(() => [...document.querySelectorAll('[data-testid="card-types"] [role="tab"]')].map((h) => h.textContent))
+    check(JSON.stringify(types) === JSON.stringify(['Sellos', 'Cupón', 'Cashback', 'Regalo', 'Descuento']), `tipos de tarjeta: ${JSON.stringify(types)}`)
+    // Tabs: a click and the arrow keys change the panel and the phone in front.
+    const panel = () => d.evaluate(() => document.querySelector('[data-testid="card-type-panel"] h3')?.textContent)
+    const front = () => d.evaluate(() => document.querySelector('[data-testid="card-types"] [data-active="true"] [data-testid="pass-counter"]')?.textContent)
+    check((await panel()) === 'Tarjeta de sellos' && (await front()) === '3 de 5', `inicio: ${await panel()} / ${await front()}`)
+    await d.click('#tipo-tab-gift'); await sleep(700)
+    check((await panel()) === 'Tarjeta de regalo' && (await front()) === '$500.00', `regalo: ${await panel()} / ${await front()}`)
+    await d.keyboard.press('ArrowRight'); await sleep(700)
+    check((await panel()) === 'Tarjeta de descuento' && await d.evaluate(() => document.activeElement?.id) === 'tipo-tab-discount', 'la flecha derecha debe pasar a Descuento con el foco')
+    await d.keyboard.press('Home'); await sleep(700)
+    check((await panel()) === 'Tarjeta de sellos', 'Inicio debe volver a Sellos')
     check(await d.evaluate(() => document.querySelectorAll('[data-testid="card-types"] [data-testid="pass-counter"]').length) === 5, 'cada tipo debe mostrar su tarjeta')
   })
   await test('sin número de WhatsApp configurado no hay botón de WhatsApp', async () => {

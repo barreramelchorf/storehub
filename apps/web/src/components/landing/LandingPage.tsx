@@ -1,4 +1,5 @@
 import { LandingDemo } from './LandingDemo'
+import { CardTypesShowcase } from './CardTypesShowcase'
 import { PassPreview } from '@/app/t/[slug]/admin/loyalty/PassPreview'
 import { demoCardProps, type DemoConfig } from '@/lib/landing-demo'
 import { PRIVACY_FOOTER, whatsappUrl } from '@/lib/landing-demo'
@@ -51,42 +52,6 @@ const FEATURES: Array<{ title: string; text: string; shots: Shot[]; wide?: boole
   },
 ]
 
-/**
- * The card types (Lealtad only), each drawn with PassPreview (the panel's preview: same component and rules as the real
- * pass) and its use cases. Example values only.
- */
-const TYPES: Array<{ key: string; title: string; text: string; ideal: string; card: Record<string, unknown> }> = [
-  {
-    key: 'stamps', title: 'Tarjeta de sellos',
-    text: 'Cada visita suma un sello. Al completar la tarjeta, tu cliente gana su premio y vuelve a empezar.',
-    ideal: 'Cafeterías, panaderías y estéticas: "Junta 10 sellos y el siguiente es gratis".',
-    card: { programName: 'Tarjeta de sellos', samplePoints: 3 },
-  },
-  {
-    key: 'coupon', title: 'Cupón',
-    text: 'Una promoción de uno o varios usos, con fecha de vencimiento y un tope de cupones si lo quieres.',
-    ideal: 'Atraer clientes nuevos o mover un día flojo: "2x1 en cafés esta semana".',
-    card: { programName: 'Cupón', cardType: 'coupon', couponDescription: '2x1 en cafés', couponUses: 1 },
-  },
-  {
-    key: 'cashback', title: 'Cashback',
-    text: 'Un porcentaje de cada compra regresa como saldo para su siguiente visita. Capturas el monto al escanear su tarjeta.',
-    ideal: 'Clientes frecuentes que compran seguido: "5 % de regreso en cada compra".',
-    card: { programName: 'Cashback', cardType: 'cashback', sampleBalanceCents: 4500, cashbackPercentBp: 500 },
-  },
-  {
-    key: 'gift', title: 'Tarjeta de regalo',
-    text: 'Saldo que tus clientes compran para regalar. Se usa en tu negocio, en una o varias visitas, hasta agotarlo.',
-    ideal: 'Cumpleaños, Navidad, Día de las Madres y regalos de empresa.',
-    card: { programName: 'Tarjeta de regalo', cardType: 'gift', sampleBalanceCents: 50000 },
-  },
-  {
-    key: 'discount', title: 'Tarjeta de descuento',
-    text: 'Un descuento permanente para quien la lleva. Puede ser para cualquiera que se registre o solo para quien tú se la entregues.',
-    ideal: 'Empleados, socios, vecinos o clientes VIP: "10 % en todas tus bebidas".',
-    card: { programName: 'Descuento', cardType: 'discount', discountPercentBp: 1000, discountConditions: 'En bebidas' },
-  },
-]
 
 const STEPS = [
   { n: '1', title: 'Tu cliente agrega su tarjeta', text: 'Escanea un código QR en tu mostrador y la guarda en su billetera.' },
@@ -189,20 +154,13 @@ export function LandingPage({ whatsapp, walletPendingMs, demoConfig }: { whatsap
         </div>
       </section>
 
-      <section className="bg-[var(--color-surface)] py-14" aria-labelledby="tipos" data-testid="card-types">
-        <div className={container}>
-          <h2 id="tipos" className="text-center text-2xl font-extrabold text-[var(--color-text-dark)] md:text-3xl">Una tarjeta para cada promoción</h2>
-          <p className="mx-auto mt-2 max-w-2xl text-center">Además de sellos, puedes dar cupones, cashback, tarjetas de regalo y descuentos. Todas viven en el celular de tus clientes y les avisan solas.</p>
-          <div className="mt-10 grid gap-8 sm:grid-cols-2 lg:grid-cols-3">
-            {TYPES.map((t) => (
-              <article key={t.key} className="flex min-w-0 flex-col rounded-2xl bg-white p-5 ring-1 ring-[var(--color-border)]">
-                <div className="mx-auto w-full max-w-[240px]"><PassPreview {...sample} {...t.card} bare platform="apple" /></div>
-                <h3 className="mt-5 text-lg font-bold text-[var(--color-text-dark)]">{t.title}</h3>
-                <p className="mt-1">{t.text}</p>
-                <p className="mt-2 text-sm text-[var(--color-text)]"><span className="font-semibold text-[var(--color-text-dark)]">Ideal para:</span> {t.ideal}</p>
-              </article>
-            ))}
-          </div>
+      <section className="relative overflow-hidden bg-[#0b1020] py-16 md:py-24" aria-labelledby="tipos" data-testid="card-types">
+        <div aria-hidden="true" className="pointer-events-none absolute -top-40 right-0 h-[480px] w-[480px] rounded-full bg-[#635BFF]/25 blur-3xl" />
+        <div className={`${container} relative`}>
+          <p className="text-sm font-semibold uppercase tracking-[0.2em] text-[#a5a0ff]">Tipos de tarjeta</p>
+          <h2 id="tipos" className="mt-3 max-w-2xl text-3xl font-extrabold tracking-tight text-white md:text-5xl">Una tarjeta para cada promoción</h2>
+          <p className="mt-4 max-w-xl text-lg text-white/70">Además de sellos: cupones, cashback, tarjetas de regalo y descuentos. Todas viven en el celular de tus clientes y les avisan solas.</p>
+          <div className="mt-12"><CardTypesShowcase sample={sample} /></div>
         </div>
       </section>
 
