@@ -5,7 +5,7 @@ import { requirePermission } from '../middleware/permissions.js'
 import { LOGO_UPLOAD_LIMIT } from '../lib/rate-limits.js'
 import { LOGO_MAX_UPLOAD_BYTES, LogoError, MSG_TOO_HEAVY, findLogoBox, logoFileUrl, normalizeLogo } from '../lib/branding/logo-image.js'
 import { saveLogo } from '../lib/branding/logo-store.js'
-import { countProgramsUsingStoreLogo, pruneLogosSafely } from '../lib/branding/logo-events.js'
+import { pruneLogosSafely } from '../lib/branding/logo-events.js'
 
 /**
  * Logo upload. Two entry points with the permission of what the logo is for:
@@ -99,9 +99,4 @@ export async function brandingRoutes(app: FastifyInstance) {
   app.post('/api/admin/branding/logo/trim', { preHandler: requirePermission('settings.manage'), config }, handleLogoTrim)
   app.post('/api/admin/loyalty/logo/trim', { preHandler: requirePermission('loyalty.manage'), config }, handleLogoTrim)
 
-  // How many programs show the STORE logo (no logo of their own). The page asks before saving a
-  // change of the store logo: customers are only affected when this is above 0.
-  app.get('/api/admin/branding/logo/impact', { preHandler: requirePermission('settings.manage') }, async (request) => {
-    return { programs: await countProgramsUsingStoreLogo(request.tenant.id, request.tenant.config) }
-  })
 }

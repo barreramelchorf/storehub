@@ -345,3 +345,13 @@ Flujo: elegir archivo → se abre el recortador (ventana propia) → "Usar este 
 
 Diferencias con la propuesta: la copia reducida del recortador es de 1600 px (no 2048) y se usa también para "Quitar márgenes"; el marco siempre es de proporción fija, así que "Ajustado al logo" toma la proporción del logo encontrado.
 Los dibujos del logo de Apple y Google se extrajeron de `PassPreview.tsx` (`ApplePassLogo`, `GooglePassLogo`) y los usan la tarjeta y el recortador.
+
+## 10. Cambios después de la integración (2026-12-07)
+
+- Sin aviso al guardar o quitar el logo. Decisión del dueño: "si le da guardar, que se guarde y listo"; el mensaje
+  ("tus clientes no reciben ningún aviso") metía ruido. Se quitaron la pregunta de Configuración, la de "Quitar logo" del
+  programa, la opción `removeMessage` de `LogoUploader` y el endpoint `GET /api/admin/branding/logo/impact` (solo existía
+  para esa pregunta). Verificado en un iPhone real en staging: dos cambios de logo no mandaron ninguna notificación.
+- Vista previa de Android con logos opacos: el círculo usa el mismo color que Google recibe. Una sola regla,
+  `logoBackdropHex` (`@storehub/schemas/logo-backdrop`), en el servidor (`logo-images.ts`, píxeles de sharp) y en la vista
+  previa (`GooglePassLogo`, píxeles de un canvas).

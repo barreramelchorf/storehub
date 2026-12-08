@@ -1669,9 +1669,6 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
               unsaved={(current.branding?.logoUrl || '') !== (program?.branding?.logoUrl || '')}
               onChange={(url) => brand({ logoUrl: url })}
               help={info?.config?.branding?.logoUrl ? 'Si no subes uno, la tarjeta usa el logo de tu tienda.' : 'Si no subes uno, la tarjeta mostrará el dibujo de sellos.'}
-              removeMessage={info?.config?.branding?.logoUrl
-                ? 'La tarjeta de tus clientes usará el logo de tu tienda cuando guardes el programa. No reciben ningún aviso.'
-                : 'La tarjeta de tus clientes mostrará el dibujo de sellos cuando guardes el programa. No reciben ningún aviso.'}
             />
           </div>
           <div className="border-t border-gray-100 pt-4">

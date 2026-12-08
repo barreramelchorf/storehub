@@ -7,7 +7,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./loyalty-stamps": "./src/loyalty-stamps.ts",
-    "./money": "./src/money.ts"
+    "./money": "./src/money.ts",
+    "./logo-backdrop": "./src/logo-backdrop.ts"
   },
   "scripts": {
     "build": "tsc --noEmit"

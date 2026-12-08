@@ -11,16 +11,6 @@ import { pruneUnusedLogos } from './logo-store.js'
 
 type Log = { info: (obj: object, msg: string) => void; error: (obj: object, msg: string) => void }
 
-/** Programs of the store that show the store logo (no logo of their own). 0 when loyalty is off. */
-export async function countProgramsUsingStoreLogo(tenantId: string, config: unknown): Promise<number> {
-  if ((config as any)?.modules?.loyalty !== true) return 0
-  const programs = await db.query.loyaltyPrograms.findMany({
-    where: (p, { eq }) => eq(p.tenantId, tenantId),
-    columns: { branding: true },
-  })
-  return programs.filter((p) => !((p.branding as any)?.logoUrl ?? '').toString().trim()).length
-}
-
 export async function onStoreLogoChanged(tenantId: string, config: unknown, log: Log): Promise<void> {
   try {
     if ((config as any)?.modules?.loyalty === true) {
