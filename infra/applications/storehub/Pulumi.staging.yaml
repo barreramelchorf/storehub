@@ -5,8 +5,8 @@ config:
   # Max ms "Agregar a Wallet" shows "Preparando tu tarjeta…" (web WALLET_PENDING_MS, 1000-30000).
   storehub:walletPendingMs: "6000"
   storehub:landingWhatsapp: "5545783005"
-  storehub:version: dc4b9a5
-  storehub:migrationsVersion: dc4b9a5
+  storehub:version: bb551bf
+  storehub:migrationsVersion: bb551bf
   storehub:defaultTenantSlug: ""
   storehub:nextPublicApiUrl: ""
   storehub:logLevel: debug
