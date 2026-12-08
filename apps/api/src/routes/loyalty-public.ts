@@ -11,7 +11,7 @@ import crypto from 'node:crypto'
 import { db, loyaltyCards, loyaltyPrograms, loyaltyRecoveryTokens, loyaltyTransactions } from '@storehub/db'
 import { eq, and, gt, desc, isNull, ne, sql } from 'drizzle-orm'
 import { loyaltyAddonsOf, cardTypeAllowed, type LoyaltyAddons, loyaltyEnrollSchema, loyaltyRecoverRequestSchema, loyaltyRecoverCompleteSchema, missingCardData, allowsPublicEnrollment, cardTypeOf, cashbackConfigOf, formatPercentBp, couponConfigOf, couponExpiry, couponClosedReason, couponState, formatShortDate,
-  discountConfigOf, discountText, discountExpired, validityExpiry, validityEnded } from '@storehub/schemas'
+  discountConfigOf, discountText, discountExpired, validityExpiry, validityEnded, cardDeliveryProblem } from '@storehub/schemas'
 import { ENROLL_IP_LIMIT, RECOVER_IP_LIMIT } from '../lib/rate-limits.js'
 import { duplicateAction, welcomePointsFor, shouldSendRecovery } from '../lib/loyalty/enroll-logic.js'
 import { buildApplePass } from '../lib/loyalty/apple-pass.js'
@@ -349,7 +349,9 @@ export async function loyaltyPublicRoutes(app: FastifyInstance) {
       },
     })
 
-    if (card) {
+    // A used/expired coupon or an expired discount is not sent again (its pass is already voided/expired on the phone).
+    // The answer is the same either way: this endpoint never tells whether a card exists.
+    if (card && !cardDeliveryProblem(card, program.cardType, { timeZone: process.env.BUSINESS_TIMEZONE })) {
       const tenant = { id: request.tenant.id, slug: request.tenant.slug, name: request.tenant.name }
       void issueRecoveryEmail(tenant, card).catch((err) => request.log.error({ err }, 'recovery email failed'))
     }
@@ -368,9 +370,11 @@ export async function loyaltyPublicRoutes(app: FastifyInstance) {
     if (row.usedAt) return reply.code(410).send({ error: 'Este enlace ya fue usado' })
     if (row.expiresAt.getTime() < Date.now()) return reply.code(410).send({ error: 'Este enlace expiró' })
 
-    const card = await db.query.loyaltyCards.findFirst({ where: (c, { eq }) => eq(c.id, row.cardId) })
+    const card = await db.query.loyaltyCards.findFirst({ where: (c, { eq }) => eq(c.id, row.cardId), with: { program: { columns: { cardType: true } } } })
     if (!card) return reply.code(404).send({ error: 'Tarjeta no encontrada' })
-    if (card.status !== 'active') return reply.code(410).send({ error: 'Esta tarjeta ya no está disponible. Regístrate de nuevo o contacta al negocio.' })
+    // Same rule as "Entregar tarjeta" (cardDeliveryProblem): a link made before the coupon was used does not hand out a dead pass.
+    const undeliverable = cardDeliveryProblem(card, card.program?.cardType, { timeZone: process.env.BUSINESS_TIMEZONE })
+    if (undeliverable) return reply.code(410).send({ error: undeliverable.customer })
 
     // Only the first name (a greeting) and what the card is missing: imported cards may lack
     // the phone or the birth year, asked for before handing out the pass.
@@ -398,9 +402,11 @@ export async function loyaltyPublicRoutes(app: FastifyInstance) {
     if (row.expiresAt.getTime() < Date.now()) return reply.code(410).send({ error: 'Este enlace expiró' })
 
     // Check the card BEFORE spending the token, so an unusable card doesn't burn it.
-    const card = await db.query.loyaltyCards.findFirst({ where: (c, { eq }) => eq(c.id, row.cardId) })
+    const card = await db.query.loyaltyCards.findFirst({ where: (c, { eq }) => eq(c.id, row.cardId), with: { program: { columns: { cardType: true } } } })
     if (!card) return reply.code(404).send({ error: 'Tarjeta no encontrada' })
-    if (card.status !== 'active') return reply.code(410).send({ error: 'Esta tarjeta ya no está disponible. Regístrate de nuevo o contacta al negocio.' })
+    // Same rule as "Entregar tarjeta" (cardDeliveryProblem): a link made before the coupon was used does not hand out a dead pass.
+    const undeliverable = cardDeliveryProblem(card, card.program?.cardType, { timeZone: process.env.BUSINESS_TIMEZONE })
+    if (undeliverable) return reply.code(410).send({ error: undeliverable.customer })
 
     // Missing data (imported cards): validated BEFORE spending the token, so a typo doesn't
     // burn the link. Only possible here: the link proves the person owns the card's email.

@@ -215,15 +215,46 @@ describe('devolver un uso marcado por error', () => {
 })
 
 describe('anular, borrar y recuperar', () => {
-  it('un cupón sin saldo se anula como siempre; recuperar muestra la oferta y su estado', async () => {
+  it('un cupón usado no se entrega otra vez (ni en caja ni por correo); un enlace hecho antes de usarlo deja de servir; anular sí', async () => {
+    // Link made while the coupon was still available, used afterwards.
     const { id, code: c } = await newCoupon()
-    await use(c)
-    const h = await admin().post(`/api/admin/loyalty/cards/${id}/handoff`, {})
-    const token = h.body.url.split('/').pop()
-    const done = await publicOf(world().a).post(`/api/public/loyalty/recover/${token}`, {})
-    expect(done.status).toBe(200)
-    expect(done.body).toMatchObject({ cardType: 'coupon', coupon: { description: '2x1 en cafés', usesLeft: 0, state: 'used', expiresText: null } })
+    const before = await admin().post(`/api/admin/loyalty/cards/${id}/handoff`, {})
+    expect(before.status).toBe(201)
+    const token = before.body.url.split('/').pop()
+    expect((await use(c)).status).toBe(200)
+    // Counter QR: refused with the reason (same rule as the panel, cardDeliveryProblem).
+    const again = await admin().post(`/api/admin/loyalty/cards/${id}/handoff`, {})
+    expect(again.status).toBe(409)
+    expect(again.body.error).toMatch(/ya se usó/)
+    // The earlier link no longer hands out the (voided) pass.
+    for (const method of ['get', 'post'] as const) {
+      const r = await publicOf(world().a)[method](`/api/public/loyalty/recover/${token}`, method === 'post' ? {} : undefined)
+      expect(r.status, method).toBe(410)
+      expect(r.body.error).toBe('Este cupón ya se usó.')
+    }
+    // Recovery email: same answer as always (never tells whether a card exists) but no new link for a used coupon.
+    const [{ customer_email: email }] = await sql`select customer_email from loyalty_cards where id = ${id}`
+    const tokensBefore = Number((await sql`select count(*)::int as n from loyalty_recovery_tokens where card_id = ${id}`)[0].n)
+    const rec = await publicOf(world().a).post('/api/public/loyalty/recover', { email, programId: cpId })
+    expect(rec.status).toBe(200)
+    expect(Number((await sql`select count(*)::int as n from loyalty_recovery_tokens where card_id = ${id}`)[0].n)).toBe(tokensBefore)
+    // Voiding still works (frees its place in maxCards).
     expect((await admin().post(`/api/admin/loyalty/cards/${id}/void`, {})).status).toBe(200)
+  })
+  it('un cupón disponible sí se entrega y recuperar muestra la oferta', async () => {
+    const { id } = await newCoupon()
+    const h = await admin().post(`/api/admin/loyalty/cards/${id}/handoff`, {})
+    expect(h.status).toBe(201)
+    const done = await publicOf(world().a).post(`/api/public/loyalty/recover/${h.body.url.split('/').pop()}`, {})
+    expect(done.status).toBe(200)
+    expect(done.body).toMatchObject({ cardType: 'coupon', coupon: { description: '2x1 en cafés', usesLeft: 1, state: 'available' } })
+  })
+  it('un cupón vencido tampoco se entrega', async () => {
+    const { id } = await newCoupon()
+    await sql`update loyalty_cards set expires_at = (now() at time zone 'UTC') - interval '1 day' where id = ${id}`
+    const r = await admin().post(`/api/admin/loyalty/cards/${id}/handoff`, {})
+    expect(r.status).toBe(409)
+    expect(r.body.error).toMatch(/venció/)
   })
   it('el detalle y la lista traen usos y vencimiento', async () => {
     const { id } = await newCoupon()

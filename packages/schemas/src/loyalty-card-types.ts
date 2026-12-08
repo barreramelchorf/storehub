@@ -295,6 +295,33 @@ export function couponState(card: { usesLeft: number | null; expiresAt: Date | s
   return 'available'
 }
 
+/**
+ * Why a card can NOT be delivered again (panel "Entregar tarjeta", the counter QR, the recovery email and its link), or null.
+ * One rule for the panel and the server. A delivered pass must be usable: a used or expired coupon and an expired discount
+ * are already voided/expired on the phone. Gift and cashback cards stay deliverable even with $0 or an expired balance: the
+ * card still works (a top-up or new cashback renews it).
+ */
+export function cardDeliveryProblem(
+  card: { status: string; usesLeft?: number | null; expiresAt?: Date | string | null },
+  cardType: string | null | undefined,
+  opts: { now?: Date; timeZone?: string } = {},
+): { staff: string; customer: string; short: string } | null {
+  const now = opts.now ?? new Date()
+  const date = (d: Date | string | null | undefined) => (d ? formatShortDate(d, opts.timeZone ?? 'America/Mexico_City') : '')
+  const gone = 'Esta tarjeta ya no está disponible. Regístrate de nuevo o contacta al negocio.'
+  if (card.status === 'blocked') return { staff: 'Este cliente está bloqueado; no se le puede entregar la tarjeta.', customer: gone, short: 'Bloqueada' }
+  if (card.status === 'voided') return { staff: 'Esta tarjeta está anulada; no se puede entregar.', customer: gone, short: 'Anulada' }
+  if (cardType === 'coupon') {
+    const st = couponState({ usesLeft: card.usesLeft ?? null, expiresAt: card.expiresAt ?? null }, now)
+    if (st === 'used') return { staff: 'Este cupón ya se usó; no se puede entregar.', customer: 'Este cupón ya se usó.', short: 'Cupón usado' }
+    if (st === 'expired') return { staff: `Este cupón venció el ${date(card.expiresAt)}; no se puede entregar.`, customer: `Este cupón venció el ${date(card.expiresAt)}.`, short: 'Cupón vencido' }
+  }
+  if (cardType === 'discount' && discountExpired({ expiresAt: card.expiresAt ?? null }, now)) {
+    return { staff: `Esta tarjeta de descuento venció el ${date(card.expiresAt)}; no se puede entregar.`, customer: `Esta tarjeta de descuento venció el ${date(card.expiresAt)}.`, short: 'Descuento vencido' }
+  }
+  return null
+}
+
 export const COUPON_STATE_LABELS: Record<CouponState, string> = { available: 'Disponible', used: 'Usado', expired: 'Vencido' }
 
 /** "31 dic 2026" in the store time zone. */

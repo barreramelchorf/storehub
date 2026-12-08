@@ -13,7 +13,7 @@ import { CouponScanPanel, DiscountScanPanel, IssueDiscountCardModal } from './Co
 import { ExpiryApplySection, EXPIRY_LEGAL_WARNING } from './ExpiryUi'
 import { useConfirmDialog } from '@/components/ConfirmDialog'
 import { GiftScanPanel, CashbackScanPanel, SellGiftCardModal, BalanceActionModal, VoidWithBalanceModal, CASH_NOTICE, CASHBACK_NOTICE, type BalanceAction } from './MoneyCardUi'
-import { formatMoney, parseMoneyToCents, parsePercentToBp, formatPercentBp, cashbackConfigOf, giftConfigOf, couponConfigOf, couponState, formatShortDate, COUPON_STATE_LABELS, discountConfigOf, discountText, discountExpired, isMoneyType, cardTypeOf, CARD_TYPE_LABELS, IMPLEMENTED_CARD_TYPES, defaultNotificationsFor, notificationVariablesFor, type CardType, loyaltyAddonsOf, cardTypeAllowed, programCreationProblem, type LoyaltyAddons } from '@storehub/schemas'
+import { formatMoney, parseMoneyToCents, parsePercentToBp, formatPercentBp, cashbackConfigOf, giftConfigOf, couponConfigOf, couponState, cardDeliveryProblem, formatShortDate, COUPON_STATE_LABELS, discountConfigOf, discountText, discountExpired, isMoneyType, cardTypeOf, CARD_TYPE_LABELS, IMPLEMENTED_CARD_TYPES, defaultNotificationsFor, notificationVariablesFor, type CardType, loyaltyAddonsOf, cardTypeAllowed, programCreationProblem, type LoyaltyAddons } from '@storehub/schemas'
 import { normalizeMxPhone, normalizeMemberCode, MAX_STAMPS, DEFAULT_STAMP_COLORS, STAMP_ICONS, DEFAULT_STAMP_ICON, getStampIcon,
   resolveNotifications, resolveNoticeSendHour, DEFAULT_NOTICE_SEND_HOUR, renderNotification, NOTIFICATION_VARIABLES, NOTIFICATION_MESSAGE_MAX,
   type LoyaltyNotifications, type NotificationContext } from '@storehub/schemas'
@@ -492,7 +492,13 @@ function CardDetail({ token, cardId, onClose, onHandOff, onVoid, onBlock, onUnbl
               )}
               {active && (
                 <>
-                  <button onClick={() => onHandOff(card)} className="text-sm text-white bg-gray-900 hover:bg-gray-800 transition-colors rounded-lg px-3 py-1.5">Entregar tarjeta</button>
+                  {/* Same rule as the server (cardDeliveryProblem): a used/expired coupon or an expired discount is not delivered again. */}
+                  {(() => {
+                    const problem = cardDeliveryProblem(card, card.program?.cardType, { timeZone: TZ })
+                    return problem
+                      ? <p className="text-sm text-gray-500 self-center" data-testid="handoff-blocked">{problem.staff}</p>
+                      : <button onClick={() => onHandOff(card)} className="text-sm text-white bg-gray-900 hover:bg-gray-800 transition-colors rounded-lg px-3 py-1.5">Entregar tarjeta</button>
+                  })()}
                   <button onClick={() => onVoid(card)} className="text-sm text-gray-500 hover:text-red-500 transition-colors border border-gray-200 rounded-lg px-3 py-1.5">Anular</button>
                   <button onClick={() => onBlock(card)} className="text-sm text-gray-500 hover:text-amber-600 transition-colors border border-gray-200 rounded-lg px-3 py-1.5">Bloquear</button>
                 </>
@@ -727,12 +733,14 @@ function CardsTab({ token }: { token: string }) {
               <div className="flex flex-col gap-1" onClick={(e) => e.stopPropagation()}>
                 {!voided && !blocked && (
                   <>
-                    <button
-                      onClick={() => setToHandOff(c)}
-                      title="Muestra un QR para que el cliente agregue su tarjeta a su celular aquí mismo"
-                      className="text-xs text-white bg-gray-900 hover:bg-gray-800 transition-colors rounded-lg px-2.5 py-1">
-                      Entregar tarjeta
-                    </button>
+                    {cardDeliveryProblem(c, c.program?.cardType, { timeZone: TZ })
+                      ? <span className="text-xs text-gray-500 text-center" data-testid="handoff-blocked" title={cardDeliveryProblem(c, c.program?.cardType, { timeZone: TZ })?.staff}>{cardDeliveryProblem(c, c.program?.cardType, { timeZone: TZ })?.short}</span>
+                      : <button
+                          onClick={() => setToHandOff(c)}
+                          title="Muestra un QR para que el cliente agregue su tarjeta a su celular aquí mismo"
+                          className="text-xs text-white bg-gray-900 hover:bg-gray-800 transition-colors rounded-lg px-2.5 py-1">
+                          Entregar tarjeta
+                        </button>}
                     <button
                       onClick={() => askVoid(c)}
                       title="Anular tarjeta: invalida el pase; el cliente puede registrarse de nuevo"
