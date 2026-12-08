@@ -42,7 +42,30 @@ export interface DemoCard {
 }
 
 export interface DemoSession { cardId: string; token: string; appleUrl: string | null; googleUrl: string | null }
-export interface DemoConfig { available: boolean; businessName?: string; goal?: number; rewardDescription?: string; ttlHours?: number; apple?: boolean; google?: boolean }
+export interface DemoConfig {
+  available: boolean; businessName?: string; goal?: number; rewardDescription?: string; ttlHours?: number; apple?: boolean; google?: boolean
+  /** The demo store's look, to draw the card with PassPreview (the same component as the panel). */
+  programName?: string
+  programBranding?: Record<string, string | undefined>
+  tenantBranding?: { primaryColor?: string; secondaryColor?: string; logoUrl?: string }
+}
+
+/**
+ * Props for PassPreview (the panel's card preview) with the demo store's own program and colors, so the landing draws
+ * the card with the same component and the same rules as the panel and the real pass (stampState, rewardProgress,
+ * buildStampsSvg). Without config (API down) it falls back to PassPreview's neutral defaults.
+ */
+export function demoCardProps(config: DemoConfig | null | undefined, points: number) {
+  return {
+    businessName: config?.businessName ?? 'Tu negocio',
+    programName: config?.programName ?? 'Tarjeta de sellos',
+    programBranding: config?.programBranding ?? {},
+    tenantBranding: config?.tenantBranding ?? {},
+    samplePoints: points,
+    rewardThreshold: config?.goal ?? 5,
+    rewardDescription: config?.rewardDescription ?? null,
+  }
+}
 
 export const DEMO_STORAGE_KEY = 'storehub-landing-demo'
 export const DEMO_NAME_MAX = 40
@@ -139,20 +162,6 @@ export function soundLine(platform: WalletPlatform, soundsLeft: number): string 
 }
 
 /** Stamps drawn full on the card: the progress toward the next prize (a full card shows all of them). */
-export function filledStamps(points: number, goal: number): number {
-  if (goal <= 0) return 0
-  const rest = points % goal
-  return points > 0 && rest === 0 ? goal : rest
-}
-
-export function stampsText(card: Pick<DemoCard, 'points' | 'goal'>): string {
-  return `${filledStamps(card.points, card.goal)} de ${card.goal} sellos`
-}
-
-export function prizesText(card: Pick<DemoCard, 'prizes'>): string {
-  return `Premios: ${card.prizes}`
-}
-
 /** The six steps of the walk-through (Lealtad only: nothing here depends on the point of sale or mentions it). */
 export type StepKey = 'visit' | 'win' | 'redeem' | 'offer' | 'birthday' | 'inactive'
 export const JOURNEY: Array<{ key: StepKey; title: string; button: string; how: (days: number) => string }> = [

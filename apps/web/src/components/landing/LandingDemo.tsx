@@ -2,9 +2,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { WalletButtons } from '@/components/WalletButtons'
 import { currentWalletPlatform, type WalletPlatform } from '@/lib/wallet-platform'
+import { PassPreview } from '@/app/t/[slug]/admin/loyalty/PassPreview'
 import {
-  DEMO_NAME_MAX, EXPIRY_NOTE, JOURNEY, PRIVACY_FORM, clearSession, demoRequest, errorMessage, filledStamps, formatTimeLeft, handoffHash, installNotice, loadSession,
-  newRequestId, parseHandoff, pollDelayMs, prizesText, saveSession, soundLine, stampsText, stepState,
+  DEMO_NAME_MAX, EXPIRY_NOTE, JOURNEY, PRIVACY_FORM, clearSession, demoRequest, errorMessage, formatTimeLeft, handoffHash, installNotice, loadSession,
+  newRequestId, parseHandoff, pollDelayMs, saveSession, soundLine, stepState, demoCardProps,
   type DemoCard, type DemoConfig, type DemoSession, type StepKey,
 } from '@/lib/landing-demo'
 
@@ -220,14 +221,12 @@ export function LandingDemo({ walletPendingMs }: { walletPendingMs?: number }) {
             <p className={`mt-3 rounded-lg px-3 py-2 text-sm ${tone}`} role="status">{inst.text}</p>
           </section>
 
-          <section aria-labelledby="demo-progress" className="rounded-xl bg-[var(--color-surface)] p-4">
-            <h4 id="demo-progress" className="sr-only">Tu progreso</h4>
-            <ol className="flex flex-wrap gap-2" aria-label={stampsText(card)}>
-              {Array.from({ length: card.goal }, (_, i) => (
-                <li key={i} className={`flex h-10 w-10 items-center justify-center rounded-full text-lg ${i < filledStamps(card.points, card.goal) ? 'bg-[#7C4A2D] text-amber-100' : 'bg-gray-200 text-gray-400'}`} aria-hidden="true">★</li>
-              ))}
-            </ol>
-            <p className="mt-2 text-sm font-medium text-[var(--color-text-dark)]" data-testid="progress">{stampsText(card)} · <span data-testid="prizes">{prizesText(card)}</span></p>
+          <section aria-labelledby="demo-progress" className="mx-auto w-full max-w-[280px]" data-testid="demo-card">
+            <h4 id="demo-progress" className="sr-only">Tu tarjeta</h4>
+            {/* The same card as the panel preview and the real pass (one component, one stamp rule): Android if the card is on an
+                Android phone (or this is one), Apple otherwise. */}
+            <PassPreview {...demoCardProps(config, card.points)} bare
+              platform={card.android || (!card.iphone && platform === 'google') ? 'google' : 'apple'} />
           </section>
 
           <div aria-live="polite">

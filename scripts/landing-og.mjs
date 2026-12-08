@@ -1,10 +1,12 @@
-// Builds the Open Graph image of the landing (1200x630) from the real card screenshot. Run after landing-screenshots.mjs.
+// Builds the Open Graph image of the landing (1200x630) from the card preview (PassPreview) captured by landing-screenshots.mjs
+// into RAW_DIR. Run after landing-screenshots.mjs.
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 const sharp = createRequire(new URL('../apps/api/package.json', import.meta.url))('sharp')
 const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../apps/web/public/landing')
-const card = await sharp(path.join(dir, 'wallet-apple.webp')).resize({ height: 470 }).png().toBuffer()
+const raw = process.env.RAW_DIR ?? '/tmp/landing-raw'
+const card = await sharp(path.join(raw, 'wallet-apple.png')).resize({ height: 470 }).png().toBuffer()
 const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630">
 <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0A2540"/><stop offset="1" stop-color="#635BFF"/></linearGradient></defs>
 <rect width="1200" height="630" fill="url(#g)"/>

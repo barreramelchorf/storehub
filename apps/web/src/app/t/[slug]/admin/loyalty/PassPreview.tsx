@@ -1,24 +1,14 @@
 'use client'
 import { useState } from 'react'
-import QRCode from 'qrcode'
+import { SAMPLE_CODE, SAMPLE_QR } from '@/lib/sample-qr'
 import { assetUrl } from '@/lib/assets'
-import { stampState, rewardProgress, resolveStampColors, buildStampsSvg, buildPassIconSvg } from '@storehub/schemas'
+// Only the stamp module: the whole package would add Zod and every schema to the landing page (~17 KB).
+import { stampState, rewardProgress, resolveStampColors, buildStampsSvg, buildPassIconSvg } from '@storehub/schemas/loyalty-stamps'
 
 // Same neutral defaults the real pass generator uses (apps/api .../pass-data.ts DEFAULT_BRANDING).
 const DEFAULTS = { bg: '#1f2937', fg: '#ffffff', label: '#cbd5e1' }
 
-// Sample code of the preview: a REAL QR (same library as the loyalty posters) of a value that can never be a card.
-// Real member codes are exactly MEMBER_CODE_LENGTH (8) characters, so a 10-digit sample never matches a real card,
-// even if a cashier scans a screenshot of the preview or of the landing page.
-const SAMPLE_CODE = '1234567890'
-// Computed once (synchronous, no flash): the module grid of the QR, drawn as SVG like the real pass shows it.
-const SAMPLE_QR = (() => {
-  const { modules } = QRCode.create(SAMPLE_CODE, { errorCorrectionLevel: 'M' })
-  const n = modules.size
-  let d = ''
-  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (modules.get(x, y)) d += `M${x} ${y}h1v1h-1z`
-  return { n, d }
-})()
+// Sample code and its QR (a real QR of a value that can never be a card): lib/sample-qr.ts.
 
 export interface PassPreviewProps {
   businessName: string
@@ -34,6 +24,10 @@ export interface PassPreviewProps {
   samplePoints: number
   rewardThreshold: number | null
   rewardDescription: string | null
+  /** Only the card (no "Vista previa" title, platform switch or notes): for the landing page. */
+  bare?: boolean
+  /** Fixed platform. Without it the admin picks Apple or Android with the switch. */
+  platform?: 'apple' | 'google'
 }
 
 function SampleQr({ size }: { size: number }) {
@@ -78,7 +72,8 @@ export function GooglePassLogo({ src, size, bg, testId }: { src: string; size: n
 }
 
 export function PassPreview(p: PassPreviewProps) {
-  const [platform, setPlatform] = useState<'apple' | 'google'>('apple')
+  const [picked, setPlatform] = useState<'apple' | 'google'>('apple')
+  const platform = p.platform ?? picked
   const bg = p.programBranding.bgColor || p.tenantBranding.primaryColor || DEFAULTS.bg
   const fg = p.programBranding.fgColor || DEFAULTS.fg
   const label = p.programBranding.labelColor || p.tenantBranding.secondaryColor || DEFAULTS.label
@@ -113,7 +108,7 @@ export function PassPreview(p: PassPreviewProps) {
 
   return (
     <div className="space-y-5">
-      <div className="flex items-center justify-between gap-3">
+      {!p.bare && <div className="flex items-center justify-between gap-3">
         <p className="text-sm font-medium text-gray-700">Vista previa</p>
         <div role="radiogroup" aria-label="Plataforma de la vista previa" className="inline-flex rounded-lg border border-gray-200 p-0.5 bg-gray-50">
           {([['apple', 'Apple Wallet', APPLE_LOGO], ['google', 'Google Wallet', ANDROID_LOGO]] as const).map(([key, title, d]) => (
@@ -124,7 +119,7 @@ export function PassPreview(p: PassPreviewProps) {
             </button>
           ))}
         </div>
-      </div>
+      </div>}
 
       {/* Apple Wallet */}
       {platform === 'apple' && (
@@ -145,13 +140,13 @@ export function PassPreview(p: PassPreviewProps) {
             {state.mode === 'stamps' && (
               <div>
                 <p className="text-[10px] tracking-wide" style={{ color: label }}>{counterLabel}</p>
-                <p className="text-sm">{counterValue}</p>
+                <p className="text-sm" data-testid="pass-counter">{counterValue}</p>
               </div>
             )}
             {progress && (
               <div className={state.mode === 'stamps' ? 'text-right' : ''}>
                 <p className="text-[10px] tracking-wide" style={{ color: label }}>PREMIOS</p>
-                <p className="text-sm">{progress.prizes}</p>
+                <p className="text-sm" data-testid="pass-prizes">{progress.prizes}</p>
               </div>
             )}
           </div>
@@ -181,8 +176,8 @@ export function PassPreview(p: PassPreviewProps) {
             <p className="text-xs font-medium tracking-wider mt-1.5">{SAMPLE_CODE}</p>
           </div>
           <div className="px-4 pb-3 flex justify-between text-xs">
-            <div><p className="opacity-75">{state.mode === 'stamps' ? 'Sellos' : 'Puntos'}</p><p className="font-medium">{counterValue}</p></div>
-            {progress && <div className="text-right"><p className="opacity-75">Premios</p><p className="font-medium">{progress.prizes}</p></div>}
+            <div><p className="opacity-75">{state.mode === 'stamps' ? 'Sellos' : 'Puntos'}</p><p className="font-medium" data-testid="pass-counter">{counterValue}</p></div>
+            {progress && <div className="text-right"><p className="opacity-75">Premios</p><p className="font-medium" data-testid="pass-prizes">{progress.prizes}</p></div>}
           </div>
           {state.mode === 'stamps' && <Stamps svg={googleHero} label={stampsLabel} />}
           {p.rewardThreshold ? (
@@ -195,11 +190,11 @@ export function PassPreview(p: PassPreviewProps) {
       </div>
       )}
 
-      <p className="text-xs text-gray-400 text-center">
+      {!p.bare && <p className="text-xs text-gray-400 text-center">
         {platform === 'apple'
           ? 'Vista aproximada con los puntos de bienvenida. El premio y el nombre del cliente van al reverso. Bajo el QR no hay texto.'
           : 'Vista aproximada con los puntos de bienvenida. Google solo aplica el color de fondo; el color del texto lo decide Google. Bajo el QR aparece el código de la tarjeta.'}
-      </p>
+      </p>}
     </div>
   )
 }

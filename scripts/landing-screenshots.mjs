@@ -72,11 +72,10 @@ try {
   await inputs[0].type(`admin@${SLUG}.invalid`); await inputs[1].type(PASSWORD)
   await (await p.$('button[type=submit]')).click(); await sleep(3500)
 
-  // 1 + 2. The card as Apple Wallet and Google Wallet show it (the panel's own preview of the real pass).
+  // 1. The Apple card, ONLY as input of the Open Graph image (scripts/landing-og.mjs reads RAW/wallet-apple.png). The page itself
+  // draws the cards live with PassPreview, so no card screenshot is published.
   await go('/admin/loyalty'); await btn('Programa'); await p.evaluate(() => [...document.querySelectorAll('button,a')].find((e) => e.textContent.trim() === 'Editar')?.click()); await sleep(1800)
-  await shot('wallet-apple', { x: 995, y: 246, width: 284, height: 357 }, 420)
-  await clickReal('Android')
-  await shot('wallet-google', { x: 995, y: 246, width: 284, height: 480 }, 420)
+  await p.screenshot({ path: path.join(RAW, 'wallet-apple.png'), clip: { x: 995, y: 246, width: 284, height: 357 } })
 
   // 3. Birthday and last-visit notices (switched on in the form, not saved).
   await p.setViewport({ width: 1360, height: 2400, deviceScaleFactor: 2 })

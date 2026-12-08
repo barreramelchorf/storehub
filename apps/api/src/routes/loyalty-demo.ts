@@ -204,6 +204,11 @@ export async function loyaltyDemoRoutes(app: FastifyInstance) {
       ttlHours: DEMO_TTL_MS / 3600_000,
       apple: isAppleConfigured(),
       google: isGoogleConfigured(),
+      // What the page needs to draw the card with the same component as the panel preview (PassPreview): the demo store's
+      // own look, so the page shows what the visitor's phone shows. Public data of the demo store only.
+      programName: demo.program.name,
+      programBranding: demo.program.branding ?? {},
+      tenantBranding: (demo.tenant.config as { branding?: Record<string, unknown> } | null)?.branding ?? {},
     }
   })
 

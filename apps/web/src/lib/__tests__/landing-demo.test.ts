@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
-  DEMO_STORAGE_KEY, JOURNEY, NOT_INSTALLED_REASON, actionBlockedReason, filledStamps, prizesText, soundLine, stepState, clearSession, errorMessage, formatTimeLeft, installNotice, loadSession, newRequestId,
-  pollDelayMs, saveSession, stampsText, whatsappUrl,
+  DEMO_STORAGE_KEY, JOURNEY, NOT_INSTALLED_REASON, actionBlockedReason, soundLine, stepState, clearSession, errorMessage, formatTimeLeft, installNotice, loadSession, newRequestId,
+  pollDelayMs, saveSession, whatsappUrl, demoCardProps,
 } from '../landing-demo'
 
 function memory() {
@@ -96,19 +96,15 @@ describe('línea de avisos con sonido (solo Android)', () => {
   })
 })
 
-describe('progreso de la tarjeta', () => {
-  it('estrellas llenas = progreso hacia el siguiente premio; llena cuando hay premio', () => {
-    expect(filledStamps(0, 5)).toBe(0)
-    expect(filledStamps(2, 5)).toBe(2)
-    expect(filledStamps(5, 5)).toBe(5)
-    expect(filledStamps(7, 5)).toBe(2)
-    expect(filledStamps(10, 5)).toBe(5)
-    expect(filledStamps(3, 0)).toBe(0)
+describe('tarjeta de la demo (PassPreview, la misma del panel)', () => {
+  const cfg = { available: true, businessName: 'Café Demo StoreHub', goal: 5, rewardDescription: 'Café de cortesía', programName: 'Tarjeta de sellos',
+    programBranding: { bgColor: '#7C4A2D' }, tenantBranding: { primaryColor: '#7C4A2D' } }
+  it('usa el programa y los colores de la tienda demo y los puntos de la tarjeta', () => {
+    expect(demoCardProps(cfg, 7)).toEqual({ businessName: 'Café Demo StoreHub', programName: 'Tarjeta de sellos', programBranding: { bgColor: '#7C4A2D' },
+      tenantBranding: { primaryColor: '#7C4A2D' }, samplePoints: 7, rewardThreshold: 5, rewardDescription: 'Café de cortesía' })
   })
-  it('texto de sellos y de premios sin canjear', () => {
-    expect(stampsText({ points: 10, goal: 5 })).toBe('5 de 5 sellos')
-    expect(stampsText({ points: 7, goal: 5 })).toBe('2 de 5 sellos')
-    expect(prizesText({ prizes: 2 })).toBe('Premios: 2')
+  it('sin configuración (API caída) usa valores neutros y no falla', () => {
+    expect(demoCardProps(null, 0)).toMatchObject({ businessName: 'Tu negocio', programBranding: {}, tenantBranding: {}, rewardThreshold: 5 })
   })
 })
 
@@ -164,10 +160,6 @@ describe('recorrido de 6 pasos (solo Lealtad)', () => {
 })
 
 describe('textos y errores en español', () => {
-  it('sellos', () => {
-    expect(stampsText({ points: 2, goal: 5 })).toBe('2 de 5 sellos')
-    expect(stampsText({ points: 7, goal: 5 })).toBe('2 de 5 sellos') // 1 prize waiting + 2 toward the next
-  })
   it('cada error tiene un mensaje claro, sin códigos', () => {
     expect(errorMessage(0, null)).toMatch(/conectar/)
     expect(errorMessage(410, null)).toMatch(/caducó/)
