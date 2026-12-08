@@ -19,7 +19,10 @@ const slug = demoTenantSlug()
 if (!/^[a-z0-9][a-z0-9-]{1,40}$/.test(slug)) { console.error(`DEMO_TENANT_SLUG inválido: "${slug}"`); process.exit(1) }
 
 const NAME = 'Café Demo StoreHub'
-const BRANDING = { primaryColor: '#7C4A2D', secondaryColor: '#F3E3D3' }
+// Look of the demo card (landing and the visitors' phones). A vivid orange: it stands out on the dark indigo landing
+// (complementary color) and suits a café. White text on it: 5.2:1 contrast (WCAG AA).
+const CARD_COLOR = '#C2410C'
+const BRANDING = { primaryColor: CARD_COLOR, secondaryColor: '#FFEDD5' }
 const PROGRAM = {
   name: 'Tarjeta de sellos',
   pointsPerVisit: 1,
@@ -27,7 +30,7 @@ const PROGRAM = {
   maxScansPerDay: 1,
   rewardThreshold: 5,
   rewardDescription: 'Café de cortesía',
-  branding: { bgColor: '#7C4A2D', fgColor: '#FFFFFF', labelColor: '#F3E3D3' },
+  branding: { bgColor: CARD_COLOR, fgColor: '#FFFFFF', labelColor: '#FFEDD5' },
   notifications: {
     earn: { enabled: true, message: '¡Sello agregado, {nombre}! Llevas {progreso}.' },
     prize: { enabled: true, message: '¡Completaste tus sellos! Gana {premio}: toca "Canjear premio" en la página.' },
@@ -43,7 +46,8 @@ if (tenant) {
     process.exit(1)
   }
   const modules = { ...(cfg.modules ?? {}), loyalty: true }
-  ;[tenant] = await db.update(tenants).set({ name: NAME, config: { ...cfg, modules } }).where(eq(tenants.id, tenant.id)).returning()
+  // The seed owns the demo's look: every run applies it (the store cannot be edited from the panel or /platform).
+  ;[tenant] = await db.update(tenants).set({ name: NAME, config: { ...cfg, modules, branding: { ...((cfg as any).branding ?? {}), ...BRANDING } } }).where(eq(tenants.id, tenant.id)).returning()
   console.log(`Tienda demo existente: ${slug}`)
 } else {
   ;[tenant] = await db.insert(tenants).values({
@@ -72,7 +76,9 @@ if (programs.length === 0) {
 } else if (programs.filter((p) => p.active).length !== 1) {
   console.error('La tienda demo debe tener exactamente un programa activo. Revísalo a mano.'); process.exit(1)
 } else {
-  console.log('Programa ya existe, no se modifica')
+  const active = programs.find((p) => p.active)!
+  await db.update(loyaltyPrograms).set({ branding: { ...((active.branding as object) ?? {}), ...PROGRAM.branding } }).where(eq(loyaltyPrograms.id, active.id))
+  console.log('Programa ya existe: se aplicaron los colores de la demo (lo demás no se modifica)')
 }
 console.log('Listo.')
 process.exit(0)
