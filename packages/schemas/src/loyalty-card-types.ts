@@ -3,6 +3,7 @@
  * the types is one. Shared by the API (rules, validation) and the admin panel (forms, scanner).
  */
 import { z } from 'zod'
+import { formatMoney, formatPercentBp } from './money'
 
 export const CARD_TYPES = ['stamps', 'coupon', 'cashback', 'gift', 'discount'] as const
 export type CardType = (typeof CARD_TYPES)[number]
@@ -14,10 +15,6 @@ export const CARD_TYPE_LABELS: Record<CardType, string> = {
   stamps: 'Sellos', coupon: 'Cupón', cashback: 'Cashback', gift: 'Tarjeta de regalo', discount: 'Descuento',
 }
 
-/** Types whose card holds a money balance. */
-export function isMoneyType(t: string | null | undefined): boolean {
-  return t === 'gift' || t === 'cashback'
-}
 
 /** Unknown or missing value (old rows, bad input) is a stamps card. */
 export function cardTypeOf(t: string | null | undefined): CardType {
@@ -124,18 +121,7 @@ export function parseSignedMoneyToCents(input: unknown): number | null {
   return abs === null ? null : (neg ? -abs : abs)
 }
 
-/** 125050 → "$1,250.50". */
-export function formatMoney(cents: number): string {
-  const neg = cents < 0
-  const abs = Math.abs(Math.round(cents))
-  const whole = Math.floor(abs / 100).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',')
-  return `${neg ? '-' : ''}$${whole}.${String(abs % 100).padStart(2, '0')}`
-}
 
-/** Shorter text for small screens (Google recommends ~7 characters): "$1,250" when there are no cents. */
-export function formatMoneyShort(cents: number): string {
-  return Math.abs(cents) % 100 === 0 ? formatMoney(cents).replace(/\.00$/, '') : formatMoney(cents)
-}
 
 /** Percent (basis points) of an amount, rounded DOWN to the cent: 5 % = 500. */
 export function percentOfCents(amountCents: number, percentBp: number): number {
@@ -178,12 +164,6 @@ export function parsePercentToBp(input: unknown): number | null {
   return Number(whole) * 100 + Number((frac + '00').slice(0, 2))
 }
 
-/** 500 → "5 %", 250 → "2.5 %", 1275 → "12.75 %". */
-export function formatPercentBp(bp: number): string {
-  const whole = Math.floor(bp / 100)
-  const frac = String(bp % 100).padStart(2, '0').replace(/0+$/, '')
-  return `${whole}${frac ? `.${frac}` : ''} %`
-}
 
 /** What a cashback purchase does: the balance used, the base that earns, and the cashback (all in cents). */
 export function cashbackOutcome(cfg: Pick<CashbackConfig, 'percentBp' | 'minPurchaseCents'>, purchaseCents: number, useBalanceCents = 0) {

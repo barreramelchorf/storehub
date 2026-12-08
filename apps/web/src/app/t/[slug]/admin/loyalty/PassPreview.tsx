@@ -2,9 +2,9 @@
 import { useState } from 'react'
 import { SAMPLE_CODE, SAMPLE_QR } from '@/lib/sample-qr'
 import { assetUrl } from '@/lib/assets'
-// Only the stamp module: the whole package would add Zod and every schema to the landing page (~17 KB).
+// Only the stamp and money modules: the whole package would add Zod and every schema to the landing page (~17 KB).
 import { stampState, rewardProgress, resolveStampColors, buildStampsSvg, buildPassIconSvg } from '@storehub/schemas/loyalty-stamps'
-import { formatMoney, formatPercentBp, isMoneyType } from '@storehub/schemas'
+import { formatMoney, formatPercentBp, isMoneyType } from '@storehub/schemas/money'
 
 // Same neutral defaults the real pass generator uses (apps/api .../pass-data.ts DEFAULT_BRANDING).
 const DEFAULTS = { bg: '#1f2937', fg: '#ffffff', label: '#cbd5e1' }

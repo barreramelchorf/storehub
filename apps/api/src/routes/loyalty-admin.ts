@@ -15,7 +15,7 @@ import { logoUrlProblem } from '../lib/loyalty/logo-url.js'
 import { managedLogoProblem } from '../lib/branding/logo-store.js'
 import { pruneLogosSafely } from '../lib/branding/logo-events.js'
 import { syncGoogleClassSafely } from '../lib/loyalty/google-pass.js'
-import { db, loyaltyPrograms, loyaltyCards, loyaltyTransactions, loyaltyCampaigns, applePassRegistrations, loyaltyRecoveryTokens, auditLog } from '@storehub/db'
+import { db, loyaltyPrograms, loyaltyCards, loyaltyTransactions, loyaltyCampaigns, applePassRegistrations, loyaltyRecoveryTokens, auditLog, tenants } from '@storehub/db'
 import { eq, and, sql, gt, isNull, inArray, desc } from 'drizzle-orm'
 import { guardCardCode } from '../lib/loyalty/code-guard.js'
 import crypto from 'node:crypto'
@@ -107,27 +107,34 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
 
     // Add-ons (D14): the types other than stamps need `loyaltyCardTypes`; a second program of the SAME type needs
     // `loyaltyMultiProgram`. Editing an existing program is always allowed (PUT); only creating is gated.
+    // The tenant row is locked while counting and inserting: two creations at the same time (double click, two tabs)
+    // cannot both pass the count.
     const addons = loyaltyAddonsOf(request.tenant.config)
-    const [{ count }] = await db.select({ count: sql<number>`count(*)::int` })
-      .from(loyaltyPrograms)
-      .where(and(eq(loyaltyPrograms.tenantId, request.tenant.id), sql`coalesce(${loyaltyPrograms.cardType}, 'stamps') = ${type.cardType}`))
-    const creationProblem = programCreationProblem(type.cardType, addons, count ?? 0)
-    if (creationProblem) return reply.code(409).send({ error: creationProblem })
-
-    const [created] = await db.insert(loyaltyPrograms).values({
-      tenantId: request.tenant.id,
-      name: data.name,
-      active: data.active,
-      pointsPerVisit: data.pointsPerVisit,
-      welcomePoints: type.welcomePoints,
-      maxScansPerDay: data.maxScansPerDay,
-      rewardThreshold: type.rewardThreshold,
-      rewardDescription: type.rewardDescription,
-      branding: data.branding,
-      notifications: data.notifications,
-      cardType: type.cardType,
-      typeConfig: type.typeConfig,
-    }).returning()
+    const outcome = await db.transaction(async (tx) => {
+      await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, request.tenant.id)).for('update')
+      const [{ count }] = await tx.select({ count: sql<number>`count(*)::int` })
+        .from(loyaltyPrograms)
+        .where(and(eq(loyaltyPrograms.tenantId, request.tenant.id), sql`coalesce(${loyaltyPrograms.cardType}, 'stamps') = ${type.cardType}`))
+      const creationProblem = programCreationProblem(type.cardType, addons, count ?? 0)
+      if (creationProblem) return { error: creationProblem }
+      const [row] = await tx.insert(loyaltyPrograms).values({
+        tenantId: request.tenant.id,
+        name: data.name,
+        active: data.active,
+        pointsPerVisit: data.pointsPerVisit,
+        welcomePoints: type.welcomePoints,
+        maxScansPerDay: data.maxScansPerDay,
+        rewardThreshold: type.rewardThreshold,
+        rewardDescription: type.rewardDescription,
+        branding: data.branding,
+        notifications: data.notifications,
+        cardType: type.cardType,
+        typeConfig: type.typeConfig,
+      }).returning()
+      return { created: row }
+    })
+    if ('error' in outcome) return reply.code(409).send({ error: outcome.error })
+    const created = outcome.created
     void syncGoogleClassSafely(created.id, request.log)
     pruneLogosSafely(request.tenant.id, request.log)
     return reply.code(201).send(created)
@@ -220,7 +227,12 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
       if (passLookChanged(existing, updated)) pushDispatcher.refreshProgram(updated.id).catch((err) => request.log.error({ err }, 'no se pudo encolar el reenvío de tarjetas'))
       return updated
     }
-    const [created] = await db.insert(loyaltyPrograms).values({
+    // First program: the tenant row is locked and the check repeated, so two first saves at once create one program.
+    const created = await db.transaction(async (tx) => {
+      await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('update')
+      const [already] = await tx.select({ id: loyaltyPrograms.id }).from(loyaltyPrograms).where(eq(loyaltyPrograms.tenantId, tenantId)).limit(1)
+      if (already) return null
+      const [row] = await tx.insert(loyaltyPrograms).values({
       tenantId,
       name: data.name,
       active: data.active,
@@ -233,7 +245,10 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
       notifications: data.notifications,
       cardType: type.cardType,
       typeConfig: type.typeConfig,
-    }).returning()
+      }).returning()
+      return row
+    })
+    if (!created) return reply.code(409).send({ error: 'Ya se creó el programa. Recarga la página.' })
     void syncGoogleClassSafely(created.id, request.log)
     pruneLogosSafely(request.tenant.id, request.log)
     return reply.code(201).send(created)
@@ -670,6 +685,12 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
     const tenantId = request.tenant.id
     const code = normalizeMemberCode(parsed.data.code)!
     const { requestId } = parsed.data
+    // D13: same limit as /scan and /operate, before anything that tells whether the code exists (the replay included).
+    const stop = await guardCardCode(request, code)
+    if (stop) {
+      if (stop.retryAfterSec) reply.header('Retry-After', String(stop.retryAfterSec))
+      return reply.code(stop.status).send(stop.body)
+    }
 
     const replay = async () => {
       const [prev] = await db.select().from(loyaltyTransactions)

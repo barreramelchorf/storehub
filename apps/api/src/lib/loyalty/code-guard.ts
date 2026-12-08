@@ -123,5 +123,7 @@ export async function guardCardCode(request: FastifyRequest, code: string | null
       payload: { maxInvalidCodes: INVALID_CODE_MAX, windowMinutes: INVALID_CODE_WINDOW_MS / 60_000, lockMinutes: INVALID_CODE_LOCK_MS / 60_000, route: request.routeOptions?.url ?? null },
     }).catch((err) => request.log.error({ err }, 'loyalty: could not write the lockout audit row'))
   }
+  // 'locked': another request started the lock a moment ago; tell the real time left.
+  if (state === 'locked') return locked((await codeLockRemainingMs(tenantId, userId, request.log)) || INVALID_CODE_LOCK_MS)
   return locked(INVALID_CODE_LOCK_MS)
 }

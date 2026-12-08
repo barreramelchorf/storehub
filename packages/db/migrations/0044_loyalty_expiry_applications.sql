@@ -22,5 +22,16 @@ CREATE TABLE IF NOT EXISTS loyalty_expiry_application_cards (
   application_id uuid NOT NULL REFERENCES loyalty_expiry_applications(id) ON DELETE CASCADE,
   card_id uuid NOT NULL REFERENCES loyalty_cards(id) ON DELETE CASCADE,
   previous_expires_at timestamp,
+  -- The live application that had set previous_expires_at, if any: cancelling this one restores that date only while
+  -- that application is still live (else it goes further back).
+  previous_application_id uuid REFERENCES loyalty_expiry_applications(id) ON DELETE SET NULL,
   PRIMARY KEY (application_id, card_id)
 );
+--> statement-breakpoint
+-- Tables created by an earlier draft of this migration (local databases only; never deployed).
+ALTER TABLE loyalty_expiry_application_cards ADD COLUMN IF NOT EXISTS previous_application_id uuid REFERENCES loyalty_expiry_applications(id) ON DELETE SET NULL;
+--> statement-breakpoint
+-- Cancel, list and card deletion look rows up by card; the store's applications by tenant.
+CREATE INDEX IF NOT EXISTS loyalty_expiry_application_cards_card_idx ON loyalty_expiry_application_cards (card_id);
+--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS loyalty_expiry_applications_tenant_idx ON loyalty_expiry_applications (tenant_id);

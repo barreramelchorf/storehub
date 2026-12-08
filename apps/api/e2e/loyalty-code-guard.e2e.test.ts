@@ -110,6 +110,16 @@ describe('D13. límite de códigos no válidos por cajero', () => {
     expect(r.body.error).toBe(LOCK_MESSAGE)
   })
 
+  it('/redeem: cuenta los códigos que no existen y durante el bloqueo responde 429 también a un código real', async () => {
+    const redeem = (c: string) => cashier().post('/api/admin/loyalty/redeem', { code: c, requestId: randomUUID() })
+    expect((await redeem(unknownCode())).status).toBe(404)
+    expect(await redis.zcard(countKey(store().cashierId))).toBe(1)
+    for (let i = 0; i < 21; i++) await scan(cashier(), unknownCode())
+    const r = await redeem(stampCard.code)
+    expect(r.status).toBe(429)
+    expect(r.body.error).toBe(LOCK_MESSAGE)
+  })
+
   it('ventana de 10 minutos: los intentos más viejos ya no cuentan', async () => {
     const old = Date.now() - 11 * 60_000
     for (let i = 0; i < 20; i++) await redis.zadd(countKey(store().cashierId), old + i, `${old + i}:old${i}`)

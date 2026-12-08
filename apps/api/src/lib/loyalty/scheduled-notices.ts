@@ -30,7 +30,7 @@ export interface NoticeJob { logId: string; kind?: NoticeKind }
 export const EXPIRY_NOTICE_KINDS: ReadonlySet<string> = new Set(['expiring', 'expiry_applied', 'expiry_cancelled'])
 type Log = (msg: string, extra?: Record<string, unknown>) => void
 
-interface ProgramRow { id: string; tenant_id: string; notifications: unknown; card_type: string }
+interface ProgramRow { id: string; tenant_id: string; notifications: unknown; card_type: string; active: boolean }
 
 /** Insert the log row (status by installation) unless the card already has one for this period. */
 export async function record(p: Pick<ProgramRow, 'id' | 'tenant_id'>, cardId: string, kind: NoticeKind, period: string, installed: boolean, message?: string): Promise<string | null> {
@@ -47,19 +47,23 @@ export async function runNoticesTick(opts: { enqueue: (job: NoticeJob) => Promis
   const log: Log = opts.log ?? (() => {})
   const local = localNow(now, NOTICE_TIME_ZONE)
   const programs = (await db.execute(sql`
-    select p.id, p.tenant_id, p.notifications, p.card_type
+    select p.id, p.tenant_id, p.notifications, p.card_type, p.active
     from loyalty_programs p join tenants t on t.id = p.tenant_id
-    where p.active and coalesce(t.config->'modules'->>'loyalty', 'false') = 'true'`)) as unknown as ProgramRow[]
+    where (p.active or p.card_type in ('gift', 'cashback')) and coalesce(t.config->'modules'->>'loyalty', 'false') = 'true'`)) as unknown as ProgramRow[]
   const totals = { programs: 0, queued: 0, skipped: 0 }
 
   for (const p of programs) {
     const settings = resolveNotifications(p.notifications, p.card_type)
     const money = p.card_type === 'gift' || p.card_type === 'cashback'
-    if (!settings.birthday.enabled && !settings.inactive.enabled && !(money && settings.expiring.enabled)) continue
+    // D11: a deactivated gift or cashback program still lets customers spend their balance, so the reminder before it
+    // expires still goes out. Birthday and last-visit notices are for active programs only.
+    const birthdayOn = p.active && settings.birthday.enabled
+    const inactiveOn = p.active && settings.inactive.enabled
+    if (!birthdayOn && !inactiveOn && !(money && settings.expiring.enabled)) continue
     if (!isSendTime(local, resolveNoticeSendHour(p.notifications))) continue
     totals.programs++
 
-    if (settings.birthday.enabled) {
+    if (birthdayOn) {
       const period = birthdayPeriod(local.year)
       const days = birthdayMonthDaysToday(local)
       const match = sql.join(days.map((d) => sql`(extract(month from c.birth_date) = ${d.month} and extract(day from c.birth_date) = ${d.day})`), sql` or `)
@@ -93,7 +97,7 @@ export async function runNoticesTick(opts: { enqueue: (job: NoticeJob) => Promis
       }
     }
 
-    if (settings.inactive.enabled) {
+    if (inactiveOn) {
       // Period = local date of the last visit (enrollment if they never came): a new absence, a new period.
       // Coupons: only while the coupon can still be used ("todavía tienes tu cupón" to a used or expired one is wrong).
       // Discounts: only while not expired ("recuerda que tienes 10 % de descuento" on an expired card is wrong).
@@ -112,7 +116,7 @@ export async function runNoticesTick(opts: { enqueue: (job: NoticeJob) => Promis
               and l.period = to_char((coalesce(c.last_scan_at, c.created_at) at time zone 'UTC') at time zone ${NOTICE_TIME_ZONE}, 'YYYY-MM-DD'))`)) as unknown as Array<{ id: string; birth_date: string | null; installed: boolean; period: string }>
       for (const r of rows) {
         // Birthday has priority: no last-visit reminder on the customer's birthday.
-        if (settings.birthday.enabled && isBirthdayToday(r.birth_date, local)) continue
+        if (birthdayOn && isBirthdayToday(r.birth_date, local)) continue
         const logId = await record(p, r.id, 'inactive', r.period, r.installed)
         if (logId) { await opts.enqueue({ logId }); totals.queued++ } else if (!r.installed) totals.skipped++
       }
