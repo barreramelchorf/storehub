@@ -216,6 +216,49 @@ export async function applyExpiry(o: { tenantId: string; programId: string; user
 }
 
 /**
+ * For each card of an application: the date it goes back to when the application is cancelled (its previous date, or,
+ * if that came from another application already cancelled, further back). Shared by the cancel and its preview.
+ */
+function restoreChain(applicationId: string) {
+  return sql`with recursive chain as (
+        select x.card_id, x.previous_expires_at as prev, x.previous_application_id as origin, 0 as depth
+        from loyalty_expiry_application_cards x where x.application_id = ${applicationId}
+        union all
+        select ch.card_id, y.previous_expires_at, y.previous_application_id, ch.depth + 1
+        from chain ch
+        join loyalty_expiry_applications oa on oa.id = ch.origin and oa.cancelled_at is not null
+        join loyalty_expiry_application_cards y on y.application_id = oa.id and y.card_id = ch.card_id
+        where ch.depth < 50
+      ),
+      resolved as (select distinct on (card_id) card_id, prev from chain order by card_id, depth desc)`
+}
+
+/**
+ * What cancelling a live application would do, without changing anything, so the panel can warn the owner. The case
+ * to warn about: another application is live (for example 31 dic) and the cards of this one (30 nov) would be left WITHOUT
+ * expiry, because the other one never included them (they already had an earlier date when it was applied). Applying
+ * the same live date again does not add cards (it is a retry), so the way to include them is to cancel it and apply it again.
+ */
+export async function previewCancelExpiry(tenantId: string, programId: string, ymd: string) {
+  const program = await moneyProgram(tenantId, programId)
+  if (!program) return { status: 404 as const, body: { error: 'Programa de saldo no encontrado' } }
+  if (!isCalendarYmd(ymd)) return { status: 400 as const, body: { error: 'Fecha inválida' } }
+  const app = await liveApplication(db, program.id, ymd)
+  if (!app) return { status: 409 as const, body: { error: 'No hay un vencimiento aplicado para esa fecha.' } }
+  const [counts] = (await db.execute(sql`
+    ${restoreChain(app.id)}
+    select count(*)::int as cards, (count(*) filter (where r.prev is null))::int as without_expiry
+    from resolved r join loyalty_cards c on c.id = r.card_id and c.expires_at = ${app.expiresAt.toISOString()}::timestamp`)) as unknown as Array<{ cards: number; without_expiry: number }>
+  const others = await db.select({ date: loyaltyExpiryApplications.expiryDate }).from(loyaltyExpiryApplications)
+    .where(and(eq(loyaltyExpiryApplications.programId, program.id), isNull(loyaltyExpiryApplications.cancelledAt), gt(loyaltyExpiryApplications.expiresAt, new Date())))
+    .orderBy(asc(loyaltyExpiryApplications.expiryDate))
+  return {
+    status: 200 as const,
+    body: { date: ymd, cards: counts?.cards ?? 0, withoutExpiry: counts?.without_expiry ?? 0, otherLive: others.map((o) => o.date).filter((d) => d !== ymd) },
+  }
+}
+
+/**
  * Cancel a live application before its day: only the cards it changed that still carry its date get their previous
  * expiry back (none, or the rule's date). A card renewed by a load since then keeps its new date. A day that was never
  * applied (or was already cancelled) is refused.
@@ -234,17 +277,7 @@ export async function cancelExpiry(o: { tenantId: string; programId: string; use
     // Each card still carrying this date goes back to the date it had before. If that date came from another
     // application that is cancelled by now, go further back (the chain ends at a live application or at none).
     const rows = (await tx.execute(sql`
-      with recursive chain as (
-        select x.card_id, x.previous_expires_at as prev, x.previous_application_id as origin, 0 as depth
-        from loyalty_expiry_application_cards x where x.application_id = ${app.id}
-        union all
-        select ch.card_id, y.previous_expires_at, y.previous_application_id, ch.depth + 1
-        from chain ch
-        join loyalty_expiry_applications oa on oa.id = ch.origin and oa.cancelled_at is not null
-        join loyalty_expiry_application_cards y on y.application_id = oa.id and y.card_id = ch.card_id
-        where ch.depth < 50
-      ),
-      resolved as (select distinct on (card_id) card_id, prev from chain order by card_id, depth desc)
+      ${restoreChain(app.id)}
       update loyalty_cards c set expires_at = r.prev
       from resolved r
       where r.card_id = c.id and c.expires_at = ${app.expiresAt.toISOString()}::timestamp

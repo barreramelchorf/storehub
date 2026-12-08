@@ -98,6 +98,48 @@ describe('3. aplicaciones encimadas', () => {
   })
 })
 
+describe('3b. aviso al cancelar con otro vencimiento vigente (decisión A del dueño, 2026-12-08)', () => {
+  it('30 nov y luego 31 dic: cancelar el 30 nov deja sus tarjetas sin vencimiento y la vista previa lo dice', async () => {
+    const programId = await newGift('Regalo aviso al cancelar')
+    const early = plusDays(40), late = plusDays(70)
+    const a = await sell(programId) // has balance when the first date is applied
+    expect((await admin().post(expiry(programId), { date: early })).status).toBe(200)
+    const d = await sell(programId) // sold afterwards: only the second date reaches it
+    const second = await admin().post(expiry(programId), { date: late })
+    expect(second.status).toBe(200)
+    expect(second.body.cards).toBe(1)
+    const aDate = await expMs(a)
+
+    // Preview of cancelling the first date: changes nothing and tells which cards would be left without expiry.
+    const prev = await admin().get(`${expiry(programId)}/cancel?date=${early}`)
+    expect(prev.status).toBe(200)
+    expect(prev.body).toEqual({ date: early, cards: 1, withoutExpiry: 1, otherLive: [late] })
+    expect(await expMs(a)).toBe(aDate)
+
+    // Decision A: the card is left without expiry (it never got the notice of the second date).
+    expect((await admin().post(`${expiry(programId)}/cancel`, { date: early })).status).toBe(200)
+    expect(await expMs(a)).toBeNull()
+    // Applying the live date again is a retry: it does not add the card. Cancelling it and applying again does.
+    const again = await admin().post(expiry(programId), { date: late })
+    expect(again.body.replay).toBe(true)
+    expect(await expMs(a)).toBeNull()
+    expect((await admin().post(`${expiry(programId)}/cancel`, { date: late })).status).toBe(200)
+    expect((await admin().post(expiry(programId), { date: late })).body.cards).toBe(2)
+    expect(await expMs(a)).toBe(await expMs(d))
+  })
+
+  it('con un solo vencimiento vigente la vista previa no trae otras fechas (el panel no agrega aviso)', async () => {
+    const programId = await newGift('Regalo un vencimiento')
+    await sell(programId)
+    const date = plusDays(45)
+    expect((await admin().post(expiry(programId), { date })).status).toBe(200)
+    const prev = await admin().get(`${expiry(programId)}/cancel?date=${date}`)
+    expect(prev.body).toEqual({ date, cards: 1, withoutExpiry: 1, otherLive: [] })
+    expect((await admin().get(`${expiry(programId)}/cancel?date=${plusDays(46)}`)).status).toBe(409)
+    expect((await admin().get(`${expiry(programId)}/cancel?date=2027-02-31`)).status).toBe(400)
+  })
+})
+
 describe('4. D11: el aviso de vencimiento sale también en programas de saldo desactivados', () => {
   it('"expiring" sí; cumpleaños y "Te extrañamos" no', async () => {
     const programId = await newGift('Regalo desactivado avisos')

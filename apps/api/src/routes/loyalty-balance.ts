@@ -34,7 +34,7 @@ import { generateMemberCode } from '../lib/loyalty/card-visuals.js'
 import { pushDispatcher } from '../lib/loyalty/push-dispatcher.js'
 import { OPERATE_LIMIT } from '../lib/rate-limits.js'
 import { guardCardCode } from '../lib/loyalty/code-guard.js'
-import { previewExpiry, applyExpiry, cancelExpiry, listAppliedExpiries } from '../lib/loyalty/balance-expiry.js'
+import { previewExpiry, applyExpiry, cancelExpiry, previewCancelExpiry, listAppliedExpiries } from '../lib/loyalty/balance-expiry.js'
 
 // The operation zeroed an expired balance (expireIfDue) and committed it, even if it then refused: the pass is re-issued
 // so the phone shows $0 (expiredId, set inside the transaction).
@@ -293,6 +293,15 @@ export async function loyaltyBalanceRoutes(app: FastifyInstance) {
       tenantId: request.tenant.id, programId: id, userId: request.user.id, ymd: b.date, underResponsibility: b.underResponsibility === true,
       confirmWord: typeof b.confirmWord === 'string' ? b.confirmWord : undefined, businessName: businessName(request),
     })
+    return reply.code(r.status).send(r.body)
+  })
+  // What a cancel would do (nothing changes): the panel warns when cards would be left without expiry while another date is live.
+  app.get('/api/admin/loyalty/programs/:id/expiry/cancel', { preHandler: requirePermission('loyalty.manage') }, async (request, reply) => {
+    const { id } = request.params as { id: string }
+    if (!uuidOk(id)) return reply.code(404).send({ error: 'Programa no encontrado' })
+    const { date } = request.query as { date?: string }
+    if (typeof date !== 'string') return reply.code(400).send({ error: 'Fecha inválida' })
+    const r = await previewCancelExpiry(request.tenant.id, id, date)
     return reply.code(r.status).send(r.body)
   })
   app.post('/api/admin/loyalty/programs/:id/expiry/cancel', { preHandler: requirePermission('loyalty.manage') }, async (request, reply) => {

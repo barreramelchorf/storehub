@@ -72,7 +72,17 @@ export function ExpiryApplySection({ token, programId }: { token: string; progra
   }
 
   async function cancel(d: string) {
-    const ok = await ask({ title: 'Cancelar vencimiento', message: `Las tarjetas que vencen el ${dateText(d)} dejarán de vencer y sus clientes recibirán un aviso.`, confirmLabel: 'Cancelar vencimiento', cancelLabel: 'Volver' })
+    // Only when another date is live and some cards of this one would be left without expiry (the other date never
+    // included them): say it, with the way to include them. A plain cancel keeps the short message.
+    let extra = ''
+    try {
+      const p = await api<{ withoutExpiry: number; otherLive: string[] }>(`/api/admin/loyalty/programs/${programId}/expiry/cancel?date=${d}`, { token })
+      if (p.withoutExpiry > 0 && p.otherLive.length > 0) {
+        const other = dateText(p.otherLive[p.otherLive.length - 1])
+        extra = ` ${cardsText(p.withoutExpiry)} ${p.withoutExpiry === 1 ? 'quedará' : 'quedarán'} sin vencimiento: el vencimiento del ${other} no ${p.withoutExpiry === 1 ? 'la incluye' : 'las incluye'}. Si quieres que también ${p.withoutExpiry === 1 ? 'venza' : 'venzan'}, cancela el del ${other} y vuelve a aplicarlo.`
+      }
+    } catch { /* the cancel itself still answers; without the preview the plain message is shown */ }
+    const ok = await ask({ title: 'Cancelar vencimiento', message: `Las tarjetas que vencen el ${dateText(d)} dejarán de vencer y sus clientes recibirán un aviso.${extra}`, confirmLabel: 'Cancelar vencimiento', cancelLabel: 'Volver' })
     if (!ok) return
     setBusy(true)
     try {
