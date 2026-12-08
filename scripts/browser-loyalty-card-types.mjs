@@ -221,6 +221,8 @@ try {
     assert(t.includes('{saldo}') && t.includes('{monto}') && !t.includes('{faltan}'), 'variables del tipo incorrectas')
     assert(t.includes('no aparece en el corte de caja'), 'falta el aviso del corte de caja')
     assert(t.includes('$250.00'), 'la vista previa no muestra un saldo')
+    // The same data-testid as the stamps card (scripts/browser-landing.mjs reads it) on the balance card too.
+    assert((await page.$eval('[data-testid="pass-counter"]', (e) => e.textContent)) === '$250.00', 'pass-counter de la tarjeta de saldo')
     await shot(page, '01-programa-regalo')
     await typeInto(page, 'input[placeholder="Ej. Tarjeta de regalo"]', 'Regalo UI')
     await typeInto(page, byLabel('Monto máximo por operación'), '1000')

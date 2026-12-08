@@ -108,27 +108,42 @@ function noticeText(kind: 'applied' | 'cancelled', c: { customerName: string; ba
     : `Buenas noticias, ${name}: tu saldo de ${formatMoney(c.balanceCents)} en ${businessName} ya no vence el ${date}.`
 }
 
+/** Postgres takes at most 65,535 parameters per statement: big programs are written and read in batches. */
+const BATCH = 1000
+function chunks<T>(items: T[], size = BATCH): T[][] {
+  const out: T[][] = []
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size))
+  return out
+}
+
 /**
  * Make sure every card of an application has its notice queued. Safe to repeat (a retry after a failure, a double
  * click): `record` creates the log row once per card, kind and period, and every row still pending is (re)queued with
  * its own id as the job id, so a notice already waiting in the queue is not queued twice.
+ * The period is the APPLICATION id (not the date): applying the same date again after cancelling it is a new
+ * application, so the customer is told again.
  */
-async function queueNotices(program: Pick<Program, 'id' | 'tenantId'>, kind: 'expiry_applied' | 'expiry_cancelled', ymd: string, cardIds: string[], businessName: string) {
-  if (cardIds.length === 0) return { queued: 0, skipped: 0 }
-  const ids = sql.join(cardIds.map((id) => sql`${id}::uuid`), sql`, `)
-  const rows = (await db.execute(sql`
-    select c.id, c.customer_name, c.balance_cents, ${reachable()} as installed from loyalty_cards c where c.id in (${ids})`)) as unknown as Array<{ id: string; customer_name: string; balance_cents: number; installed: boolean }>
-  for (const r of rows) {
-    const text = noticeText(kind === 'expiry_applied' ? 'applied' : 'cancelled', { customerName: r.customer_name, balanceCents: r.balance_cents }, businessName, ymd)
-    await record({ id: program.id, tenant_id: program.tenantId }, r.id, kind, ymd, r.installed, text)
+async function queueNotices(program: Pick<Program, 'id' | 'tenantId'>, kind: 'expiry_applied' | 'expiry_cancelled', ymd: string, applicationId: string, cardIds: string[], businessName: string) {
+  let queued = 0
+  let skipped = 0
+  const producer = cardIds.length > 0 ? await getProducer() : null
+  for (const part of chunks(cardIds)) {
+    const ids = sql.join(part.map((id) => sql`${id}::uuid`), sql`, `)
+    const rows = (await db.execute(sql`
+      select c.id, c.customer_name, c.balance_cents, ${reachable()} as installed from loyalty_cards c where c.id in (${ids})`)) as unknown as Array<{ id: string; customer_name: string; balance_cents: number; installed: boolean }>
+    for (const r of rows) {
+      const text = noticeText(kind === 'expiry_applied' ? 'applied' : 'cancelled', { customerName: r.customer_name, balanceCents: r.balance_cents }, businessName, ymd)
+      await record({ id: program.id, tenant_id: program.tenantId }, r.id, kind, applicationId, r.installed, text)
+    }
+    const pending = (await db.execute(sql`
+      select id from loyalty_notice_log where program_id = ${program.id} and kind = ${kind} and period = ${applicationId} and status = 'pending' and card_id in (${ids})`)) as unknown as Array<{ id: string }>
+    for (const n of pending) await producer!.send(JOBS.expiryNoticeSend, { logId: n.id }, { id: n.id })
+    queued += pending.length
+    const [row] = (await db.execute(sql`
+      select count(*)::int as skipped from loyalty_notice_log where program_id = ${program.id} and kind = ${kind} and period = ${applicationId} and status = 'skipped_not_installed' and card_id in (${ids})`)) as unknown as Array<{ skipped: number }>
+    skipped += row.skipped
   }
-  const pending = (await db.execute(sql`
-    select id from loyalty_notice_log where program_id = ${program.id} and kind = ${kind} and period = ${ymd} and status = 'pending' and card_id in (${ids})`)) as unknown as Array<{ id: string }>
-  const producer = await getProducer()
-  for (const p of pending) await producer.send(JOBS.expiryNoticeSend, { logId: p.id }, { id: p.id })
-  const [{ skipped }] = (await db.execute(sql`
-    select count(*)::int as skipped from loyalty_notice_log where program_id = ${program.id} and kind = ${kind} and period = ${ymd} and status = 'skipped_not_installed' and card_id in (${ids})`)) as unknown as Array<{ skipped: number }>
-  return { queued: pending.length, skipped }
+  return { queued, skipped }
 }
 
 /** The live (not cancelled) application of a program for a day, if any. */
@@ -162,17 +177,30 @@ export async function applyExpiry(o: { tenantId: string; programId: string; user
   }
   const until = businessDayEnd(o.ymd, TZ)
 
-  const result = existing ? { replay: true, applicationId: existing.id } : await db.transaction(async (tx) => {
+  const result: { replay: boolean; applicationId: string } | { refused: string } = existing ? { replay: true, applicationId: existing.id } : await db.transaction(async (tx): Promise<{ replay: boolean; applicationId: string } | { refused: string }> => {
     await tx.select({ id: loyaltyPrograms.id }).from(loyaltyPrograms).where(eq(loyaltyPrograms.id, program.id)).for('update')
     const again = await liveApplication(tx, program.id, o.ymd)
     if (again) return { replay: true, applicationId: again.id }
+    // An earlier date while a later one is live would stack them (cancelling both could leave a cancelled date on the
+    // card): the owner cancels the later one first.
+    const [later] = await tx.select({ date: loyaltyExpiryApplications.expiryDate }).from(loyaltyExpiryApplications)
+      .where(and(eq(loyaltyExpiryApplications.programId, program.id), isNull(loyaltyExpiryApplications.cancelledAt), gt(loyaltyExpiryApplications.expiryDate, o.ymd)))
+      .orderBy(asc(loyaltyExpiryApplications.expiryDate)).limit(1)
+    if (later) return { refused: `Ya hay un vencimiento aplicado el ${formatShortDate(businessDayEnd(later.date, TZ), TZ)}. Cancélalo primero.` }
     const affected = await tx.select({ id: loyaltyCards.id, previous: loyaltyCards.expiresAt }).from(loyaltyCards).where(affectedWhere(program.id, until)).for('update')
     const [app] = await tx.insert(loyaltyExpiryApplications).values({
       tenantId: o.tenantId, programId: program.id, expiryDate: o.ymd, expiresAt: until, underResponsibility: o.underResponsibility, createdBy: o.userId,
     }).returning({ id: loyaltyExpiryApplications.id })
-    if (affected.length > 0) {
-      await tx.insert(loyaltyExpiryApplicationCards).values(affected.map((c) => ({ applicationId: app.id, cardId: c.id, previousExpiresAt: c.previous })))
-      await tx.update(loyaltyCards).set({ expiresAt: until }).where(inArray(loyaltyCards.id, affected.map((c) => c.id)))
+    for (const part of chunks(affected)) {
+      // Which live application (if any) had set each card's current date, so a later cancel knows where it came from.
+      const origins = (await tx.execute(sql`
+        select x.card_id, a.id from loyalty_expiry_application_cards x
+        join loyalty_expiry_applications a on a.id = x.application_id and a.cancelled_at is null and a.program_id = ${program.id}
+        join loyalty_cards c on c.id = x.card_id and c.expires_at = a.expires_at
+        where x.card_id in (${sql.join(part.map((c) => sql`${c.id}::uuid`), sql`, `)})`)) as unknown as Array<{ card_id: string; id: string }>
+      const originOf = new Map(origins.map((r) => [r.card_id, r.id]))
+      await tx.insert(loyaltyExpiryApplicationCards).values(part.map((c) => ({ applicationId: app.id, cardId: c.id, previousExpiresAt: c.previous, previousApplicationId: originOf.get(c.id) ?? null })))
+      await tx.update(loyaltyCards).set({ expiresAt: until }).where(inArray(loyaltyCards.id, part.map((c) => c.id)))
     }
     await tx.insert(auditLog).values({
       tenantId: o.tenantId, userId: o.userId, eventType: 'loyalty_expiry_applied', entityType: 'loyalty_program', entityId: program.id,
@@ -180,9 +208,10 @@ export async function applyExpiry(o: { tenantId: string; programId: string; user
     })
     return { replay: false, applicationId: app.id }
   })
+  if ('refused' in result) return { status: 409 as const, body: { error: result.refused } }
   const cardIds = await applicationCardIds(result.applicationId)
   // Each notice re-issues its card's pass (deliverNotice → sendCardUpdate), which shows the new VENCE date.
-  const notices = await queueNotices(program, 'expiry_applied', o.ymd, cardIds, o.businessName)
+  const notices = await queueNotices(program, 'expiry_applied', o.ymd, result.applicationId, cardIds, o.businessName)
   return { status: 200 as const, body: { date: o.ymd, cards: cardIds.length, replay: result.replay, ...notices } }
 }
 
@@ -202,21 +231,34 @@ export async function cancelExpiry(o: { tenantId: string; programId: string; use
     await tx.select({ id: loyaltyPrograms.id }).from(loyaltyPrograms).where(eq(loyaltyPrograms.id, program.id)).for('update')
     const app = await liveApplication(tx, program.id, o.ymd)
     if (!app) return null
+    // Each card still carrying this date goes back to the date it had before. If that date came from another
+    // application that is cancelled by now, go further back (the chain ends at a live application or at none).
     const rows = (await tx.execute(sql`
-      update loyalty_cards c set expires_at = a.previous_expires_at
-      from loyalty_expiry_application_cards a
-      where a.application_id = ${app.id} and a.card_id = c.id and c.expires_at = ${app.expiresAt.toISOString()}::timestamp
+      with recursive chain as (
+        select x.card_id, x.previous_expires_at as prev, x.previous_application_id as origin, 0 as depth
+        from loyalty_expiry_application_cards x where x.application_id = ${app.id}
+        union all
+        select ch.card_id, y.previous_expires_at, y.previous_application_id, ch.depth + 1
+        from chain ch
+        join loyalty_expiry_applications oa on oa.id = ch.origin and oa.cancelled_at is not null
+        join loyalty_expiry_application_cards y on y.application_id = oa.id and y.card_id = ch.card_id
+        where ch.depth < 50
+      ),
+      resolved as (select distinct on (card_id) card_id, prev from chain order by card_id, depth desc)
+      update loyalty_cards c set expires_at = r.prev
+      from resolved r
+      where r.card_id = c.id and c.expires_at = ${app.expiresAt.toISOString()}::timestamp
       returning c.id, c.balance_cents`)) as unknown as Array<{ id: string; balance_cents: number }>
     await tx.update(loyaltyExpiryApplications).set({ cancelledAt: now, cancelledBy: o.userId }).where(eq(loyaltyExpiryApplications.id, app.id))
     await tx.insert(auditLog).values({
       tenantId: o.tenantId, userId: o.userId, eventType: 'loyalty_expiry_cancelled', entityType: 'loyalty_program', entityId: program.id,
       payload: { applicationId: app.id, date: o.ymd, cards: rows.length },
     })
-    return rows
+    return { applicationId: app.id, rows }
   })
   if (!restored) return { status: 409 as const, body: { error: 'No hay un vencimiento aplicado para esa fecha.' } }
-  const notices = await queueNotices(program, 'expiry_cancelled', o.ymd, restored.filter((c) => c.balance_cents > 0).map((c) => c.id), o.businessName)
-  return { status: 200 as const, body: { date: o.ymd, cards: restored.length, ...notices } }
+  const notices = await queueNotices(program, 'expiry_cancelled', o.ymd, restored.applicationId, restored.rows.filter((c) => c.balance_cents > 0).map((c) => c.id), o.businessName)
+  return { status: 200 as const, body: { date: o.ymd, cards: restored.rows.length, ...notices } }
 }
 
 /** Live applications still ahead, with how many of their cards still carry the date. */

@@ -6,7 +6,8 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
-    "./loyalty-stamps": "./src/loyalty-stamps.ts"
+    "./loyalty-stamps": "./src/loyalty-stamps.ts",
+    "./money": "./src/money.ts"
   },
   "scripts": {
     "build": "tsc --noEmit"

@@ -474,14 +474,18 @@ export const loyaltyExpiryApplications = pgTable('loyalty_expiry_applications', 
   cancelledBy: uuid('cancelled_by').references(() => users.id, { onDelete: 'set null' }),
 }, (t) => [
   uniqueIndex('loyalty_expiry_applications_live').on(t.programId, t.expiryDate).where(sql`${t.cancelledAt} IS NULL`),
+  index('loyalty_expiry_applications_tenant_idx').on(t.tenantId),
 ])
 
 export const loyaltyExpiryApplicationCards = pgTable('loyalty_expiry_application_cards', {
   applicationId: uuid('application_id').notNull().references(() => loyaltyExpiryApplications.id, { onDelete: 'cascade' }),
   cardId: uuid('card_id').notNull().references(() => loyaltyCards.id, { onDelete: 'cascade' }),
   previousExpiresAt: timestamp('previous_expires_at'),
+  // The live application that had set previousExpiresAt (null: it came from no application).
+  previousApplicationId: uuid('previous_application_id').references(() => loyaltyExpiryApplications.id, { onDelete: 'set null' }),
 }, (t) => [
   primaryKey({ columns: [t.applicationId, t.cardId] }),
+  index('loyalty_expiry_application_cards_card_idx').on(t.cardId),
 ])
 
 export const loyaltyRecoveryTokens = pgTable('loyalty_recovery_tokens', {

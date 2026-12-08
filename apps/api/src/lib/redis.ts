@@ -15,10 +15,12 @@ export function getRedis(): Redis | null {
   if (client !== undefined) return client
   const url = process.env.REDIS_URL
   if (!url) {
+    console.warn(JSON.stringify({ level: 'warn', msg: 'REDIS_URL is not set: the invalid card code limit (D13) is off' }))
     client = null
     return client
   }
-  client = new Redis(url, { enableOfflineQueue: false, maxRetriesPerRequest: 1, connectTimeout: 2000, commandTimeout: 1000 })
+  // A hung Redis must not slow every scan down: each command gives up after 300 ms (and the caller skips the check).
+  client = new Redis(url, { enableOfflineQueue: false, maxRetriesPerRequest: 1, connectTimeout: 2000, commandTimeout: 300 })
   client.on('error', (err) => {
     // At most one line per minute while Redis is down (ioredis retries the connection on its own).
     if (Date.now() - lastErrorLog < 60_000) return

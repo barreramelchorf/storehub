@@ -471,3 +471,36 @@ Commits en la rama: `fix(loyalty): correcciones de la revisión de integración 
 - `REDIS_URL` del secret apunta a `redis-v2` con su contraseña (`infra/applications/storehub/index.ts:52`).
 - Un cajero normal no escanea más de 20 códigos inexistentes en 10 minutos. La prueba "100 escaneos válidos + 20 no válidos no
   bloquean" lo cubre.
+
+## 18. Segunda revisión de integración (2026-12-08)
+
+Rebasada sobre `origin/main` (448e4f6, v0.54.0).
+
+- **PassPreview.** Se conservan las opciones `bare` y `platform`, el QR de `lib/sample-qr.ts` y el import por subpath. Los
+  `data-testid` `pass-counter` y `pass-prizes` también van en las tarjetas de saldo, cupón y descuento.
+  - `formatMoney`, `formatMoneyShort`, `formatPercentBp` e `isMoneyType` pasan a `packages/schemas/src/money.ts`, sin Zod.
+    Tienen subpath `@storehub/schemas/money` en `exports` y se re-exportan desde el índice.
+  - La landing no cambia con `next build`: `/` sigue en 7.39 kB y 110 kB First Load JS, igual que `main`.
+- **Punto 1.** `/redeem` pasa por `guardCardCode` antes del replay.
+- **Punto 2.** El periodo de los avisos `expiry_applied` y `expiry_cancelled` es el id de la aplicación. Aplicar de nuevo
+  una fecha cancelada vuelve a avisar.
+- **Punto 3.** Aplicar una fecha anterior con una posterior vigente responde 409: "Ya hay un vencimiento aplicado el
+  {fecha}. Cancélalo primero."
+  - 0044 suma `previous_application_id`.
+  - Cancelar restaura `previous_expires_at` solo si la aplicación que la puso sigue vigente. Si no, sigue la cadena hacia
+    atrás (CTE recursivo).
+  - Con el 409 ese estado ya no se puede crear desde el API; la prueba lo arma por SQL.
+- **Punto 4.** La pasada de avisos incluye los programas de regalo y cashback desactivados, solo para el aviso previo de
+  vencimiento. Cumpleaños y "Te extrañamos" siguen solo en programas activos. Aplicar y cancelar ya avisaban en programas
+  desactivados; ahora hay prueba.
+- **Puntos 5 a 10.**
+  - 5: inserts e IN-lists en lotes de 1,000. Probado con 22,000 tarjetas.
+  - 6: `Retry-After` dice el TTL real cuando otro pedido empezó el bloqueo.
+  - 7: `commandTimeout` de 300 ms.
+  - 8: una línea `warn` si falta `REDIS_URL`.
+  - 9: crear programa bloquea la fila del tenant, también el endpoint antiguo del primer programa.
+  - 10: índices `loyalty_expiry_application_cards(card_id)` y `loyalty_expiry_applications(tenant_id)`.
+- **Migración 0044.** Se modificó porque nunca se desplegó. Se probó el camino de producción en una base nueva: `main`
+  hasta 0040 y luego la rama, dos veces. También se corrió el archivo dos veces a mano.
+- **Caso abierto, para decidir.** Se aplica A (30 nov) y después B (31 dic, posterior, permitido). B no toca las tarjetas
+  que ya vencen el 30 nov. Si después se cancela A, esas tarjetas quedan sin vencimiento en lugar de tomar el 31 dic de B.

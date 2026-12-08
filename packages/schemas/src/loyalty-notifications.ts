@@ -9,7 +9,8 @@
  */
 import { z } from 'zod'
 import { rewardProgress, stampState } from './loyalty-stamps'
-import { cardTypeOf, formatMoney, isMoneyType, type CardType } from './loyalty-card-types'
+import { cardTypeOf, type CardType } from './loyalty-card-types'
+import { formatMoney, isMoneyType } from './money'
 
 export const NOTIFICATION_MESSAGE_MAX = 150
 
