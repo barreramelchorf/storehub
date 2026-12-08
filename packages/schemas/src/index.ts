@@ -359,3 +359,4 @@ export const loyaltyCampaignSchema = z.object({
   programId: z.string().uuid().optional(),
 })
 export * from './store-logo'
+export * from './logo-backdrop'

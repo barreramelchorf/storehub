@@ -5,7 +5,6 @@ import { api } from '@/lib/api'
 import { getAuthStore } from '@/lib/store'
 import { useParams } from 'next/navigation'
 import { LogoUploader } from '@/components/LogoUploader'
-import { useConfirmDialog } from '@/components/ConfirmDialog'
 
 export default function SettingsPage() {
   const params = useParams(); const token = getAuthStore(params.slug as string)(s => s.token)!
@@ -15,7 +14,6 @@ export default function SettingsPage() {
   // Store logo: the file is stored when picked; it is attached to the store when the page is saved.
   const [logo, setLogo] = useState<string | undefined>(undefined)
   const [logoDirty, setLogoDirty] = useState(false)
-  const { ask, dialog: confirmDialog } = useConfirmDialog()
 
   const { data: info } = useQuery({ queryKey: ['settings'], queryFn: () => api('/api/admin/settings', { token }) })
 
@@ -62,25 +60,11 @@ export default function SettingsPage() {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['settings'] }).then(() => queryClient.invalidateQueries({ queryKey: ['tenant-config'] })),
   })
 
-  // Changing the logo changes the loyalty card of customers who use the store logo. Ask only when the
-  // server says some program does (it knows; this page must not guess), and say what matters to the owner.
-  const save = async () => {
-    if (logoDirty) {
-      let programs = 1 // if the server cannot answer, ask anyway (the safe side)
-      try { programs = (await api<{ programs: number }>('/api/admin/branding/logo/impact', { token })).programs } catch { /* ask */ }
-      if (programs > 0) {
-        const ok = await ask(logo
-          ? { title: 'Cambiar el logo de la tienda', message: 'Tus clientes verán el nuevo logo en la tarjeta de lealtad de su celular. No reciben ningún aviso y no tienen que hacer nada.', confirmLabel: 'Guardar', cancelLabel: 'Cancelar', danger: false }
-          : { title: 'Quitar el logo de la tienda', message: 'La tarjeta de lealtad de tus clientes mostrará el dibujo de sellos en lugar del logo. No reciben ningún aviso.', confirmLabel: 'Quitar logo', cancelLabel: 'Cancelar', danger: true })
-        if (!ok) return
-      }
-    }
-    saveMutation.mutate()
-  }
+  // The logo is applied with "Guardar cambios", like every other field: no extra question (it only added noise).
+  const save = () => saveMutation.mutate()
 
   return (
     <div>
-      {confirmDialog}
       <div className="flex justify-between items-center mb-6">
         <h1 className="text-2xl font-bold text-[var(--color-text-dark)]">Configuración</h1>
         <button onClick={save} disabled={saveMutation.isPending} className="btn-primary">{saveMutation.isPending ? 'Guardando...' : 'Guardar cambios'}</button>

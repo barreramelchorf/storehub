@@ -21,6 +21,7 @@ import { readLogoMaster, isMissingObject } from '../branding/logo-store.js'
 import { APPLE_ICON_PT } from './card-visuals.js'
 import { publishPng } from './wallet-assets.js'
 import { DEFAULT_BRANDING } from './pass-data.js'
+import { logoBackdropHex } from '@storehub/schemas'
 
 export const APPLE_LOGO_BOX = { width: 160, height: 50 } as const
 export const GOOGLE_LOGO_PX = 660
@@ -65,10 +66,11 @@ function parseHex(hex: string | undefined): Rgb {
 
 /** Pass color, or the logo's corner color when the logo is opaque. */
 async function backdrop(buf: Buffer, bgHex: string | undefined): Promise<Rgb> {
-  const stats = await sharp(buf).stats()
-  if (!stats.isOpaque) return parseHex(bgHex)
-  const px = await sharp(buf).extract({ left: 0, top: 0, width: 1, height: 1 }).ensureAlpha().raw().toBuffer()
-  return { r: px[0], g: px[1], b: px[2] }
+  // Same rule as the panel preview (logoBackdropHex in @storehub/schemas), on the full-size pixels.
+  const rgba = await sharp(buf).ensureAlpha().raw().toBuffer()
+  const pass = parseHex(bgHex)
+  const hex = (n: number) => n.toString(16).padStart(2, '0')
+  return parseHex(logoBackdropHex(rgba, `#${hex(pass.r)}${hex(pass.g)}${hex(pass.b)}`))
 }
 
 const clear = { r: 0, g: 0, b: 0, alpha: 0 }

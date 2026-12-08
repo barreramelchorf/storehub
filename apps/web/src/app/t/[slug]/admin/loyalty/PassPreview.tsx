@@ -1,5 +1,6 @@
 'use client'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { logoBackdropHex } from '@storehub/schemas/logo-backdrop'
 import { SAMPLE_CODE, SAMPLE_QR } from '@/lib/sample-qr'
 import { assetUrl } from '@/lib/assets'
 // Only the stamp and money modules: the whole package would add Zod and every schema to the landing page (~17 KB).
@@ -79,8 +80,39 @@ export function ApplePassLogo({ src, size, testId }: { src: string; size: number
   return <img src={assetUrl(src)} alt="" data-testid={testId} style={{ height: size, width: 'auto', maxWidth: size * 3.2 }} className="object-contain" />
 }
 export function GooglePassLogo({ src, size, bg, testId }: { src: string; size: number; bg: string; testId?: string }) {
+  const back = useLogoBackdrop(src, bg)
   // eslint-disable-next-line @next/next/no-img-element
-  return <img src={assetUrl(src)} alt="" data-testid={testId} style={{ height: size, width: size, padding: size * 0.15, backgroundColor: bg }} className="object-contain rounded-full" />
+  return <img src={assetUrl(src)} alt="" data-testid={testId} data-backdrop={back} style={{ height: size, width: size, padding: size * 0.15, backgroundColor: back }} className="object-contain rounded-full" />
+}
+
+/**
+ * The circle color Google Wallet will really show for this logo (same rule as the server: logoBackdropHex). Reads the pixels
+ * of a small copy in a canvas; if the image cannot be read (another origin without CORS), it keeps the pass color.
+ */
+function useLogoBackdrop(src: string, fallback: string): string {
+  const [hex, setHex] = useState(fallback)
+  useEffect(() => {
+    let alive = true
+    setHex(fallback)
+    const img = new Image()
+    img.crossOrigin = 'anonymous'
+    img.onload = () => {
+      try {
+        const k = Math.min(1, 256 / Math.max(img.naturalWidth, img.naturalHeight, 1))
+        const w = Math.max(1, Math.round(img.naturalWidth * k)), h = Math.max(1, Math.round(img.naturalHeight * k))
+        const canvas = document.createElement('canvas')
+        canvas.width = w; canvas.height = h
+        const ctx = canvas.getContext('2d')
+        if (!ctx) return
+        ctx.drawImage(img, 0, 0, w, h)
+        const next = logoBackdropHex(ctx.getImageData(0, 0, w, h).data, fallback)
+        if (alive) setHex(next)
+      } catch { /* unreadable pixels: keep the pass color */ }
+    }
+    img.src = assetUrl(src)
+    return () => { alive = false }
+  }, [src, fallback])
+  return hex
 }
 
 export function PassPreview(p: PassPreviewProps) {

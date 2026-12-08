@@ -74,7 +74,17 @@ describe('la landing no carga Zod por PassPreview', () => {
   })
   it('PassPreview importa solo los subpaths sin Zod del paquete', () => {
     const file = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../web/src/app/t/[slug]/admin/loyalty/PassPreview.tsx')
-    const imports = [...fs.readFileSync(file, 'utf8').matchAll(/from '(@storehub\/schemas[^']*)'/g)].map((m) => m[1]).sort()
-    expect(imports).toEqual(['@storehub/schemas/loyalty-stamps', '@storehub/schemas/money'])
+    const imports = [...fs.readFileSync(file, 'utf8').matchAll(/from '(@storehub\/schemas[^']*)'/g)].map((m) => m[1])
+    expect(imports.length).toBeGreaterThan(0)
+    // Never the whole package (index re-exports every Zod schema); each subpath must be declared and free of Zod.
+    const pkgDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../packages/schemas')
+    const exportsMap = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf8')).exports as Record<string, string>
+    for (const spec of imports) {
+      expect(spec, 'importa el paquete completo').not.toBe('@storehub/schemas')
+      const target = exportsMap[`.${spec.slice('@storehub/schemas'.length)}`]
+      expect(target, `${spec} no está en exports`).toBeTruthy()
+      const src = fs.readFileSync(path.join(pkgDir, target), 'utf8')
+      expect(/from ['"]zod['"]/.test(src), `${spec} importa zod`).toBe(false)
+    }
   })
 })

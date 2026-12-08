@@ -144,17 +144,21 @@ try {
     const r = await d.goto(`${WEB}/platform/login`, { waitUntil: 'networkidle0' })
     check(r.status() === 200, `status ${r.status()}`)
   })
-  await test('todas las imágenes de funciones cargan (WebP con tamaño) y "Próximamente" está marcado', async () => {
+  await test('todas las imágenes de funciones cargan (WebP con tamaño) y están los 5 tipos de tarjeta', async () => {
     await d.goto(`${WEB}/`, { waitUntil: 'networkidle0' })
     await d.evaluate(async () => { for (let y = 0; y < document.body.scrollHeight; y += 600) { window.scrollTo(0, y); await new Promise((r) => setTimeout(r, 120)) } })
     await sleep(800)
     const imgs = await d.evaluate(() => [...document.querySelectorAll('img[src^="/landing/"]')].map((i) => ({ src: i.getAttribute('src'), ok: i.complete && i.naturalWidth > 0, w: i.getAttribute('width'), h: i.getAttribute('height') })))
     check(imgs.length >= 4, `pocas imágenes (${imgs.length})`) // scanner + campaigns + notices + cards (the wallet cards are drawn live)
     const live = await d.evaluate(() => document.querySelectorAll('[data-testid="pass-counter"]').length)
-    check(live >= 3, `faltan las tarjetas dibujadas con PassPreview (${live}): encabezado + Apple + Android`)
+    check(live >= 8, `faltan las tarjetas dibujadas con PassPreview (${live}): encabezado + Apple + Android + 5 tipos`)
     check(await d.evaluate(() => !document.querySelector('img[src*="wallet-apple"], img[src*="wallet-google"]')), 'quedan capturas de tarjetas')
     check(imgs.every((i) => i.ok && i.w && i.h), `imágenes rotas o sin tamaño: ${JSON.stringify(imgs.filter((i) => !i.ok || !i.w))}`)
-    check((await text(d)).match(/Próximamente/g).length >= 2, 'falta la etiqueta Próximamente') // título + 1 tarjeta (el logo ya salió en v0.53.0)
+    // The card types are available (not "coming soon"): one card per type, drawn with PassPreview, with its use cases.
+    check(!/Próximamente/.test(await text(d)), 'no debe haber "Próximamente": los tipos de tarjeta ya están disponibles')
+    const types = await d.evaluate(() => [...document.querySelectorAll('[data-testid="card-types"] article h3')].map((h) => h.textContent))
+    check(JSON.stringify(types) === JSON.stringify(['Tarjeta de sellos', 'Cupón', 'Cashback', 'Tarjeta de regalo', 'Tarjeta de descuento']), `tipos de tarjeta: ${JSON.stringify(types)}`)
+    check(await d.evaluate(() => document.querySelectorAll('[data-testid="card-types"] [data-testid="pass-counter"]').length) === 5, 'cada tipo debe mostrar su tarjeta')
   })
   await test('sin número de WhatsApp configurado no hay botón de WhatsApp', async () => {
     check(!(await text(d)).includes('WhatsApp') || process.env.EXPECT_WHATSAPP === '1', 'aparece WhatsApp sin configuración')

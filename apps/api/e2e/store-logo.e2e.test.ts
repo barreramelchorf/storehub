@@ -321,8 +321,6 @@ describe('logo: recorte', () => {
     expect((await send(parts, '/api/admin/loyalty/logo/trim', world().a.cashierToken)).status).toBe(403)
     expect((await send(parts, '/api/admin/branding/logo/trim', managerToken)).status).toBe(403)
     expect((await send([['file', img], ['crop', crop({ x: 0, y: 0, width: 800, height: 800 })], ['sourceWidth', '1200'], ['sourceHeight', '1200']], '/api/admin/loyalty/logo', managerToken)).status).toBe(200)
-    expect((await call('GET', '/api/admin/branding/logo/impact', { slug: world().a.slug, token: world().a.cashierToken })).status).toBe(403)
-    expect((await call('GET', '/api/admin/branding/logo/impact', { slug: world().a.slug, token: managerToken })).status).toBe(403)
   })
   it('"quitar márgenes": devuelve el rectángulo del logo, sin guardar nada', async () => {
     const inner = await sharp({ create: { width: 300, height: 200, channels: 3, background: '#aa2222' } }).png().toBuffer()
@@ -339,23 +337,3 @@ describe('logo: recorte', () => {
   })
 })
 
-describe('logo: aviso a los clientes (impacto en programas)', () => {
-  const impact = async () => (await as(world().a).get('/api/admin/branding/logo/impact')).body.programs as number
-  const programBody = (branding = {}) => ({ name: 'Logo E2E', active: true, pointsPerVisit: 1, welcomePoints: 1, maxScansPerDay: 1, branding })
-  it('cuenta los programas que usan el logo de la tienda; con logo propio o sin lealtad son 0', async () => {
-    const { a } = world()
-    await as(a).put(`/api/admin/loyalty/programs/${programId}`, programBody())
-    expect(await impact()).toBe(1)
-    const own = await programUpload(await png(1000, 1000))
-    await as(a).put(`/api/admin/loyalty/programs/${programId}`, programBody({ logoUrl: own.body.url }))
-    expect(await impact()).toBe(0)
-    await as(a).put(`/api/admin/loyalty/programs/${programId}`, programBody())
-    expect(await impact()).toBe(1)
-    // módulo de lealtad apagado: nadie ve el logo de la tienda en una tarjeta
-    const cur = await settings().get('/api/admin/settings')
-    await as(a).put('/api/admin/settings', { name: cur.body.name, config: { ...cur.body.config, modules: { ...cur.body.config.modules, loyalty: false } } })
-    expect(await impact()).toBe(0)
-    await as(a).put('/api/admin/settings', { name: cur.body.name, config: { ...cur.body.config, modules: { ...cur.body.config.modules, loyalty: true } } })
-    expect(await impact()).toBe(1)
-  })
-})

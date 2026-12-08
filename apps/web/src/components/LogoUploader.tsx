@@ -2,7 +2,6 @@
 import { useRef, useState } from 'react'
 import { api } from '@/lib/api'
 import { assetUrl } from '@/lib/assets'
-import { useConfirmDialog } from '@/components/ConfirmDialog'
 import { LogoCropper, type CropResult } from '@/components/LogoCropper'
 import { assertCropApplied } from '@/lib/logo-crop'
 
@@ -22,8 +21,6 @@ interface LogoUploaderProps {
   previewColor: string
   /** Shown under the buttons. */
   help?: string
-  /** When set, "Quitar logo" asks this question first; when not, it just marks the change (the page asks when saving). */
-  removeMessage?: string
   /** True while the page has a change the admin has not saved yet. */
   unsaved?: boolean
 }
@@ -34,13 +31,12 @@ interface LogoUploaderProps {
  * the chosen rectangle). Cancelling uploads nothing and keeps the current logo. Uploading only stores the
  * image; the page's own save button attaches it to the store or program. Buttons are at least 44 px tall.
  */
-export function LogoUploader({ value, onChange, token, endpoint, trimEndpoint, previewColor, help, removeMessage, unsaved }: LogoUploaderProps) {
+export function LogoUploader({ value, onChange, token, endpoint, trimEndpoint, previewColor, help, unsaved }: LogoUploaderProps) {
   const [uploading, setUploading] = useState(false)
   const [pending, setPending] = useState<File | null>(null)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const fileRef = useRef<HTMLInputElement>(null)
-  const { ask, dialog } = useConfirmDialog()
 
   // A file was chosen: check it is usable, then open the cropper (nothing is uploaded yet).
   const handleFile = async () => {
@@ -83,7 +79,7 @@ export function LogoUploader({ value, onChange, token, endpoint, trimEndpoint, p
   }
 
   const remove = async () => {
-    if (removeMessage && !(await ask({ title: 'Quitar logo', message: removeMessage, confirmLabel: 'Quitar logo', danger: true }))) return
+    // "Quitar logo" only marks the change; it is applied with the page's save button, like any other field.
     setError(''); setNotice('')
     onChange(undefined)
   }
@@ -120,7 +116,6 @@ export function LogoUploader({ value, onChange, token, endpoint, trimEndpoint, p
         <LogoCropper file={pending} token={token} trimEndpoint={trimEndpoint} previewColor={previewColor}
           onCancel={() => setPending(null)} onConfirm={(r) => upload(pending, r)} />
       )}
-      {dialog}
     </div>
   )
 }
