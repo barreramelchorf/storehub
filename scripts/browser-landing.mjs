@@ -159,7 +159,7 @@ try {
     const types = await d.evaluate(() => [...document.querySelectorAll('[data-testid="card-types"] [role="tab"]')].map((h) => h.textContent))
     check(JSON.stringify(types) === JSON.stringify(['Sellos', 'Cupón', 'Cashback', 'Regalo', 'Descuento']), `tipos de tarjeta: ${JSON.stringify(types)}`)
     // Tabs: a click and the arrow keys change the panel and the phone in front.
-    const panel = () => d.evaluate(() => document.querySelector('[data-testid="card-type-panel"] h3')?.textContent)
+    const panel = () => d.evaluate(() => document.querySelector('[data-testid="tipo-panel"] h3')?.textContent)
     const front = () => d.evaluate(() => document.querySelector('[data-testid="card-types"] [data-active="true"] [data-testid="pass-counter"]')?.textContent)
     check((await panel()) === 'Tarjeta de sellos' && (await front()) === '3 de 5', `inicio: ${await panel()} / ${await front()}`)
     await d.click('#tipo-tab-gift'); await sleep(700)
