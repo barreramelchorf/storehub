@@ -54,7 +54,7 @@ describe('trustProxy (servidor Fastify real)', () => {
   })
 
   it('desde Traefik (IP de pod) usa la IP real del X-Forwarded-For', async () => {
-    expect(await ipSeenBy('10.42.0.224', { 'x-forwarded-for': '189.203.27.249' })).toBe('189.203.27.249')
+    expect(await ipSeenBy('10.42.0.224', { 'x-forwarded-for': '203.0.113.10' })).toBe('203.0.113.10')
   })
 
   it('sin X-Forwarded-For usa la IP del socket (sondeos del kubelet, SSR del web)', async () => {
@@ -67,7 +67,7 @@ describe('trustProxy (servidor Fastify real)', () => {
 
   it('con una cadena, ignora los saltos de confianza y toma el cliente real', async () => {
     // cliente -> (otro proxy interno de confianza) -> Traefik
-    expect(await ipSeenBy('10.42.0.224', { 'x-forwarded-for': '189.203.27.249, 10.42.0.9' })).toBe('189.203.27.249')
+    expect(await ipSeenBy('10.42.0.224', { 'x-forwarded-for': '203.0.113.10, 10.42.0.9' })).toBe('203.0.113.10')
   })
 })
 
