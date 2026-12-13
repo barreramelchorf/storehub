@@ -167,6 +167,37 @@ export function normalizeMxPhone(input: string | null | undefined): string | nul
   return /^\d{10}$/.test(d) ? d : null
 }
 
+// Búsqueda de tarjetas por nombre o celular (.kiro/specs/loyalty-search.md). Las mismas reglas de "mínimo" las usa la API
+// (antes de consultar) y la pantalla (antes de pedir): un solo lugar.
+export const CARD_SEARCH_MAX_LENGTH = 60
+export const CARD_SEARCH_MIN_NAME_LETTERS = 3
+export const CARD_SEARCH_MIN_PHONE_DIGITS = 4
+export const CARD_SEARCH_TOO_SHORT = 'Escribe al menos 3 letras del nombre o 4 dígitos del celular.'
+export type ParsedCardSearch =
+  | { kind: 'name'; words: string[] }
+  | { kind: 'phone'; digits: string; whole: boolean }
+  | { kind: 'error'; message: string }
+const searchLetters = (s: string) => (s.match(/\p{L}/gu) ?? []).length
+
+/** Con letras = nombre (alguna palabra de 3+ letras); sin letras = celular (4+ dígitos; 10 = completo, también +52/521). */
+export function parseCardSearchText(raw: unknown): ParsedCardSearch {
+  const text = typeof raw === 'string' ? raw.replace(/\s+/g, ' ').trim() : ''
+  if (text.length > CARD_SEARCH_MAX_LENGTH) return { kind: 'error', message: 'El texto de búsqueda es demasiado largo.' }
+  if (searchLetters(text) > 0) {
+    const words = text.split(' ').filter(Boolean)
+    if (!words.some((w) => searchLetters(w) >= CARD_SEARCH_MIN_NAME_LETTERS)) return { kind: 'error', message: CARD_SEARCH_TOO_SHORT }
+    return { kind: 'name', words }
+  }
+  const digits = text.replace(/\D/g, '')
+  if (digits.length < CARD_SEARCH_MIN_PHONE_DIGITS) return { kind: 'error', message: CARD_SEARCH_TOO_SHORT }
+  if (digits.length >= 10) {
+    const whole = normalizeMxPhone(digits)
+    if (!whole) return { kind: 'error', message: 'Celular inválido: deben ser 10 dígitos.' }
+    return { kind: 'phone', digits: whole, whole: true }
+  }
+  return { kind: 'phone', digits, whole: false }
+}
+
 // Public self-enrollment (cliente se auto-registra en la página pública)
 // Correo y teléfono OBLIGATORIOS: el correo es el canal de recuperación y el teléfono
 // permite acumular puntos sin tarjeta. El teléfono se guarda normalizado (10 dígitos).

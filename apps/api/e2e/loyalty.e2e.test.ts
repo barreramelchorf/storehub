@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import postgres from 'postgres'
-import { as, fakeCustomer, lastSegment, publicOf, world } from './helpers'
+import { as, call, fakeCustomer, lastSegment, publicOf, world } from './helpers'
 
 const DATABASE_URL = process.env.E2E_DATABASE_URL ?? 'postgres://storehub:storehub@localhost:5432/storehub'
 const sql = postgres(DATABASE_URL, { max: 1 })
@@ -152,13 +152,25 @@ describe('lealtad: «Entregar tarjeta»', () => {
     expect(state.body).toEqual({ status: 'pending' })
   })
 
-  it('el cajero recibe 403 y no se crea ningún enlace', async () => {
+  it('el cajero puede entregar una tarjeta de sellos (queda su usuario en la auditoría); un almacenista (sin loyalty.scan) recibe 403 y no se crea enlace', async () => {
     const { a } = world()
-    const { r } = await enroll('cajero-403')
+    const { r } = await enroll('cajero-entrega')
     const res = await as(a, 'cashier').post(`/api/admin/loyalty/cards/${r.body.cardId}/handoff`)
-    expect(res.status).toBe(403)
-    const [{ n }] = await sql`select count(*)::int as n from loyalty_recovery_tokens where card_id = ${r.body.cardId}`
+    expect(res.status).toBe(201)
+    const rows = await sql`select user_id from audit_log where entity_id = ${r.body.cardId} and event_type = 'loyalty_card_handoff'`
+    expect(rows.map((x) => x.user_id)).toEqual([a.cashierId])
+
+    const { r: r2 } = await enroll('almacenista-403')
+    const roles = (await as(a).get('/api/admin/roles')).body as any[]
+    const email = `almacen-${Date.now().toString(36)}@${a.slug}.invalid`
+    const user = await as(a).post('/api/admin/users', { email, password: 'E2e-Test-Pass1!', roleId: roles.find((x) => x.name === 'almacenista').id })
+    expect(user.status, JSON.stringify(user.body)).toBe(201)
+    const login = await call('POST', '/api/auth/login', { slug: a.slug, body: { email, password: 'E2e-Test-Pass1!' } })
+    const denied = await call('POST', `/api/admin/loyalty/cards/${r2.body.cardId}/handoff`, { slug: a.slug, token: login.body.accessToken, body: {} })
+    expect(denied.status).toBe(403)
+    const [{ n }] = await sql`select count(*)::int as n from loyalty_recovery_tokens where card_id = ${r2.body.cardId}`
     expect(n).toBe(0)
+    await sql`delete from users where id = ${user.body.id}`
   })
 
   it('sirve una sola vez; el panel lo ve como usado', async () => {

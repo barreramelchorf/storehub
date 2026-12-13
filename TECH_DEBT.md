@@ -6,6 +6,12 @@ Pendientes a resolver en siguientes iteraciones.
 
 ## Alta prioridad
 
+### Quitar `GET /api/admin/loyalty/cards/by-phone`
+- Desde la búsqueda central (`GET /cards/search`, spec `loyalty-search.md`) nadie en la web lo llama. Se dejó para el
+  despliegue gradual (pods web viejos). Quitarlo (y sus pruebas e2e: `loyalty-redeem`, `loyalty-gift`, `loyalty-search`) en una entrega
+  posterior, cuando ya no haya web vieja corriendo.
+- Los logs ocultan `q`, `search` y `phone` del query string (`logSafeUrl`); revisar que el access log de Traefik tampoco los guarde.
+
 ### ~~Rol "Almacenista" + endpoint de restock~~ ✅
 - Nuevo permiso: `inventory.restock` — solo puede sumar stock, no restar ni editar precios
 - Rol "Almacenista" (solo restock) y "Cajero+Almacenista" (restock + ventas)

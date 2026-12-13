@@ -322,6 +322,15 @@ export function cardDeliveryProblem(
   return null
 }
 
+/**
+ * "Entregar tarjeta" por un cajero (loyalty.scan): no para regalo ni cashback. Su QR es valor al portador (el pase de Apple no
+ * está ligado a ningún Apple ID y el enlace de Google lo guarda cualquier cuenta): un cajero podría pasarse el saldo de un
+ * cliente a su celular. Esas solo admin y gerente (loyalty.manage). Lo usan la API (403) y la pantalla.
+ */
+export function handoffNeedsManager(cardType: string | null | undefined): boolean {
+  return cardType === 'gift' || cardType === 'cashback'
+}
+
 export const COUPON_STATE_LABELS: Record<CouponState, string> = { available: 'Disponible', used: 'Usado', expired: 'Vencido' }
 
 /** "31 dic 2026" in the store time zone. */
