@@ -6,6 +6,7 @@ import { getAuthStore } from '@/lib/store'
 import { useParams } from 'next/navigation'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { formatMoney } from '@storehub/schemas/money'
+import { shownDifference } from '@storehub/schemas/cash-movements'
 import { CashTabs } from './CashTabs'
 import { MovementCard } from './MovementRows'
 
@@ -97,7 +98,10 @@ export default function CashSessionsPage() {
                     {s.closedWithoutMovements && <p className="text-[10px] text-amber-600">Cerrada con versión anterior: no incluía movimientos. Esperado real {fmt(s.closedWithoutMovements.expectedCashWithMovements)}</p>}
                   </td>
                   <td className="p-3 text-center">{s.closingCount != null ? fmt(s.closingCount) : '—'}</td>
-                  <td className={`p-3 text-center font-medium ${s.difference != null ? diffColor(s.difference) : ''}`}>{s.difference != null ? diffLabel(s.difference) : '—'}</td>
+                  <td className={`p-3 text-center font-medium ${shownDifference(s) != null ? diffColor(shownDifference(s)) : ''}`} data-testid="session-difference">
+                    {shownDifference(s) != null ? diffLabel(shownDifference(s)) : '—'}
+                    {s.closedWithoutMovements && <p className="text-[10px] font-normal text-amber-600">Con movimientos (guardado: {s.difference != null ? diffLabel(s.difference) : '—'})</p>}
+                  </td>
                   {canReopen && (
                     <td className="p-3 text-center space-x-1">
                       <button onClick={() => setMovTarget(s)} data-testid="session-movements" className="text-xs min-h-[40px] px-2 rounded-md bg-gray-100 text-[var(--color-text-dark)] hover:bg-gray-200">Movimientos</button>
@@ -135,7 +139,7 @@ export default function CashSessionsPage() {
                 <div className="flex justify-between"><span className="text-[var(--color-text)]">Entradas / salidas de efectivo</span><span>+{formatMoney(s.movements?.inCents ?? 0)} / −{formatMoney(s.movements?.outCents ?? 0)}</span></div>
                 <div className="flex justify-between"><span className="text-[var(--color-text)]">Esperado</span><span>{s.expectedCash != null ? fmt(s.expectedCash) : '—'}</span></div>
                 <div className="flex justify-between"><span className="text-[var(--color-text)]">Contado</span><span>{s.closingCount != null ? fmt(s.closingCount) : '—'}</span></div>
-                {s.difference != null && <div className={`flex justify-between font-medium ${diffColor(s.difference)}`}><span>Diferencia</span><span>{diffLabel(s.difference)}</span></div>}
+                {shownDifference(s) != null && <div className={`flex justify-between font-medium ${diffColor(shownDifference(s))}`}><span>Diferencia{s.closedWithoutMovements ? ' (con movimientos)' : ''}</span><span>{diffLabel(shownDifference(s))}</span></div>}
               </div>
               {s.closedWithoutMovements && <p className="text-[10px] text-amber-600 mt-1">Cerrada con versión anterior: el esperado no incluía movimientos. Esperado real {fmt(s.closedWithoutMovements.expectedCashWithMovements)}</p>}
               <button onClick={() => setMovTarget(s)} className="w-full mt-3 min-h-[40px] text-xs rounded-lg bg-gray-100 text-[var(--color-text-dark)] font-medium hover:bg-gray-200">Ver movimientos de efectivo</button>

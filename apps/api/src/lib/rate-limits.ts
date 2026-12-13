@@ -189,3 +189,16 @@ export const demoIpKey = (request: Pick<FastifyRequest, 'ip'>) => ipLimitKey(req
 export const DEMO_CREATE_RATE = { ...DEMO_CREATE_IP_LIMIT, keyGenerator: demoIpKey }
 export const DEMO_ACTION_RATE = { ...DEMO_ACTION_IP_LIMIT, keyGenerator: demoIpKey }
 export const DEMO_STATUS_RATE = { ...DEMO_STATUS_IP_LIMIT, keyGenerator: demoIpKey }
+
+/**
+ * Cash movements (POST /api/admin/cash-movements), per user: 10 per minute. An exit bigger than the expected cash answers
+ * 409 without the figure (the close is a blind count), but 409 vs 201 is still one bit per request; the limit keeps a
+ * cashier from narrowing the expected cash down by bisection. A real cashier registers a few a day. Counted per API
+ * replica, like the login limit. CASH_MOVEMENT_USER_MAX raises it for the local e2e (docker-compose.yml); not set in the cluster.
+ */
+export const CASH_MOVEMENT_LIMIT = { max: envInt('CASH_MOVEMENT_USER_MAX', 10), timeWindow: '1 minute' } as const
+
+/** Key of that limit: store + user (never the IP: a shop shares one). It runs at `preHandler`, after authenticate. */
+export function cashMovementRateKey(request: { tenant?: { id: string }; user?: { id: string }; ip: string }): string {
+  return `cash-movement:${request.tenant?.id ?? 'no-tenant'}:${request.user?.id ?? request.ip}`
+}

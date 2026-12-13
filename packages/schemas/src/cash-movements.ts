@@ -24,6 +24,8 @@ export const CASH_MOVEMENT_CATEGORY_LABELS: Record<string, string> = {
 export const CASH_MOVEMENT_DIRECTION_LABELS: Record<CashDirection, string> = { in: 'Entrada', out: 'Salida' }
 
 export const CASH_MOVEMENT_MAX_CENTS = 10_000_000 // $100,000 per movement
+/** Answers "exit bigger than the expected cash" one user may get in one session before it is flagged in the audit log. */
+export const EXCEEDS_PROBE_THRESHOLD = 3
 export const CASH_MOVEMENT_REASON_MIN = 3
 export const CASH_MOVEMENT_REASON_MAX = 200
 
@@ -88,4 +90,18 @@ export function closedWithoutMovements(s: {
   if (round2(s.expectedCash) !== round2(s.openingFloat + s.cashSales)) return null
   const expectedCashWithMovements = expectedCashFrom(s.openingFloat, s.cashSales, inCents, outCents)
   return { expectedCashWithMovements, differenceWithMovements: s.closingCount == null ? null : round2(s.closingCount - expectedCashWithMovements) }
+}
+
+/**
+ * Difference to show for a session in the history. A session closed by an old API version stored a difference that ignores
+ * the movements: show the corrected one (closedWithoutMovements.differenceWithMovements), never the stored one as if it were good.
+ */
+export function shownDifference(s: { difference: string | number | null; closedWithoutMovements?: { differenceWithMovements: number | null } | null }): number | null {
+  if (s.closedWithoutMovements && s.closedWithoutMovements.differenceWithMovements != null) return s.closedWithoutMovements.differenceWithMovements
+  return s.difference == null ? null : Number(s.difference)
+}
+
+/** Which total rows the close summary shows: only the side that has money. Voided movements are listed apart and never add up. */
+export function closeSummaryRows(movements: { inCents: number; outCents: number } | null | undefined): { showIn: boolean; showOut: boolean } {
+  return { showIn: (movements?.inCents ?? 0) > 0, showOut: (movements?.outCents ?? 0) > 0 }
 }

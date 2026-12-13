@@ -13,7 +13,7 @@ import { useConfirmDialog } from '@/components/ConfirmDialog'
 import { rewardPlan, lineKey } from '@/lib/pos-rewards'
 import { CashMovementDialog } from './CashMovementDialog'
 import { formatMoney } from '@storehub/schemas/money'
-import { CASH_MOVEMENT_CATEGORY_LABELS } from '@storehub/schemas/cash-movements'
+import { CASH_MOVEMENT_CATEGORY_LABELS, closeSummaryRows } from '@storehub/schemas/cash-movements'
 
 interface CartItem { productId: string; name: string; price: number; quantity: number; modifiers?: Array<{ id: string; name: string; price: number; quantity?: number }> }
 interface Comanda { id: string; name: string; cart: CartItem[]; discount: number; tip: number; paymentMethod: string; notes?: string; fromSplit?: boolean; loyalty?: PosCard[] }
@@ -1060,12 +1060,8 @@ export default function POSPage() {
                 <div className="space-y-1.5 text-sm">
                   <div className="flex justify-between"><span className="text-[var(--color-text)]">Fondo inicial</span><span>${Number(closeReport.openingFloat).toFixed(2)}</span></div>
                   <div className="flex justify-between"><span className="text-[var(--color-text)]">Ventas efectivo</span><span>${Number(closeReport.cashSales).toFixed(2)}</span></div>
-                  {closeReport.movements?.items?.length > 0 && (
-                    <>
-                      <div className="flex justify-between"><span className="text-[var(--color-text)]">Entradas de efectivo</span><span>+{formatMoney(closeReport.movements.inCents)}</span></div>
-                      <div className="flex justify-between"><span className="text-[var(--color-text)]">Salidas de efectivo</span><span>−{formatMoney(closeReport.movements.outCents)}</span></div>
-                    </>
-                  )}
+                  {closeSummaryRows(closeReport.movements).showIn && <div className="flex justify-between"><span className="text-[var(--color-text)]">Entradas de efectivo</span><span>+{formatMoney(closeReport.movements.inCents)}</span></div>}
+                  {closeSummaryRows(closeReport.movements).showOut && <div className="flex justify-between"><span className="text-[var(--color-text)]">Salidas de efectivo</span><span>−{formatMoney(closeReport.movements.outCents)}</span></div>}
                   <div className="flex justify-between font-medium border-t border-[var(--color-border)] pt-1.5"><span>Efectivo esperado</span><span>${Number(closeReport.expectedCash).toFixed(2)}</span></div>
                   <div className="flex justify-between"><span className="text-[var(--color-text)]">Efectivo contado</span><span>${Number(closeReport.closingCount).toFixed(2)}</span></div>
                   <div className={`flex justify-between font-bold text-base pt-1.5 ${Number(closeReport.difference) === 0 ? 'text-green-600' : Number(closeReport.difference) > 0 ? 'text-amber-600' : 'text-red-600'}`}>

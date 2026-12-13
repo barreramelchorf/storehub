@@ -159,6 +159,35 @@ describe('salida mayor al efectivo esperado (caso 3)', () => {
   })
 })
 
+describe('sondeo del esperado por bisección (conteo a ciegas)', () => {
+  const huge = () => mv({ amountCents: 9_000_000, category: 'cash_withdrawal', reason: 'Sondeo' })
+  const probeRows = async (userId: string) => (await sql`select * from audit_log where tenant_id = ${A().id} and event_type = 'cash_movement_exceeds_probe' and user_id = ${userId}`)
+  it('a la 3a respuesta "mayor al esperado" de un usuario en la misma sesión queda UNA fila en la auditoría; antes no', async () => {
+    for (let i = 1; i <= 2; i++) {
+      expect((await admin().post('/api/admin/cash-movements', huge())).body.code).toBe('CASH_MOVEMENT_EXCEEDS_EXPECTED')
+      expect(await probeRows(A().adminId), `tras ${i} respuestas`).toHaveLength(0)
+    }
+    expect((await admin().post('/api/admin/cash-movements', huge())).status).toBe(409)
+    const rows = await probeRows(A().adminId)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({ entity_type: 'cash_session', entity_id: sessionId })
+    expect(rows[0].payload).toMatchObject({ sessionId, userId: A().adminId, exceedsAnswers: 3, threshold: 3 })
+  })
+  it('las siguientes no agregan filas; cada usuario cuenta aparte; confirmar con confirmExceeds no cuenta', async () => {
+    for (let i = 0; i < 3; i++) expect((await admin().post('/api/admin/cash-movements', huge())).status).toBe(409)
+    expect(await probeRows(A().adminId)).toHaveLength(1)
+    // The cashier already had 1 answer from the previous describe: two more make 3.
+    expect(await probeRows(A().cashierId)).toHaveLength(0)
+    for (let i = 0; i < 2; i++) expect((await cashier().post('/api/admin/cash-movements', huge())).status).toBe(409)
+    expect(await probeRows(A().cashierId)).toHaveLength(1)
+    expect((await sql`select count(*)::int n from audit_log where tenant_id = ${A().id} and event_type = 'cash_movement_exceeds_probe'`)[0].n).toBe(2)
+  })
+  it('el evento se puede filtrar en Auditoría', async () => {
+    const logs = (await admin().get('/api/admin/audit?eventType=cash_movement_exceeds_probe')).body
+    expect(logs).toHaveLength(2)
+  })
+})
+
 describe('anular (casos 5, 6 y 12)', () => {
   it('el cajero no puede anular ni listar todo (403)', async () => {
     expect((await cashier().post(`/api/admin/cash-movements/${movementVoided}/void`, { reason: 'Quiero anular' })).status).toBe(403)
@@ -230,6 +259,11 @@ describe('listado, filtros y totales (caso 6 y sección Movimientos)', () => {
     expect((await q('pageSize=1&status=active')).body.totals.outCents).toBe(30000) // totals cover the whole filter
   })
   it('filtros mal formados: 400, no 500', async () => {
+    // Valid shape, impossible calendar day: used to reach Postgres and answer 500.
+    for (const s of ['from=2026-02-31', 'to=2026-02-31', 'from=2026-13-01', 'to=2026-00-10', 'from=2026-04-31']) {
+      expect((await admin().get(`/api/admin/cash-movements?${s}`)).status, s).toBe(400)
+    }
+    expect((await admin().get('/api/admin/cash-movements?from=2028-02-29&to=2028-02-29')).status).toBe(200) // leap day
     for (const s of ['from=ayer', 'to=2026-13-99x', 'direction=x', 'userId=abc', 'sessionId=abc', 'status=todos']) {
       expect((await admin().get(`/api/admin/cash-movements?${s}`)).status, s).toBe(400)
     }

@@ -2,15 +2,15 @@ import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import { db, cashMovements, cashSessions, auditLog, users } from '@storehub/db'
 import { eq, and, sql, type SQL } from 'drizzle-orm'
-import { checkMovement, exitExceedsExpected, CASH_MOVEMENT_REASON_MAX, CASH_MOVEMENT_REASON_MIN } from '@storehub/schemas'
+import { isCalendarYmd, checkMovement, exitExceedsExpected, CASH_MOVEMENT_REASON_MAX, CASH_MOVEMENT_REASON_MIN } from '@storehub/schemas'
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission } from '../middleware/permissions.js'
 import { currentExpectedCash } from './cash-sessions.js'
-import { selectMovements } from '../lib/cash-movements.js'
+import { selectMovements, recordExceedsAnswer } from '../lib/cash-movements.js'
+import { CASH_MOVEMENT_LIMIT, cashMovementRateKey } from '../lib/rate-limits.js'
 
 const TZ = process.env.BUSINESS_TIMEZONE ?? 'America/Mexico_City'
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const YMD = /^\d{4}-\d{2}-\d{2}$/
 
 // Shape only; the business rules (categories per direction, amount, reason) are in checkMovement (shared with the POS).
 const createSchema = z.object({
@@ -29,7 +29,10 @@ const isUniqueViolation = (e: any) => e?.code === '23505' || e?.cause?.code === 
 export async function cashMovementRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate)
 
-  app.post('/api/admin/cash-movements', { preHandler: requirePermission('sales.create') }, async (request, reply) => {
+  app.post('/api/admin/cash-movements', {
+    preHandler: requirePermission('sales.create'),
+    config: { rateLimit: { ...CASH_MOVEMENT_LIMIT, hook: 'preHandler' as const, keyGenerator: cashMovementRateKey } },
+  }, async (request, reply) => {
     const parsed = createSchema.safeParse(request.body)
     if (!parsed.success) return reply.code(400).send({ error: 'Revisa los datos del movimiento.', code: 'INVALID_MOVEMENT' })
     const { requestId, confirmExceeds } = parsed.data
@@ -64,7 +67,7 @@ export async function cashMovementRoutes(app: FastifyInstance) {
 
         if (direction === 'out' && !confirmExceeds) {
           const { expectedCash } = await currentExpectedCash(tenantId, session, tx)
-          if (exitExceedsExpected(direction, amountCents, expectedCash)) return { kind: 'exceeds' as const }
+          if (exitExceedsExpected(direction, amountCents, expectedCash)) return { kind: 'exceeds' as const, sessionId: session.id }
         }
 
         const [row] = await tx.insert(cashMovements).values({
@@ -79,6 +82,7 @@ export async function cashMovementRoutes(app: FastifyInstance) {
       })
 
       if (result.kind === 'no-session') return reply.code(409).send({ error: 'Debes abrir la caja antes de registrar movimientos de efectivo.', code: 'CASH_SESSION_REQUIRED' })
+      if (result.kind === 'exceeds') await recordExceedsAnswer(tenantId, result.sessionId, request.user.id, request.log)
       if (result.kind === 'exceeds') return reply.code(409).send({ error: 'Esta salida es mayor que el efectivo que debería haber en la caja.', code: 'CASH_MOVEMENT_EXCEEDS_EXPECTED' })
       if (result.kind === 'duplicate') return reply.code(200).send({ ...result.row, duplicate: true })
       return reply.code(201).send(result.row)
@@ -109,8 +113,8 @@ export async function cashMovementRoutes(app: FastifyInstance) {
 
     const where: SQL[] = []
     const dayOf = sql`(${cashMovements.createdAt} AT TIME ZONE 'UTC' AT TIME ZONE ${TZ})::date`
-    if (q.from) { if (!YMD.test(q.from)) return bad('Fecha inicial inválida.'); where.push(sql`${dayOf} >= ${q.from}::date`) }
-    if (q.to) { if (!YMD.test(q.to)) return bad('Fecha final inválida.'); where.push(sql`${dayOf} <= ${q.to}::date`) }
+    if (q.from) { if (!isCalendarYmd(q.from)) return bad('Fecha inicial inválida.'); where.push(sql`${dayOf} >= ${q.from}::date`) }
+    if (q.to) { if (!isCalendarYmd(q.to)) return bad('Fecha final inválida.'); where.push(sql`${dayOf} <= ${q.to}::date`) }
     if (q.direction) { if (q.direction !== 'in' && q.direction !== 'out') return bad('Tipo inválido.'); where.push(eq(cashMovements.direction, q.direction)) }
     if (q.category) where.push(eq(cashMovements.category, q.category))
     if (q.userId) { if (!UUID.test(q.userId)) return bad('Usuario inválido.'); where.push(eq(cashMovements.createdBy, q.userId)) }

@@ -82,6 +82,9 @@ services:
       DEMO_STATUS_IP_MAX: "50000"
       # The API keeps the demo store in memory for 10 s in production; the e2e toggles its config and needs to see it fast.
       DEMO_CACHE_MS: "200"
+      # Cash movements: production allows 10 per minute per user (lib/rate-limits.ts); the e2e registers dozens from one
+      # cashier. Run `CASH_MOVEMENT_USER_MAX=10 docker compose up -d api` to test the real limit (e2e/cash-movements-rate).
+      CASH_MOVEMENT_USER_MAX: "${CASH_MOVEMENT_USER_MAX:-10000}"
     ports:
       - "${API_PORT:-3001}:3001"
     volumes:
