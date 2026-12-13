@@ -249,7 +249,26 @@ Los motivos son texto libre del cajero; la UI avisa que no escriba datos persona
 | 12 | Cajero intenta anular o listar | 403 (`requirePermission('cash.view')`) | e2e |
 | 13 | Almacenista (sin `sales.create`) intenta registrar | 403 | e2e |
 | 14 | **Despliegue gradual** | Ver abajo | unit de la detección |
+| 16 | Sondeo del esperado por bisección | 429 al 11 por minuto por usuario; una fila de auditoría `cash_movement_exceeds_probe` por sesión y usuario desde la 3a respuesta 409 | unit + e2e (`cash-movements-rate`) |
+| 17 | Filtro de fechas con día imposible (`2026-02-31`) | 400 (`isCalendarYmd`), no 500 | unit + e2e |
 | 15 | Venta cancelada/eliminada después de registrar movimientos | Sin relación: el esperado ya excluye ventas no aprobadas | cubierto por la función |
+
+#### Caso 16: sondeo del esperado por bisección (revisión de Kiro, 2026-12-08)
+El aviso "salida mayor al esperado" responde 409 sin cifras, pero 409 contra 201 sigue siendo un bit por petición: un cajero
+podría acotar el esperado (y así hacer trampa en el conteo a ciegas) probando montos. Medidas:
+- **Límite de 10 registros por minuto por usuario** en `POST /api/admin/cash-movements` (llave tienda:usuario, plugin
+  `@fastify/rate-limit` por ruta como el login; `CASH_MOVEMENT_LIMIT` en `lib/rate-limits.ts`). El 11 recibe 429 en español.
+  El contador es por réplica de la API (igual que el del login). `CASH_MOVEMENT_USER_MAX` lo sube solo en Compose local.
+- **Auditoría**: a la 3a respuesta `CASH_MOVEMENT_EXCEEDS_EXPECTED` de un usuario en la misma sesión se escribe UNA fila
+  `cash_movement_exceeds_probe` (entidad = la sesión; payload con sesión, usuario y conteo), nunca una por intento. Contador en
+  Redis (compartido entre pods; `lib/cash-movements.ts`); si Redis no está, se omite y se registra en el log (falla abierta). La
+  fila se revisa antes de insertar, así que sigue siendo una aunque se pierda el contador. Confirmar con `confirmExceeds` no cuenta.
+- **Riesgo residual**: con 10 por minuto un cajero decidido aún puede acotar el esperado con unas decenas de intentos repartidos
+  en el turno (la bisección de un rango de $100,000 a centavos necesita unos 24 intentos, 3 minutos), y el límite no lo impide, solo lo frena;
+  lo que lo delata es la fila de auditoría (3 respuestas) y el conteo de 409 que se ve en el log. Con la fila en Auditoría, un gerente
+  puede revisar el cierre de esa sesión. Las dos medidas no eliminan el oráculo; si hiciera falta cerrarlo del todo, la opción es
+  quitar el aviso del servidor y dejarlo solo como confirmación en la pantalla (sin 409), a costa de perder el aviso en llamadas directas a la API.
+- Otro límite conocido: el contador del límite es por réplica; con varias réplicas el tope efectivo es 10 × réplicas por minuto.
 
 #### Caso 14: pod viejo cerrando con movimientos de un pod nuevo
 La migración corre antes de que arranquen los pods nuevos (Job `db-migrate`), así que la tabla existe para ambas versiones.
