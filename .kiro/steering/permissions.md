@@ -10,8 +10,12 @@
 | **almacenista** | `inventory.view`, `inventory.restock` |
 | **cajero_almacenista** | `sales.create`, `sales.delete`, `inventory.view`, `inventory.restock`, `loyalty.scan` |
 
-`loyalty.scan` = escáner de lealtad (sumar visita, buscar por teléfono); `loyalty.manage` = tarjetas,
-"Entregar tarjeta", campañas y programa. Los cajeros solo ven la pestaña Escáner (migración 0034).
+`loyalty.scan` = escáner de lealtad (sumar visita, buscar por nombre o celular) y, en la pestaña Tarjetas, solo el buscador
+y "Entregar tarjeta" de sellos, cupón y descuento (regalo y cashback solo admin/gerente: 403 en el servidor);
+`loyalty.manage` = lista de tarjetas, bloquear/anular/ajustar/recargar/vender, campañas y programa.
+Los cajeros ven las pestañas Escáner y Tarjetas (migración 0034; búsqueda central: `.kiro/specs/loyalty-search.md`).
+Búsqueda: `GET /api/admin/loyalty/cards/search?q=` (`loyalty.scan`): máx. 10 resultados, 60 por minuto por usuario y, para
+quien no tiene `loyalty.manage`, máx. 300 tarjetas distintas en 10 minutos; solo nombre y últimos 4 dígitos del celular.
 
 ## Qué puede hacer cada rol
 
@@ -71,6 +75,8 @@
 | `GET /api/admin/profile` | (cualquier usuario autenticado) | |
 | `PUT /api/admin/profile/password` | (cualquier usuario autenticado) | |
 | `GET/POST /api/admin/bulk/*` | `inventory.manage` | |
+| `GET /api/admin/loyalty/cards/search` | `loyalty.scan` | Búsqueda en vivo (nombre o celular), datos mínimos |
+| `POST /api/admin/loyalty/cards/:id/handoff` | `loyalty.scan` | Regalo y cashback: además `loyalty.manage` |
 | `GET /api/public/*` | (sin autenticación) | Info pública del tenant |
 
 ## Navegación visible por rol

@@ -1,13 +1,13 @@
 'use client'
 /**
  * Add a loyalty card to the cart / comanda (.kiro/specs/loyalty-pos.md). The QR scanner is always the main path;
- * the phone lookup is a secondary link for a customer without their phone (it can add the stamp, never redeem).
+ * the name/phone search (the shared CardSearch) is a secondary link for a customer without their phone (it can add the stamp, never redeem).
  * The server returns a signed scan receipt; the card itself is not touched until the sale is saved.
  */
 import { useRef, useState } from 'react'
 import { api } from '@/lib/api'
-import { normalizeMxPhone } from '@storehub/schemas'
 import { QrScanner } from '../loyalty/QrScanner'
+import { CardSearch, programUsable } from '../loyalty/CardSearch'
 
 export interface PosCard {
   token: string
@@ -37,8 +37,6 @@ export function PosLoyaltyModal({ token, existing, stampingCards, units, onAdd, 
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [byPhone, setByPhone] = useState(false)
-  const [phone, setPhone] = useState('')
-  const [matches, setMatches] = useState<any[] | null>(null)
   // The scanner reports the same code again every few seconds while it stays in front of the camera: a code that
   // already failed (repeated card, voided…) is not sent again until another code is read.
   const failedCode = useRef<string | null>(null)
@@ -65,21 +63,6 @@ export function PosLoyaltyModal({ token, existing, stampingCards, units, onAdd, 
     }
   }
 
-  async function search() {
-    const normalized = normalizeMxPhone(phone)
-    if (!normalized) { setError('Escribe el celular a 10 dígitos'); return }
-    setBusy(true); setError(null); setMatches(null)
-    try {
-      const res = await api(`/api/admin/loyalty/cards/by-phone?phone=${normalized}`, { token })
-      if (!res.items?.length) setError('No hay ninguna tarjeta activa con ese número')
-      else setMatches(res.items)
-    } catch (err: any) {
-      setError(err.message ?? 'No se pudo buscar')
-    } finally {
-      setBusy(false)
-    }
-  }
-
   return (
     <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onClick={onClose}>
       <div className="bg-white rounded-xl shadow-xl w-full max-w-md p-5" onClick={(e) => e.stopPropagation()}>
@@ -96,28 +79,21 @@ export function PosLoyaltyModal({ token, existing, stampingCards, units, onAdd, 
 
         {!byPhone ? (
           <button onClick={() => { setByPhone(true); setError(null) }} className="mt-3 text-xs text-gray-500 underline hover:text-gray-700">
-            ¿No trae su teléfono? Buscar por celular
+            ¿No trae su teléfono? Buscar por nombre o celular
           </button>
         ) : (
           <div className="mt-1">
-            <p className="text-xs text-gray-400 mb-2">Por celular se suma el sello, pero no se puede canjear un premio.</p>
-            <div className="flex gap-2">
-              <input type="tel" inputMode="numeric" value={phone} maxLength={16} onChange={(e) => setPhone(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter') search() }} placeholder="55 1234 5678" className="input flex-1" />
-              <button onClick={search} disabled={busy || !phone.trim()} className="btn-primary px-4 text-sm disabled:opacity-50">Buscar</button>
-            </div>
-            {matches && (
-              <div className="mt-2 space-y-1.5">
-                {matches.map((m: any) => (
-                  <button key={m.id} onClick={() => add({ cardId: m.id, via: 'phone' })} disabled={busy}
-                    className="w-full flex items-center justify-between border border-gray-100 rounded-lg p-2.5 text-left hover:border-gray-300 disabled:opacity-50">
-                    <span className="font-medium text-gray-800 text-sm">{m.customerName}</span>
-                    <span className="text-xs text-gray-400">{m.points} pts · Agregar</span>
-                  </button>
-                ))}
-              </div>
-            )}
-            <button onClick={() => { setByPhone(false); setMatches(null); setError(null) }} className="mt-3 text-xs text-gray-500 underline hover:text-gray-700">
+            <p className="text-xs text-gray-400 mb-2">Por nombre o celular se suma el sello, pero no se puede canjear un premio.</p>
+            <CardSearch token={token} autoFocus label="Nombre o celular"
+              renderAction={(m, { disabled }) => !programUsable(m) ? (
+                <span className="text-xs text-gray-400">Programa inactivo</span>
+              ) : (
+                <button onClick={() => add({ cardId: m.id, via: 'phone' })} disabled={busy || disabled}
+                  className="text-sm bg-gray-900 text-white rounded-lg px-3 py-1.5 hover:bg-gray-800 disabled:opacity-50">
+                  Agregar
+                </button>
+              )} />
+            <button onClick={() => { setByPhone(false); setError(null) }} className="mt-3 text-xs text-gray-500 underline hover:text-gray-700">
               ← Volver al escáner
             </button>
           </div>

@@ -48,6 +48,13 @@ const operateMax = Number(process.env.OPERATE_IP_LIMIT_MAX)
 export const OPERATE_LIMIT = { max: Number.isInteger(operateMax) && operateMax > 0 ? operateMax : 120, timeWindow: '1 minute' } as const
 
 /**
+ * Live card search (scanner, POS window, cashier's Cards tab) per USER: typing a name in live mode sends 3-6 requests, so 60 a
+ * minute is roomy for a busy counter and stops scripts (spec loyalty-search §4). The second limit, on distinct cards
+ * seen, is lib/loyalty/search-guard.ts.
+ */
+export const SEARCH_LIMIT = { max: 60, timeWindow: '1 minute' } as const
+
+/**
  * Public card enrollment per client IP (a shop's WiFi shares one IP: keep it roomy). 60 by default; ENROLL_IP_LIMIT_MAX
  * overrides it (local Docker Compose raises it so one e2e run, all from localhost, does not hit it). Not set in the cluster.
  */
@@ -201,4 +208,14 @@ export const CASH_MOVEMENT_LIMIT = { max: envInt('CASH_MOVEMENT_USER_MAX', 10), 
 /** Key of that limit: store + user (never the IP: a shop shares one). It runs at `preHandler`, after authenticate. */
 export function cashMovementRateKey(request: { tenant?: { id: string }; user?: { id: string }; ip: string }): string {
   return `cash-movement:${request.tenant?.id ?? 'no-tenant'}:${request.user?.id ?? request.ip}`
+}
+
+/**
+ * URL for the request log line. The customer-search endpoints carry a name or phone in the query string (`q`, `search`,
+ * `phone`); that is customer data and must not reach the logs (AGENTS.md), so those values are replaced.
+ */
+export function logSafeUrl(url: string): string {
+  const i = url.indexOf('?')
+  if (i < 0) return url
+  return url.slice(0, i + 1) + url.slice(i + 1).replace(/(^|&)(q|search|phone)=[^&]*/g, '$1$2=[redacted]')
 }

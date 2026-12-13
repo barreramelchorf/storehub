@@ -2,7 +2,9 @@
  * Admin loyalty routes (JWT auth + permissions). Tenant-scoped.
  *  - GET|PUT  /api/admin/loyalty/program            loyalty.manage
  *  - GET      /api/admin/loyalty/cards              loyalty.manage
+ *  - GET      /api/admin/loyalty/cards/search       loyalty.scan (live search by name or phone)
  *  - GET      /api/admin/loyalty/cards/:id          loyalty.manage
+ *  - POST     /api/admin/loyalty/cards/:id/handoff  loyalty.scan (gift and cashback: loyalty.manage)
  *  - POST     /api/admin/loyalty/scan               loyalty.scan
  *  - POST     /api/admin/loyalty/redeem             loyalty.scan (only with the QR's member code)
  *  - POST     /api/admin/loyalty/cards/:id/adjust   loyalty.manage
@@ -18,9 +20,12 @@ import { syncGoogleClassSafely } from '../lib/loyalty/google-pass.js'
 import { db, loyaltyPrograms, loyaltyCards, loyaltyTransactions, loyaltyCampaigns, applePassRegistrations, loyaltyRecoveryTokens, auditLog, tenants } from '@storehub/db'
 import { eq, and, sql, gt, isNull, inArray, desc } from 'drizzle-orm'
 import { guardCardCode } from '../lib/loyalty/code-guard.js'
+import { parseCardQuery, cardMatchSql, searchResultView, SEARCH_MAX_RESULTS } from '../lib/loyalty/card-search.js'
+import { checkSearchLock, recordSeenCards } from '../lib/loyalty/search-guard.js'
+import { SEARCH_LIMIT } from '../lib/rate-limits.js'
 import crypto from 'node:crypto'
 import { HANDOFF_TTL_MS, handoffStatus, handoffBlockedReason } from '../lib/loyalty/card-handoff.js'
-import { loyaltyProgramSchema, loyaltyScanSchema, loyaltyRedeemSchema, loyaltyAdjustSchema, loyaltyCampaignSchema, normalizeMxPhone, normalizeMemberCode, cardTypeOf, isMoneyType, giftConfigOf, cashbackConfigOf, balanceExpiryMonthsOf, couponConfigOf, couponState, discountConfigOf, discountExpired, discountText, loyaltyVoidSchema, formatMoney, loyaltyAddonsOf, programCreationProblem, programTakesNew, cardTypeAllowed, CARD_TYPES_ADDON_REACTIVATE, CARD_TYPES_ADDON_REQUIRED } from '@storehub/schemas'
+import { handoffNeedsManager, loyaltyProgramSchema, loyaltyScanSchema, loyaltyRedeemSchema, loyaltyAdjustSchema, loyaltyCampaignSchema, normalizeMxPhone, normalizeMemberCode, cardTypeOf, isMoneyType, giftConfigOf, cashbackConfigOf, balanceExpiryMonthsOf, couponConfigOf, couponState, discountConfigOf, discountExpired, discountText, loyaltyVoidSchema, formatMoney, loyaltyAddonsOf, programCreationProblem, programTakesNew, cardTypeAllowed, CARD_TYPES_ADDON_REACTIVATE, CARD_TYPES_ADDON_REQUIRED } from '@storehub/schemas'
 import { adjustBalance, expireIfDue } from '../lib/loyalty/movements.js'
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission } from '../middleware/permissions.js'
@@ -270,11 +275,17 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
         const conds = [eq(c.tenantId, request.tenant.id)]
         if (program) conds.push(eq(c.programId, program))
         if (search) {
-          conds.push(or(
+          // Same matcher as the live search (words, no accents or case, phone with any format), plus the old
+          // substring match on name/phone/email so nothing the list found before stops being found. No minimum
+          // length here: admin and manager already see the whole list.
+          const parsed = parseCardQuery(search)
+          const terms = [
             ilike(c.customerName, `%${search}%`),
             ilike(c.customerPhone, `%${search}%`),
             ilike(c.customerEmail, `%${search}%`),
-          )!)
+          ]
+          if (parsed.kind !== 'error') terms.push(sql`(${cardMatchSql(parsed, { customerName: c.customerName, customerPhone: c.customerPhone })})`)
+          conds.push(or(...terms)!)
         }
         // Same rule as the panel badges (installView): yes = an iPhone registered or Google says it has users;
         // no = neither, and Google already asked (cards not checked yet are only listed under "all").
@@ -293,6 +304,44 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
     })
     const items = rows.map((r) => ({ ...r, install: installView(r) }))
     return { items, page: Number(page), pageSize: limit }
+  })
+
+  // Live search used by the scanner, the POS loyalty window and the cashier's Cards tab: by name or phone, one matcher
+  // (lib/loyalty/card-search.ts). Shows the least data possible: name and the last 4 digits of the phone, never the
+  // email or the full number. Searching never redeems or spends: the caller can only stamp via POST /scan (cardId, via
+  // 'phone'). `inactive=1` (Cards tab) also lists blocked and voided cards so the screen can label them.
+  // Limits (spec §4): 60 requests/min per user (rate limiter) and, for users without loyalty.manage, at most 300
+  // different cards seen in 10 minutes. The searched text is not logged or stored.
+  app.get('/api/admin/loyalty/cards/search', {
+    preHandler: requirePermission('loyalty.scan'),
+    config: { rateLimit: { ...SEARCH_LIMIT, hook: 'preHandler' as const, keyGenerator: (req: any) => `card-search:${req.tenant?.id}:${req.user?.id ?? req.ip}` } },
+  }, async (request, reply) => {
+    const { q, inactive } = request.query as { q?: string; inactive?: string }
+    const parsed = parseCardQuery(q)
+    if (parsed.kind === 'error') return reply.code(400).send({ error: parsed.message })
+    const isManager = request.user.permissions.includes('loyalty.manage')
+    if (!isManager) {
+      const stop = await checkSearchLock(request)
+      if (stop) return reply.code(stop.status).header('Retry-After', String(stop.retryAfterSec)).send(stop.body)
+    }
+    const includeAll = inactive === '1'
+    const rows = await db.query.loyaltyCards.findMany({
+      where: (c, { eq, and }) => and(
+        eq(c.tenantId, request.tenant.id),
+        includeAll ? undefined : eq(c.status, 'active'),
+        cardMatchSql(parsed, { customerName: c.customerName, customerPhone: c.customerPhone }),
+      ),
+      columns: { id: true, customerName: true, customerPhone: true, status: true, points: true, balanceCents: true, usesLeft: true, expiresAt: true },
+      with: { program: { columns: { id: true, name: true, cardType: true, active: true } } },
+      orderBy: (c, { asc, desc }) => [asc(c.customerName), desc(c.createdAt)],
+      limit: SEARCH_MAX_RESULTS,
+    })
+    if (!isManager) {
+      const stop = await recordSeenCards(request, rows.map((r) => r.id))
+      if (stop) return reply.code(stop.status).header('Retry-After', String(stop.retryAfterSec)).send(stop.body)
+    }
+    const timeZone = process.env.BUSINESS_TIMEZONE
+    return { items: rows.map((r) => searchResultView(r, timeZone)) }
   })
 
   // Find active cards by phone number (cashier fallback when the customer forgot
@@ -431,9 +480,10 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
   })
 
   // "Entregar tarjeta": a single-use, 10-minute link to the card shown as a QR at the counter. Opens the
-  // same page as the recovery email (completes missing data, then the Wallet buttons). Only
-  // admins/managers (loyalty.manage): cashiers don't get access to customers' cards.
-  app.post('/api/admin/loyalty/cards/:id/handoff', { preHandler: requirePermission('loyalty.manage') }, async (request, reply) => {
+  // same page as the recovery email (completes missing data, then the Wallet buttons). Cashiers (loyalty.scan) can
+  // hand over stamps, coupon and discount cards; gift and cashback (bearer value: whoever installs the pass holds the
+  // balance) only admin and manager (loyalty.manage). Every handover is in audit_log with the user.
+  app.post('/api/admin/loyalty/cards/:id/handoff', { preHandler: requirePermission('loyalty.scan') }, async (request, reply) => {
     const { id } = request.params as { id: string }
     if (!/^[0-9a-f-]{36}$/i.test(id)) return reply.code(404).send({ error: 'Tarjeta no encontrada' })
     const tenantId = request.tenant.id
@@ -443,6 +493,9 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
       with: { program: { columns: { cardType: true } } },
     })
     if (!card) return reply.code(404).send({ error: 'Tarjeta no encontrada' })
+    if (handoffNeedsManager(card.program?.cardType) && !request.user.permissions.includes('loyalty.manage')) {
+      return reply.code(403).send({ error: 'Solo un administrador o gerente puede entregar esta tarjeta.' })
+    }
     const blocked = handoffBlockedReason(card, card.program?.cardType)
     if (blocked) return reply.code(409).send({ error: blocked })
 
@@ -470,7 +523,7 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
   })
 
   // State of a counter link (the panel polls it to show "the customer already has it"). Never returns the token.
-  app.get('/api/admin/loyalty/cards/:id/handoff/:handoffId', { preHandler: requirePermission('loyalty.manage') }, async (request, reply) => {
+  app.get('/api/admin/loyalty/cards/:id/handoff/:handoffId', { preHandler: requirePermission('loyalty.scan') }, async (request, reply) => {
     const { id, handoffId } = request.params as { id: string; handoffId: string }
     if (!/^[0-9a-f-]{36}$/i.test(id) || !/^[0-9a-f-]{36}$/i.test(handoffId)) return reply.code(404).send({ error: 'Enlace no encontrado' })
     const row = await db.query.loyaltyRecoveryTokens.findFirst({

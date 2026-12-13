@@ -37,7 +37,7 @@ import { loyaltyAppleWsRoutes } from './routes/loyalty-apple-ws.js'
 import { loyaltyGoogleCallbackRoutes } from './routes/loyalty-google-callback.js'
 import { syncAllGoogleClasses } from './lib/loyalty/google-pass.js'
 import { resolveTenant } from './middleware/tenant.js'
-import { GENERAL_LIMIT, TRUST_PROXY, formatWait } from './lib/rate-limits.js'
+import { GENERAL_LIMIT, TRUST_PROXY, formatWait, logSafeUrl } from './lib/rate-limits.js'
 import { warmUpWallet } from './lib/loyalty/warmup.js'
 import { stopProducer } from './lib/jobs/producer.js'
 import { getRedis, closeRedis } from './lib/redis.js'
@@ -53,7 +53,7 @@ const app = Fastify({
       req(req) {
         return {
           method: req.method,
-          url: req.url,
+          url: logSafeUrl(req.url),
           hostname: req.hostname,
           remoteAddress: req.ip,
           remotePort: req.socket?.remotePort,

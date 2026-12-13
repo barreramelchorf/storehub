@@ -4,16 +4,18 @@ import { useParams } from 'next/navigation'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { getAuthStore } from '@/lib/store'
 import { api } from '@/lib/api'
+import { LIVE_SEARCH_DEBOUNCE_MS } from '@/lib/live-search'
 import { QrScanner } from './QrScanner'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { PassPreview } from './PassPreview'
 import { LogoUploader } from '@/components/LogoUploader'
 import { HandoffModal } from './HandoffModal'
+import { CardSearch, programUsable, type CardSearchResult } from './CardSearch'
 import { CouponScanPanel, DiscountScanPanel, IssueDiscountCardModal } from './CouponUi'
 import { ExpiryApplySection, EXPIRY_LEGAL_WARNING } from './ExpiryUi'
 import { useConfirmDialog } from '@/components/ConfirmDialog'
 import { GiftScanPanel, CashbackScanPanel, SellGiftCardModal, BalanceActionModal, VoidWithBalanceModal, CASH_NOTICE, CASHBACK_NOTICE, type BalanceAction } from './MoneyCardUi'
-import { formatMoney, parseMoneyToCents, parsePercentToBp, formatPercentBp, cashbackConfigOf, giftConfigOf, couponConfigOf, couponState, cardDeliveryProblem, formatShortDate, COUPON_STATE_LABELS, discountConfigOf, discountText, discountExpired, isMoneyType, cardTypeOf, CARD_TYPE_LABELS, IMPLEMENTED_CARD_TYPES, defaultNotificationsFor, notificationVariablesFor, type CardType, loyaltyAddonsOf, cardTypeAllowed, programCreationProblem, type LoyaltyAddons } from '@storehub/schemas'
+import { formatMoney, parseMoneyToCents, parsePercentToBp, formatPercentBp, cashbackConfigOf, giftConfigOf, couponConfigOf, couponState, cardDeliveryProblem, handoffNeedsManager, formatShortDate, COUPON_STATE_LABELS, discountConfigOf, discountText, discountExpired, isMoneyType, cardTypeOf, CARD_TYPE_LABELS, IMPLEMENTED_CARD_TYPES, defaultNotificationsFor, notificationVariablesFor, type CardType, loyaltyAddonsOf, cardTypeAllowed, programCreationProblem, type LoyaltyAddons } from '@storehub/schemas'
 import { normalizeMxPhone, normalizeMemberCode, MAX_STAMPS, DEFAULT_STAMP_COLORS, STAMP_ICONS, DEFAULT_STAMP_ICON, getStampIcon,
   resolveNotifications, resolveNoticeSendHour, DEFAULT_NOTICE_SEND_HOUR, renderNotification, NOTIFICATION_VARIABLES, NOTIFICATION_MESSAGE_MAX,
   type LoyaltyNotifications, type NotificationContext } from '@storehub/schemas'
@@ -28,8 +30,8 @@ export default function LoyaltyAdminPage() {
 
   if (!token) return null
 
-  // Cashiers only have loyalty.scan: they get the scanner (add a visit, find by phone) and nothing
-  // else; cards, campaigns and program settings need loyalty.manage (admin/manager).
+  // Cashiers only have loyalty.scan: the scanner (add a visit, find by name or phone) and the Cards tab reduced to the
+  // search and "Entregar tarjeta"; the card list, campaigns and program settings need loyalty.manage (admin/manager).
   const canManage = (() => {
     try {
       const payload = token.split('.')[1]
@@ -43,8 +45,9 @@ export default function LoyaltyAdminPage() {
     { key: 'campaigns', label: 'Campañas', icon: '📣' },
     { key: 'program', label: 'Programa', icon: '⚙️' },
   ]
-  const tabs = canManage ? allTabs : allTabs.filter(t => t.key === 'scanner')
-  const current: Tab = canManage ? tab : 'scanner'
+  // Cashiers get the scanner and a Cards tab with only the search and "Entregar tarjeta" (the server enforces it too).
+  const tabs = canManage ? allTabs : allTabs.filter(t => t.key === 'scanner' || t.key === 'cards')
+  const current: Tab = canManage ? tab : (tab === 'cards' ? 'cards' : 'scanner')
 
   return (
     <div className={current === 'program' ? 'max-w-5xl' : 'max-w-3xl'}>
@@ -61,7 +64,7 @@ export default function LoyaltyAdminPage() {
       </div>
 
       {current === 'scanner' && <ScannerTab token={token} />}
-      {canManage && current === 'cards' && <CardsTab token={token} />}
+      {current === 'cards' && (canManage ? <CardsTab token={token} /> : <CashierCardsTab token={token} />)}
       {canManage && current === 'campaigns' && <CampaignsTab token={token} />}
       {canManage && current === 'program' && <ProgramTab token={token} />}
     </div>
@@ -74,9 +77,8 @@ function ScannerTab({ token }: { token: string }) {
   const [result, setResult] = useState<any>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [phone, setPhone] = useState('')
-  const [matches, setMatches] = useState<any[] | null>(null)
-  const [searching, setSearching] = useState(false)
+  // Changing the key empties the search box (after a card was picked or a QR was read).
+  const [searchKey, setSearchKey] = useState(0)
   // Prize redemption: only with the code read from the card's QR (never after a phone lookup).
   const [scannedCode, setScannedCode] = useState<string | null>(null)
   const [redeemRequestId, setRedeemRequestId] = useState<string | null>(null) // set while confirming
@@ -97,8 +99,7 @@ function ScannerTab({ token }: { token: string }) {
       })
       setResult(res)
       setScannedCode(via === 'qr' ? cardId : null)
-      setMatches(null)
-      if (via === 'phone') setPhone('')
+      setSearchKey((k) => k + 1)
     } catch (err: any) {
       setError(err.message ?? 'No se pudo registrar el escaneo')
     } finally {
@@ -126,25 +127,6 @@ function ScannerTab({ token }: { token: string }) {
     }
   }
 
-  // Fallback when the customer forgot their phone: find the card by cell number.
-  async function searchByPhone() {
-    const normalized = normalizeMxPhone(phone)
-    if (!normalized) { setError('Escribe el celular a 10 dígitos'); return }
-    setSearching(true)
-    setError(null)
-    setResult(null)
-    setMatches(null)
-    try {
-      const res = await api(`/api/admin/loyalty/cards/by-phone?phone=${normalized}`, { token })
-      if (!res.items?.length) setError('No hay ninguna tarjeta activa con ese número')
-      else setMatches(res.items)
-    } catch (err: any) {
-      setError(err.message ?? 'No se pudo buscar')
-    } finally {
-      setSearching(false)
-    }
-  }
-
   return (
     <div className="space-y-4">
       {!scanning && (
@@ -164,36 +146,16 @@ function ScannerTab({ token }: { token: string }) {
 
       <div className="bg-white rounded-xl border border-gray-100 p-4">
         <p className="text-sm font-medium text-gray-700 mb-1">¿No trae su teléfono?</p>
-        <p className="text-xs text-gray-400 mb-3">Busca la tarjeta con su número de celular (10 dígitos).</p>
-        <div className="flex gap-2">
-          <input
-            type="tel" inputMode="numeric" value={phone} maxLength={16}
-            onChange={(e) => setPhone(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') searchByPhone() }}
-            placeholder="55 1234 5678"
-            className="flex-1 border border-gray-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-gray-400"
-          />
-          <button onClick={searchByPhone} disabled={searching || !phone.trim()}
-            className="bg-gray-900 text-white rounded-lg px-4 py-2 text-sm font-medium hover:bg-gray-800 disabled:opacity-50">
-            {searching ? 'Buscando…' : 'Buscar'}
-          </button>
-        </div>
-        {matches && (
-          <div className="mt-3 space-y-2">
-            {matches.map((m: any) => (
-              <div key={m.id} className="flex items-center justify-between border border-gray-100 rounded-lg p-3">
-                <div>
-                  <p className="font-medium text-gray-800">{m.customerName}</p>
-                  <p className="text-xs text-gray-400">{m.program?.name ? `${m.program.name} · ` : ''}{isMoneyType(m.program?.cardType) ? `Saldo ${formatMoney(m.balanceCents ?? 0)}` : m.program?.cardType === 'discount' ? (discountExpired(m) ? 'Descuento vencido' : 'Descuento vigente') : m.program?.cardType === 'coupon' ? `Cupón ${COUPON_STATE_LABELS[couponState(m)].toLowerCase()}` : `${m.points} pts`}</p>
-                </div>
-                <button onClick={() => handleScan(m.id, 'phone')} disabled={busy}
-                  className="text-sm bg-green-600 text-white rounded-lg px-3 py-1.5 hover:bg-green-700 disabled:opacity-50">
-                  {isMoneyType(m.program?.cardType) ? 'Ver saldo' : m.program?.cardType === 'coupon' ? 'Ver cupón' : m.program?.cardType === 'discount' ? 'Ver descuento' : 'Registrar visita'}
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
+        <CardSearch key={searchKey} token={token} label="Busca la tarjeta por nombre o celular"
+          hint="Escribe al menos 3 letras del nombre o 4 dígitos del celular."
+          renderAction={(m, { disabled }) => !programUsable(m) ? (
+            <span className="text-xs text-gray-400">Programa inactivo</span>
+          ) : (
+            <button onClick={() => handleScan(m.id, 'phone')} disabled={busy || disabled}
+              className="text-sm bg-green-600 text-white rounded-lg px-3 py-1.5 hover:bg-green-700 disabled:opacity-50">
+              {isMoneyType(m.program?.cardType) ? 'Ver saldo' : m.program?.cardType === 'coupon' ? 'Ver cupón' : m.program?.cardType === 'discount' ? 'Ver descuento' : 'Registrar visita'}
+            </button>
+          )} />
       </div>
 
       {busy && <p className="text-center text-gray-500">Registrando…</p>}
@@ -595,9 +557,41 @@ function CardDetail({ token, cardId, onClose, onHandOff, onVoid, onBlock, onUnbl
 
 const TX_PAGE_SIZE = 20
 
+/**
+ * Cards tab for a cashier (loyalty.scan only): just the search and "Entregar tarjeta". No customer list, no email, no
+ * block/void/adjust/top-up/sell buttons; the server rejects those with 403 anyway. Gift and cashback cards (their QR is
+ * bearer value) can only be handed over by an administrator or manager.
+ */
+function CashierCardsTab({ token }: { token: string }) {
+  const [toHandOff, setToHandOff] = useState<CardSearchResult | null>(null)
+  return (
+    <div className="bg-white rounded-xl border border-gray-100 p-4">
+      <p className="text-sm text-gray-500 mb-3">Busca al cliente y entrégale su tarjeta para Apple Wallet o Google Wallet.</p>
+      <CardSearch token={token} includeInactive label="Nombre o celular del cliente"
+        hint="Escribe al menos 3 letras del nombre o 4 dígitos del celular."
+        emptyText="No hay ninguna tarjeta con ese nombre o celular."
+        renderAction={(m, { disabled }) => m.delivery ? (
+          <span className="text-xs text-gray-400" data-testid="handoff-unavailable">{m.delivery}</span>
+        ) : handoffNeedsManager(m.program?.cardType) ? (
+          <span className="text-xs text-gray-400 text-right block max-w-[9rem]" data-testid="handoff-manager-only">Solo administrador o gerente</span>
+        ) : (
+          <button onClick={() => setToHandOff(m)} disabled={disabled}
+            className="text-sm bg-gray-900 text-white rounded-lg px-3 py-1.5 hover:bg-gray-800 disabled:opacity-50">
+            Entregar tarjeta
+          </button>
+        )} />
+      {toHandOff && <HandoffModal token={token} card={toHandOff} onClose={() => setToHandOff(null)} />}
+    </div>
+  )
+}
+
 function CardsTab({ token }: { token: string }) {
   const qc = useQueryClient()
+  // Live search in the list: the server is asked 300 ms after the last key (not on every key); the previous list stays
+  // on screen meanwhile. React Query keys the answers by text, so a late answer never replaces a newer one.
+  const [searchInput, setSearchInput] = useState('')
   const [search, setSearch] = useState('')
+  useEffect(() => { const t = setTimeout(() => setSearch(searchInput.trim()), LIVE_SEARCH_DEBOUNCE_MS); return () => clearTimeout(t) }, [searchInput])
   const [programFilter, setProgramFilter] = useState('')
   const [installedFilter, setInstalledFilter] = useState('')
   const [toVoid, setToVoid] = useState<any | null>(null)
@@ -624,6 +618,7 @@ function CardsTab({ token }: { token: string }) {
   const refreshCards = () => { qc.invalidateQueries({ queryKey: ['loyalty-cards'] }); qc.invalidateQueries({ queryKey: ['loyalty-card'] }) }
   const { data, isLoading } = useQuery({
     queryKey: ['loyalty-cards', search, programFilter, installedFilter],
+    placeholderData: (prev: any) => prev,
     queryFn: () => api(`/api/admin/loyalty/cards?search=${encodeURIComponent(search)}${programFilter ? `&program=${programFilter}` : ''}${installedFilter ? `&installed=${installedFilter}` : ''}`, { token }),
   })
 
@@ -660,7 +655,7 @@ function CardsTab({ token }: { token: string }) {
       )}
       <div className="flex flex-col sm:flex-row gap-2 mb-4">
         <input
-          type="text" value={search} onChange={(e) => setSearch(e.target.value)}
+          type="text" value={searchInput} onChange={(e) => setSearchInput(e.target.value)} data-testid="cards-list-search"
           placeholder="Buscar por nombre, correo o teléfono…"
           className="flex-1 border border-gray-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-gray-400"
         />
