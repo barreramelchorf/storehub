@@ -11,7 +11,7 @@ export default function AuditPage() {
 
   const { data } = useQuery({ queryKey: ['audit', filter], queryFn: () => api(`/api/admin/audit${filter ? `?eventType=${filter}` : ''}`, { token }) })
 
-  const eventTypes = ['price_override', 'sale_backdated', 'product_created', 'product_updated', 'product_deleted', 'settings_updated', 'user_created', 'role_updated', 'loyalty_code_lockout']
+  const eventTypes = ['price_override', 'sale_backdated', 'product_created', 'product_updated', 'product_deleted', 'settings_updated', 'user_created', 'role_updated', 'loyalty_code_lockout', 'cash_movement_created', 'cash_movement_voided']
 
   return (
     <div>

@@ -11,6 +11,9 @@ import { registerPointSale } from '@/lib/point-register'
 import { PosLoyaltyModal, type PosCard } from './PosLoyaltyModal'
 import { useConfirmDialog } from '@/components/ConfirmDialog'
 import { rewardPlan, lineKey } from '@/lib/pos-rewards'
+import { CashMovementDialog } from './CashMovementDialog'
+import { formatMoney } from '@storehub/schemas/money'
+import { CASH_MOVEMENT_CATEGORY_LABELS } from '@storehub/schemas/cash-movements'
 
 interface CartItem { productId: string; name: string; price: number; quantity: number; modifiers?: Array<{ id: string; name: string; price: number; quantity?: number }> }
 interface Comanda { id: string; name: string; cart: CartItem[]; discount: number; tip: number; paymentMethod: string; notes?: string; fromSplit?: boolean; loyalty?: PosCard[] }
@@ -108,6 +111,7 @@ export default function POSPage() {
   const pointLoyalty = useRef<Array<{ token: string; confirmLate?: boolean }> | undefined>(undefined)
   const [openCashModal, setOpenCashModal] = useState(false)
   const [closeCashModal, setCloseCashModal] = useState(false)
+  const [cashMovementModal, setCashMovementModal] = useState(false)
   const [openFloat, setOpenFloat] = useState('')
   const [closeCount, setCloseCount] = useState('')
   const [closeReport, setCloseReport] = useState<any>(null)
@@ -936,6 +940,14 @@ export default function POSPage() {
     </button>
   ) : null
 
+  // Cash in/out of the drawer (spec Fase 2A). 44 px high; on a phone it gets its own full-width row.
+  const cashMovementBtn = cashSessionsEnabled && cashSessionOpen ? (
+    <button onClick={() => setCashMovementModal(true)} data-testid="cash-movement-open"
+      className="flex items-center justify-center gap-1.5 min-h-[44px] w-full lg:w-auto text-sm font-medium bg-white text-[var(--color-text-dark)] border border-[var(--color-border)] rounded-lg px-3 hover:bg-[var(--color-surface)] transition-colors whitespace-nowrap">
+      💵 Entrada / salida de efectivo
+    </button>
+  ) : null
+
   const cashClosedBanner = cashSessionsEnabled && !cashSessionOpen ? (
     <div className="flex items-center justify-between gap-2 text-sm bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 mb-3 flex-shrink-0">
       <span className="text-amber-700 font-medium">🔒 Caja cerrada — ábrela para vender</span>
@@ -958,6 +970,7 @@ export default function POSPage() {
           <div className="flex items-center gap-3 mb-4 flex-shrink-0">
             <h1 className="text-2xl font-bold text-[var(--color-text-dark)]">Punto de Venta</h1>
             {cashChip}
+            {cashMovementBtn}
           </div>
           {cashClosedBanner}
           {productsGrid}
@@ -975,6 +988,7 @@ export default function POSPage() {
           <h1 className="text-xl font-bold text-[var(--color-text-dark)]">Punto de Venta</h1>
           {cashChip}
         </div>
+        {cashMovementBtn && <div className="mb-3 flex-shrink-0">{cashMovementBtn}</div>}
         {cashClosedBanner}
         {/* Mobile comanda tabs */}
         {comandaTabs}
@@ -1046,6 +1060,12 @@ export default function POSPage() {
                 <div className="space-y-1.5 text-sm">
                   <div className="flex justify-between"><span className="text-[var(--color-text)]">Fondo inicial</span><span>${Number(closeReport.openingFloat).toFixed(2)}</span></div>
                   <div className="flex justify-between"><span className="text-[var(--color-text)]">Ventas efectivo</span><span>${Number(closeReport.cashSales).toFixed(2)}</span></div>
+                  {closeReport.movements?.items?.length > 0 && (
+                    <>
+                      <div className="flex justify-between"><span className="text-[var(--color-text)]">Entradas de efectivo</span><span>+{formatMoney(closeReport.movements.inCents)}</span></div>
+                      <div className="flex justify-between"><span className="text-[var(--color-text)]">Salidas de efectivo</span><span>−{formatMoney(closeReport.movements.outCents)}</span></div>
+                    </>
+                  )}
                   <div className="flex justify-between font-medium border-t border-[var(--color-border)] pt-1.5"><span>Efectivo esperado</span><span>${Number(closeReport.expectedCash).toFixed(2)}</span></div>
                   <div className="flex justify-between"><span className="text-[var(--color-text)]">Efectivo contado</span><span>${Number(closeReport.closingCount).toFixed(2)}</span></div>
                   <div className={`flex justify-between font-bold text-base pt-1.5 ${Number(closeReport.difference) === 0 ? 'text-green-600' : Number(closeReport.difference) > 0 ? 'text-amber-600' : 'text-red-600'}`}>
@@ -1056,6 +1076,19 @@ export default function POSPage() {
                     <div className="flex justify-between"><span>Tarjeta (informativo)</span><span>${Number(closeReport.cardSales).toFixed(2)}</span></div>
                     <div className="flex justify-between"><span>Transferencia (informativo)</span><span>${Number(closeReport.transferSales).toFixed(2)}</span></div>
                   </div>
+                  {closeReport.movements?.items?.length > 0 && (
+                    <div className="pt-2 mt-1 border-t border-[var(--color-border)]" data-testid="close-report-movements">
+                      <p className="text-xs font-medium text-[var(--color-text-dark)] mb-1">Movimientos de efectivo</p>
+                      <ul className="space-y-1">
+                        {closeReport.movements.items.map((m: any) => (
+                          <li key={m.id} className={`text-xs flex justify-between gap-2 ${m.voidedAt ? 'line-through text-gray-400' : 'text-[var(--color-text)]'}`}>
+                            <span className="truncate">{m.direction === 'out' ? '−' : '+'} {CASH_MOVEMENT_CATEGORY_LABELS[m.category]} · {m.reason}{m.voidedAt ? ' (anulado)' : ''}</span>
+                            <span className="whitespace-nowrap">{formatMoney(m.amountCents)}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                   {closeReport.lateClose && <p className="text-[10px] text-amber-600 pt-1">⚠ Cierre tardío (correspondía al día {closeReport.businessDate})</p>}
                 </div>
                 <button onClick={() => { setCloseCashModal(false); setCloseReport(null) }} className="btn-primary w-full mt-4">Entendido</button>
@@ -1064,6 +1097,8 @@ export default function POSPage() {
           </div>
         </div>
       )}
+
+      {cashMovementModal && <CashMovementDialog token={token} onClose={() => setCashMovementModal(false)} onDone={(m) => setToast(`💵 ${m}`)} />}
 
       {/* Confirmation modal */}
       {confirmAction && (

@@ -4,6 +4,10 @@ import { useState } from 'react'
 import { api } from '@/lib/api'
 import { getAuthStore } from '@/lib/store'
 import { useParams } from 'next/navigation'
+import { ConfirmDialog } from '@/components/ConfirmDialog'
+import { formatMoney } from '@storehub/schemas/money'
+import { CashTabs } from './CashTabs'
+import { MovementCard } from './MovementRows'
 
 export default function CashSessionsPage() {
   const params = useParams(); const token = getAuthStore(params.slug as string)(s => s.token)!
@@ -18,6 +22,12 @@ export default function CashSessionsPage() {
   })()
   const canReopen = permissions.includes('cash.view')
   const [reopenTarget, setReopenTarget] = useState<any>(null)
+  const [movTarget, setMovTarget] = useState<any>(null)
+  const { data: movData } = useQuery({
+    queryKey: ['cash-session-mov', movTarget?.id],
+    queryFn: () => api(`/api/admin/cash-movements?sessionId=${movTarget.id}&pageSize=100`, { token }),
+    enabled: !!movTarget,
+  })
 
   const { data } = useQuery({ queryKey: ['cash-sessions'], queryFn: () => api('/api/admin/cash-sessions?pageSize=60', { token }) })
 
@@ -39,6 +49,7 @@ export default function CashSessionsPage() {
   return (
     <div>
       <h1 className="text-2xl font-bold text-[var(--color-text-dark)] mb-6">Caja</h1>
+      <CashTabs />
 
       {(!data?.items || data.items.length === 0) && (
         <div className="card p-8 text-center text-[var(--color-text)]">
@@ -58,6 +69,8 @@ export default function CashSessionsPage() {
                 <th className="p-3 table-header">Estado</th>
                 <th className="p-3 table-header">Fondo</th>
                 <th className="p-3 table-header">Ventas efectivo</th>
+                <th className="p-3 table-header">Entradas</th>
+                <th className="p-3 table-header">Salidas</th>
                 <th className="p-3 table-header">Esperado</th>
                 <th className="p-3 table-header">Contado</th>
                 <th className="p-3 table-header">Diferencia</th>
@@ -78,11 +91,16 @@ export default function CashSessionsPage() {
                   </td>
                   <td className="p-3 text-center">{fmt(s.openingFloat)}</td>
                   <td className="p-3 text-center">{s.cashSales != null ? fmt(s.cashSales) : '—'}</td>
-                  <td className="p-3 text-center">{s.expectedCash != null ? fmt(s.expectedCash) : '—'}</td>
+                  <td className="p-3 text-center" data-testid="session-in">{formatMoney(s.movements?.inCents ?? 0)}</td>
+                  <td className="p-3 text-center" data-testid="session-out">{formatMoney(s.movements?.outCents ?? 0)}</td>
+                  <td className="p-3 text-center">{s.expectedCash != null ? fmt(s.expectedCash) : '—'}
+                    {s.closedWithoutMovements && <p className="text-[10px] text-amber-600">Cerrada con versión anterior: no incluía movimientos. Esperado real {fmt(s.closedWithoutMovements.expectedCashWithMovements)}</p>}
+                  </td>
                   <td className="p-3 text-center">{s.closingCount != null ? fmt(s.closingCount) : '—'}</td>
                   <td className={`p-3 text-center font-medium ${s.difference != null ? diffColor(s.difference) : ''}`}>{s.difference != null ? diffLabel(s.difference) : '—'}</td>
                   {canReopen && (
-                    <td className="p-3 text-center">
+                    <td className="p-3 text-center space-x-1">
+                      <button onClick={() => setMovTarget(s)} data-testid="session-movements" className="text-xs min-h-[40px] px-2 rounded-md bg-gray-100 text-[var(--color-text-dark)] hover:bg-gray-200">Movimientos</button>
                       {s.status === 'closed' && !anyOpen && (
                         <button onClick={() => setReopenTarget(s)}
                           disabled={reopenMutation.isPending}
@@ -114,10 +132,13 @@ export default function CashSessionsPage() {
               <div className="space-y-1 text-xs">
                 <div className="flex justify-between"><span className="text-[var(--color-text)]">Fondo</span><span>{fmt(s.openingFloat)}</span></div>
                 <div className="flex justify-between"><span className="text-[var(--color-text)]">Ventas efectivo</span><span>{s.cashSales != null ? fmt(s.cashSales) : '—'}</span></div>
+                <div className="flex justify-between"><span className="text-[var(--color-text)]">Entradas / salidas de efectivo</span><span>+{formatMoney(s.movements?.inCents ?? 0)} / −{formatMoney(s.movements?.outCents ?? 0)}</span></div>
                 <div className="flex justify-between"><span className="text-[var(--color-text)]">Esperado</span><span>{s.expectedCash != null ? fmt(s.expectedCash) : '—'}</span></div>
                 <div className="flex justify-between"><span className="text-[var(--color-text)]">Contado</span><span>{s.closingCount != null ? fmt(s.closingCount) : '—'}</span></div>
                 {s.difference != null && <div className={`flex justify-between font-medium ${diffColor(s.difference)}`}><span>Diferencia</span><span>{diffLabel(s.difference)}</span></div>}
               </div>
+              {s.closedWithoutMovements && <p className="text-[10px] text-amber-600 mt-1">Cerrada con versión anterior: el esperado no incluía movimientos. Esperado real {fmt(s.closedWithoutMovements.expectedCashWithMovements)}</p>}
+              <button onClick={() => setMovTarget(s)} className="w-full mt-3 min-h-[40px] text-xs rounded-lg bg-gray-100 text-[var(--color-text-dark)] font-medium hover:bg-gray-200">Ver movimientos de efectivo</button>
               {canReopen && s.status === 'closed' && !anyOpen && (
                 <button onClick={() => setReopenTarget(s)}
                   disabled={reopenMutation.isPending}
@@ -127,6 +148,17 @@ export default function CashSessionsPage() {
           ))}
         </div>
       )}
+
+      <ConfirmDialog
+        open={!!movTarget} title={movTarget ? `Movimientos del ${movTarget.businessDate}` : ''}
+        message={movData ? `Entradas ${formatMoney(movData.totals.inCents)} · Salidas ${formatMoney(movData.totals.outCents)} (los anulados no suman).` : 'Cargando...'}
+        confirmLabel="Cerrar" hideCancel danger={false} onConfirm={() => setMovTarget(null)} onCancel={() => setMovTarget(null)}
+      >
+        <div className="space-y-2 mb-4" data-testid="session-movements-list">
+          {movData?.items?.length === 0 && <p className="text-xs text-[var(--color-text)]">Esta caja no tiene movimientos de efectivo.</p>}
+          {movData?.items?.map((m: any) => <MovementCard key={m.id} m={m} />)}
+        </div>
+      </ConfirmDialog>
 
       {/* Reopen confirmation modal (styled, consistent with the app) */}
       {reopenTarget && (

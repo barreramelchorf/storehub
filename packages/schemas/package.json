@@ -8,6 +8,7 @@
     ".": "./src/index.ts",
     "./loyalty-stamps": "./src/loyalty-stamps.ts",
     "./money": "./src/money.ts",
+    "./cash-movements": "./src/cash-movements.ts",
     "./logo-backdrop": "./src/logo-backdrop.ts"
   },
   "scripts": {

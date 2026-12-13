@@ -11,6 +11,10 @@ interface ConfirmDialogProps {
   loading?: boolean
   /** Only one button (a notice that must be read, e.g. "Entendido"). */
   hideCancel?: boolean
+  /** Extra content between the message and the buttons (a small form, e.g. the cash movement or its void reason). */
+  children?: ReactNode
+  /** Greys out the confirm button (the form inside `children` is not valid yet). */
+  confirmDisabled?: boolean
   onConfirm: () => void
   onCancel: () => void
 }
@@ -22,19 +26,20 @@ interface ConfirmDialogProps {
 export function ConfirmDialog({
   open, title, message,
   confirmLabel = 'Confirmar', cancelLabel = 'Cancelar',
-  danger = true, loading = false, hideCancel = false,
+  danger = true, loading = false, hideCancel = false, children, confirmDisabled = false,
   onConfirm, onCancel,
 }: ConfirmDialogProps) {
   if (!open) return null
   return (
     <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-[60] p-4" onClick={onCancel}>
-      <div className="bg-white rounded-xl shadow-xl w-full max-w-xs p-6" onClick={e => e.stopPropagation()}>
+      <div className="bg-white rounded-xl shadow-xl w-full max-w-xs max-h-[90vh] overflow-y-auto p-6" onClick={e => e.stopPropagation()}>
         <h2 className="text-lg font-bold text-[var(--color-text-dark)] mb-1">{title}</h2>
         <p className="text-sm text-[var(--color-text)] mb-4">{message}</p>
+        {children}
         <div className="flex gap-2">
           <button
             onClick={onConfirm}
-            disabled={loading}
+            disabled={loading || confirmDisabled}
             className={`flex-1 py-2.5 rounded-lg text-white text-sm font-medium transition-opacity hover:opacity-90 disabled:opacity-50 ${danger ? 'bg-red-500' : 'bg-[var(--color-primary)]'}`}
           >
             {loading ? '...' : confirmLabel}
