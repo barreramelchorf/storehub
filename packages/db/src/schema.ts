@@ -97,6 +97,28 @@ export const cashSessions = pgTable('cash_sessions', {
   index('cash_sessions_tenant_date_idx').on(t.tenantId, t.businessDate),
 ])
 
+// Cash entering/leaving the drawer outside a sale (migration 0045). Amounts in integer cents. Never deleted: a voided
+// movement keeps its row (voided_*) and stops counting.
+export const cashMovements = pgTable('cash_movements', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id, { onDelete: 'cascade' }),
+  cashSessionId: uuid('cash_session_id').notNull().references(() => cashSessions.id),
+  direction: text('direction').notNull(), // 'in' | 'out'
+  category: text('category').notNull(),
+  amountCents: integer('amount_cents').notNull(),
+  reason: text('reason').notNull(),
+  createdBy: uuid('created_by').notNull().references(() => users.id),
+  createdAt: timestamp('created_at').notNull().defaultNow(),
+  clientRequestId: uuid('client_request_id'),
+  voidedAt: timestamp('voided_at'),
+  voidedBy: uuid('voided_by').references(() => users.id),
+  voidReason: text('void_reason'),
+}, (t) => [
+  uniqueIndex('cash_movements_client_request_unique').on(t.tenantId, t.clientRequestId).where(sql`${t.clientRequestId} IS NOT NULL`),
+  index('cash_movements_session_idx').on(t.tenantId, t.cashSessionId),
+  index('cash_movements_created_idx').on(t.tenantId, t.createdAt),
+])
+
 // Sales
 export const sales = pgTable('sales', {
   id: uuid('id').primaryKey().defaultRandom(),
