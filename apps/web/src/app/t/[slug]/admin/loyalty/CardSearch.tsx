@@ -30,9 +30,17 @@ export function programUsable(card: Pick<CardSearchResult, 'program'>): boolean 
   return card.program.active || isMoneyType(card.program.cardType)
 }
 
+export const BALANCE_HIDDEN = 'Saldo: se ve al escanear el QR'
+
+/** Gift and cashback card whose balance the server did not send: the screen offers no "Ver saldo" for it. */
+export function balanceHidden(card: Pick<CardSearchResult, 'balanceCents' | 'program'>): boolean {
+  return isMoneyType(card.program?.cardType) && card.balanceCents == null
+}
+
 export function cardSummary(m: CardSearchResult): string {
   const type = m.program?.cardType
-  if (isMoneyType(type)) return `Saldo ${formatMoney(m.balanceCents ?? 0)}`
+  // The server gives no balance by name or phone to users without loyalty.manage (null): it is seen when scanning the QR.
+  if (isMoneyType(type)) return m.balanceCents == null ? BALANCE_HIDDEN : `Saldo ${formatMoney(m.balanceCents)}`
   if (type === 'discount') return discountExpired(m) ? 'Descuento vencido' : 'Descuento vigente'
   if (type === 'coupon') return `Cupón ${COUPON_STATE_LABELS[couponState(m)].toLowerCase()}`
   return `${m.points} pts`

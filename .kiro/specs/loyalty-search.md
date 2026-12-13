@@ -270,3 +270,25 @@ No reutilizo y por qué:
 6. `ñ` = `n` al buscar.
 Verificado por Kiro en producción: `unaccent` instalada, `pg_trgm` disponible (no instalada), 316 tarjetas en total.
 Si la medición con 10,000 tarjetas no pasa de 50 ms (p95), no se hace migración.
+
+## 13. Correcciones de la revisión de 7bfaeb4 (2026-12-08)
+
+1. **Prueba de permisos con las rutas reales.** `loyalty-route-permissions.test.ts` ya no lee el código con una regex: registra cada
+   módulo de `routes/` en Fastify, recoge las rutas con `onRoute` y llama cada `/api/admin/loyalty/*` con `app.inject` como (a) usuario
+   sin permisos, (b) cajero (solo `loyalty.scan`) y (c) admin. Exige 403 "Forbidden" para (a) y para (b) en todo lo que no esté en la lista
+   permitida, y que con `loyalty.scan` + `loyalty.manage` todas pasen (un permiso mal escrito o desconocido deja la ruta cerrada para todos y
+   falla la prueba). Una ruta registrada con `app.route({...})` y sin permiso también falla.
+2. **Saldo por nombre.** En `GET /cards/search`, quien no tiene `loyalty.manage` recibe `balanceCents: null` en tarjetas de regalo y cashback. La
+   pantalla del cajero dice "Saldo: se ve al escanear el QR" y no ofrece "Ver saldo" en el escáner (ofrece "Escanea su QR"). Admin y gerente sin
+   cambio.
+   *Límite que queda (no se cambió):* `POST /scan` con el `id` de la tarjeta y `via: 'phone'` sigue devolviendo el saldo de una tarjeta de
+   regalo o cashback a cualquier cajero que conozca ese `id` (es lo que usan los pases viejos cuyo QR trae el UUID, y el servidor no puede saber si el
+   UUID vino de una búsqueda). El `id` se obtiene de la búsqueda, así que quien llame la API directamente con un token de cajero todavía puede ver ese saldo;
+   la pantalla ya no lo ofrece. Cerrarlo del todo implica decidir qué pasa con los pases viejos. `GET /cards/by-phone` (endpoint viejo, se quitará) también
+   devuelve `balanceCents`, pero exige el celular completo.
+3. **Orden del límite de 60/min.** El permiso (`requirePermission`) corre antes que el límite (el limitador se ejecuta en `preHandler`, después de
+   los `preHandler` de la ruta). Prueba e2e: un usuario sin `loyalty.scan` hace 70 intentos y recibe 403 en todos (nunca 429).
+
+**Riesgo aceptado (sin cambio de código):** al entregar una tarjeta importada sin celular, el enlace pide completar datos y quien lo abra podría poner
+otro número. Solo aplica a sellos, cupón y descuento (regalo y cashback solo admin/gerente), y cada entrega queda en `audit_log` con el usuario.
+También se quedan como están: `inactive=1` abierto a `loyalty.scan`, la latencia con Redis caído (cada comando se rinde a los 300 ms) y `includeInactive`.

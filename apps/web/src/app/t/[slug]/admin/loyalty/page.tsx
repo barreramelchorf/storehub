@@ -10,7 +10,7 @@ import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { PassPreview } from './PassPreview'
 import { LogoUploader } from '@/components/LogoUploader'
 import { HandoffModal } from './HandoffModal'
-import { CardSearch, programUsable, type CardSearchResult } from './CardSearch'
+import { CardSearch, programUsable, balanceHidden, type CardSearchResult } from './CardSearch'
 import { CouponScanPanel, DiscountScanPanel, IssueDiscountCardModal } from './CouponUi'
 import { ExpiryApplySection, EXPIRY_LEGAL_WARNING } from './ExpiryUi'
 import { useConfirmDialog } from '@/components/ConfirmDialog'
@@ -150,6 +150,9 @@ function ScannerTab({ token }: { token: string }) {
           hint="Escribe al menos 3 letras del nombre o 4 dígitos del celular."
           renderAction={(m, { disabled }) => !programUsable(m) ? (
             <span className="text-xs text-gray-400">Programa inactivo</span>
+          ) : balanceHidden(m) ? (
+            // Gift/cashback balance: the cashier sees it (and charges) by scanning the QR, not from a name search.
+            <span className="text-xs text-gray-400 text-right block max-w-[8rem]" data-testid="scan-qr-for-balance">Escanea su QR</span>
           ) : (
             <button onClick={() => handleScan(m.id, 'phone')} disabled={busy || disabled}
               className="text-sm bg-green-600 text-white rounded-lg px-3 py-1.5 hover:bg-green-700 disabled:opacity-50">

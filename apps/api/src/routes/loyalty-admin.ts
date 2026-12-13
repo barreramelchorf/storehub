@@ -341,7 +341,7 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
       if (stop) return reply.code(stop.status).header('Retry-After', String(stop.retryAfterSec)).send(stop.body)
     }
     const timeZone = process.env.BUSINESS_TIMEZONE
-    return { items: rows.map((r) => searchResultView(r, timeZone)) }
+    return { items: rows.map((r) => searchResultView(r, timeZone, { hideBalance: !isManager })) }
   })
 
   // Find active cards by phone number (cashier fallback when the customer forgot

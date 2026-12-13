@@ -171,6 +171,36 @@ describe('otra tienda y datos mínimos', () => {
   })
 })
 
+describe('saldo de regalo y cashback no se da por nombre a quien no es admin/gerente', () => {
+  it('cajero: balanceCents null en regalo y cashback; admin: el saldo real; sellos sin cambio', async () => {
+    const gift = await newCard(A().id, programs.gift, `Saldo regalo ${TAG}`, null, { balance: 7500 })
+    const cb = await newCard(A().id, programs.cashback, `Saldo cashback ${TAG}`, null, { balance: 1234 })
+    for (const [q, id, real] of [[`saldo regalo ${TAG}`, gift, 7500], [`saldo cashback ${TAG}`, cb, 1234]] as const) {
+      const asCashier = (await search(cashier(), q)).body.items[0]
+      expect(asCashier.id).toBe(id)
+      expect(asCashier.balanceCents).toBeNull()
+      expect(JSON.stringify(asCashier)).not.toMatch(new RegExp(String(real)))
+      expect((await search(admin(), q)).body.items[0].balanceCents).toBe(real)
+    }
+    expect((await search(cashier(), `jose ${TAG}`)).body.items[0].balanceCents).toBe(0)
+  })
+})
+
+describe('el permiso se revisa antes del límite de 60 por minuto', () => {
+  it('un usuario sin loyalty.scan recibe 403 en cada intento (nunca 429) y no gasta presupuesto', async () => {
+    const email = `almacen-${randomUUID().slice(0, 8)}@${A().slug}.invalid`
+    const roles: any[] = (await admin().get('/api/admin/roles')).body
+    const created = await admin().post('/api/admin/users', { email, password: PASSWORD, roleId: roles.find((r) => r.name === 'almacenista').id })
+    expect(created.status, JSON.stringify(created.body)).toBe(201)
+    extraUsers.push(created.body.id)
+    const login = await call('POST', '/api/auth/login', { slug: A().slug, body: { email, password: PASSWORD } })
+    const token = login.body.accessToken
+    const statuses = new Set<number>()
+    for (let i = 0; i < 70; i++) statuses.add((await call('GET', '/api/admin/loyalty/cards/search?q=zzzqqq', { slug: A().slug, token })).status)
+    expect([...statuses]).toEqual([403])
+  }, 60_000)
+})
+
 describe('estados: bloqueadas, anuladas, programa inactivo', () => {
   let blocked = '', voided = '', inactiveProgramCard = '', couponUsed = ''
   beforeAll(async () => {
