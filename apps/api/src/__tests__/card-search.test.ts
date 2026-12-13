@@ -93,6 +93,21 @@ describe('respuesta del cajero', () => {
   })
 })
 
+describe('saldo de regalo y cashback (revisión de 7bfaeb4)', () => {
+  const base = { id: 'x', customerName: 'Ana', customerPhone: null, status: 'active', points: 0, usesLeft: null, expiresAt: null }
+  const prog = (cardType: string) => ({ id: 'p', name: 'P', cardType, active: true })
+  it('sin loyalty.manage: regalo y cashback salen con balanceCents null; sellos, cupón y descuento no cambian', () => {
+    for (const t of ['gift', 'cashback']) expect(searchResultView({ ...base, balanceCents: 5000, program: prog(t) }, undefined, { hideBalance: true }).balanceCents, t).toBeNull()
+    for (const t of ['stamps', 'coupon', 'discount']) expect(searchResultView({ ...base, balanceCents: 0, program: prog(t) }, undefined, { hideBalance: true }).balanceCents, t).toBe(0)
+  })
+  it('con loyalty.manage (hideBalance apagado) el saldo se ve', () => {
+    for (const t of ['gift', 'cashback']) {
+      expect(searchResultView({ ...base, balanceCents: 5000, program: prog(t) }).balanceCents).toBe(5000)
+      expect(searchResultView({ ...base, balanceCents: 5000, program: prog(t) }, undefined, { hideBalance: false }).balanceCents).toBe(5000)
+    }
+  })
+})
+
 describe('logSafeUrl: el texto buscado no llega a los logs', () => {
   it('oculta q, search y phone', () => {
     expect(logSafeUrl('/api/admin/loyalty/cards/search?q=maria%20lopez&inactive=1')).toBe('/api/admin/loyalty/cards/search?q=[redacted]&inactive=1')

@@ -165,6 +165,15 @@ try {
     await type(phone, SEARCH, '4321'); await waitNames(phone, [`Mario Ruiz ${MARK}`])
     await type(phone, SEARCH, '+52 55 1234 5678'); await waitNames(phone, [`María López ${MARK}`])
   })
+  await test('escáner (cajero): regalo por nombre no muestra el saldo ("se ve al escanear el QR") ni ofrece "Ver saldo"', async () => {
+    await type(phone, SEARCH, `regalo ${MARK}`)
+    await waitNames(phone, [`Lucía Regalo ${MARK}`])
+    await waitText(phone, /Saldo: se ve al escanear el QR/)
+    const t = await text(phone)
+    check(!/\$50\.00|50\.00/.test(t), 'se ve el saldo')
+    check(!(await buttons(phone)).includes('Ver saldo'), 'se ofrece "Ver saldo"')
+    await phone.screenshot({ path: `${SHOTS}/cajero-regalo-saldo.png` })
+  })
   await test('escáner: una respuesta lenta de la búsqueda anterior no pisa a la nueva', async () => {
     await type(phone, SEARCH, '')
     await phone.setRequestInterception(true)
@@ -308,6 +317,11 @@ try {
     check(reqs.length <= 2, `${reqs.length} peticiones para ${`jose ${MARK}`.length} teclas`)
     // the admin keeps the whole management UI
     check(/Entregar tarjeta/.test(t) || /Bloquear/.test(t) || /Anular/.test(t), 'el admin perdió los botones de gestión')
+    // admin/manager keep the balance of gift cards in their list
+    await admin.evaluate(() => { const i = document.querySelector('[data-testid="cards-list-search"]'); i.focus(); i.select() })
+    await admin.keyboard.press('Backspace')
+    await admin.type('[data-testid="cards-list-search"]', `regalo ${MARK}`, { delay: 15 })
+    await waitText(admin, /\$50\.00/)
     await admin.screenshot({ path: `${SHOTS}/admin-tarjetas.png` })
   })
   await test('admin → cerrar sesión → cajero: sin datos del usuario anterior', async () => {

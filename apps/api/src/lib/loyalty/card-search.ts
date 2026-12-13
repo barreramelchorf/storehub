@@ -9,7 +9,7 @@
  * last digits. Compared on the digits of the stored value, so legacy free-format numbers ("55 4578 3005") still match.
  */
 import { sql, type SQL } from 'drizzle-orm'
-import { cardDeliveryProblem, parseCardSearchText, type ParsedCardSearch } from '@storehub/schemas'
+import { cardDeliveryProblem, isMoneyType, parseCardSearchText, type ParsedCardSearch } from '@storehub/schemas'
 
 export const SEARCH_MAX_RESULTS = 10
 
@@ -57,15 +57,17 @@ interface SearchRow {
 /**
  * What the search returns for each card. Deliberately no email, no full phone, no birth date, no pass credentials.
  * `delivery`: short reason the card cannot be handed over (same rule as "Entregar tarjeta"), or null.
+ * `hideBalance` (users without loyalty.manage): the balance of gift and cashback cards is not given by name or phone (null);
+ * the cashier sees it when scanning the card's QR, which is where the charge happens (review of 7bfaeb4).
  */
-export function searchResultView(r: SearchRow, timeZone?: string) {
+export function searchResultView(r: SearchRow, timeZone?: string, opts: { hideBalance?: boolean } = {}) {
   return {
     id: r.id,
     customerName: r.customerName,
     phoneLast4: phoneLast4(r.customerPhone),
     status: r.status,
     points: r.points,
-    balanceCents: r.balanceCents,
+    balanceCents: opts.hideBalance && isMoneyType(r.program?.cardType) ? null : r.balanceCents,
     usesLeft: r.usesLeft,
     expiresAt: r.expiresAt,
     program: r.program ? { id: r.program.id, name: r.program.name, cardType: r.program.cardType, active: r.program.active } : null,
