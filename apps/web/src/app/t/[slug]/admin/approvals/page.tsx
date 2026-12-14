@@ -43,7 +43,7 @@ export default function ApprovalsPage() {
 
       {cardItems.length > 0 && (
         <div className="card p-4 mb-6">
-          <h2 className="font-semibold text-[var(--color-text-dark)] mb-1">🎟 Tarjetas de lealtad agregadas después</h2>
+          <h2 className="font-semibold text-[var(--color-text-dark)] mb-1">🎟️ Tarjetas de lealtad agregadas después</h2>
           <p className="text-xs text-[var(--color-text)] mb-3">Se agregaron a una venta más de 3 horas después, o a la venta de otro cajero. Si apruebas, se suma el sello del día de la venta.</p>
           <div className="space-y-2">
             {cardItems.map((r) => (

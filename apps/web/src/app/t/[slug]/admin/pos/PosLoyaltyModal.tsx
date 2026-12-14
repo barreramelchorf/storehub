@@ -66,7 +66,7 @@ export function PosLoyaltyModal({ token, existing, stampingCards, units, onAdd, 
   return (
     <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onClick={onClose}>
       <div className="bg-white rounded-xl shadow-xl w-full max-w-md p-5" onClick={(e) => e.stopPropagation()}>
-        <h2 className="text-lg font-bold text-[var(--color-text-dark)] mb-1">🎟 Tarjeta de lealtad</h2>
+        <h2 className="text-lg font-bold text-[var(--color-text-dark)] mb-1">🎟️ Tarjeta de lealtad</h2>
         <p className="text-xs text-[var(--color-text)] mb-3">Escanea el QR de la tarjeta del cliente. El sello se suma cuando se cobra la venta.</p>
         {stampingCards >= units && (
           <p className="text-[11px] text-amber-700 bg-amber-50 rounded-lg px-2 py-1 mb-3" role="status">

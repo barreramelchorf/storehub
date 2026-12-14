@@ -61,7 +61,7 @@ export function CouponScanPanel({ token, result, scannedCode, onUpdated }: {
 
   return (
     <div className="bg-white rounded-xl border border-gray-100 p-5 text-center">
-      <div className="text-3xl mb-2" aria-hidden="true">🎟</div>
+      <div className="text-3xl mb-2" aria-hidden="true">🎟️</div>
       <h3 className="font-bold text-gray-800">{result.card.customerName}</h3>
       <p className="text-xs text-gray-400">{result.programName ?? 'Cupón'}</p>
       <p className="text-2xl font-bold text-gray-900 mt-3" data-testid="coupon-description">{description}</p>
@@ -82,7 +82,7 @@ export function CouponScanPanel({ token, result, scannedCode, onUpdated }: {
       )}
       {canUse && (
         <button type="button" onClick={use} disabled={busy} className="mt-4 w-full min-h-[44px] bg-green-600 text-white rounded-xl font-medium hover:bg-green-700 disabled:opacity-50">
-          {busy ? 'Usando…' : '🎟 Usar cupón'}
+          {busy ? 'Usando…' : '🎟️ Usar cupón'}
         </button>
       )}
       {error && <p className="mt-3 text-sm text-red-600 bg-red-50 rounded-lg px-3 py-2" role="alert">{error}</p>}
@@ -147,7 +147,7 @@ export function DiscountScanPanel({ token, result, scannedCode, onUpdated }: {
 
   return (
     <div className="bg-white rounded-xl border border-gray-100 p-5 text-center">
-      <div className="text-3xl mb-2" aria-hidden="true">🏷</div>
+      <div className="text-3xl mb-2" aria-hidden="true">🏷️</div>
       <h3 className="font-bold text-gray-800">{result.card.customerName}</h3>
       <p className="text-xs text-gray-400">{result.programName ?? 'Descuento'}</p>
       <p className={`text-4xl font-bold mt-3 ${expired ? 'text-gray-400 line-through' : 'text-gray-900'}`} data-testid="discount-percent">{formatPercentBp(cfg.percentBp)}</p>

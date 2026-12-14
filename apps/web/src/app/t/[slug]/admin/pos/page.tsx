@@ -9,6 +9,7 @@ import { computePosTotal } from '@/lib/pos-totals'
 import { calculateCampaignDiscount } from '@/lib/pos-campaigns'
 import { registerPointSale } from '@/lib/point-register'
 import { PosLoyaltyModal, type PosCard } from './PosLoyaltyModal'
+import { PosCartActions } from './PosCartActions'
 import { useConfirmDialog } from '@/components/ConfirmDialog'
 import { rewardPlan, lineKey } from '@/lib/pos-rewards'
 import { CashMovementDialog } from './CashMovementDialog'
@@ -324,7 +325,7 @@ export default function POSPage() {
   const loyaltyToast = (results: any[] | undefined) => {
     if (!results?.length) return
     const label: Record<string, string> = { stamped: 'sello sumado', daily_limit: 'ya tenía su sello de hoy', late: 'sin sello', inactive: 'tarjeta inactiva', pending: 'sello al aprobarse la venta', redeemed: 'premio canjeado', reward_unavailable: 'ya no tenía premio (avisa al administrador)' }
-    setToast('🎟 ' + results.map(r => `${(r.customerName ?? 'Tarjeta').split(' ')[0]}: ${label[r.status] ?? 'sin sello'}`).join(' · '))
+    setToast('🎟️ ' + results.map(r => `${(r.customerName ?? 'Tarjeta').split(' ')[0]}: ${label[r.status] ?? 'sin sello'}`).join(' · '))
   }
   /** Start a Point charge: same loyalty checks as Cobrar, BEFORE the terminal charges. */
   const chargePoint = async (amount: number) => {
@@ -494,6 +495,21 @@ export default function POSPage() {
     return `Comanda ${max + 1}`
   }
   const enterSplitMode = () => { setSplitSelection({}); setSplitMode(true) }
+  // "Imprimir cuenta" on the Point terminal (before paying). Same call as before the cart actions were grouped.
+  const printBill = async () => {
+    setPrintingBill(true)
+    try {
+      await api('/api/admin/point/print-ticket', {
+        method: 'POST', token,
+        body: JSON.stringify({
+          items: cart.map(i => ({ name: i.name, quantity: i.quantity, price: i.price, modifiers: i.modifiers })),
+          total, discount, tip, tenantName: tenantConfig?.name ?? '', isBill: true,
+        }),
+      })
+      setToast('🧾 Cuenta enviada a la terminal')
+    } catch (e: any) { alert(e.message ?? 'Error al imprimir la cuenta') }
+    finally { setPrintingBill(false) }
+  }
   const cancelSplit = () => { setSplitMode(false); setSplitSelection({}) }
   const setSplitQty = (idx: number, qty: number, max: number) => {
     const clamped = Math.max(0, Math.min(qty, max))
@@ -666,45 +682,24 @@ export default function POSPage() {
           {cart.length > 0 && (
             <>
               <span className="text-xs text-[var(--color-text)] bg-[var(--color-surface)] px-2 py-1 rounded-full">{itemCount}</span>
-              {(tenantConfig?.config?.payments?.pointEnabled || mockEnabled) && (
-                <button
-                  disabled={printingBill}
-                  onClick={async () => {
-                    setPrintingBill(true)
-                    try {
-                      await api('/api/admin/point/print-ticket', {
-                        method: 'POST', token,
-                        body: JSON.stringify({
-                          items: cart.map(i => ({ name: i.name, quantity: i.quantity, price: i.price, modifiers: i.modifiers })),
-                          total, discount, tip, tenantName: tenantConfig?.name ?? '', isBill: true,
-                        }),
+              <PosCartActions
+                loyalty={loyaltyOn ? () => setLoyaltyModalOpen(true) : undefined}
+                loyaltyCount={cartLoyalty.length}
+                actions={[
+                  ...((tenantConfig?.config?.payments?.pointEnabled || mockEnabled) ? [{ key: 'bill' as const, onClick: printBill, disabled: printingBill }] : []),
+                  { key: 'note' as const, onClick: () => setNotesModalOpen(true), active: !!notes },
+                  ...(multicomandaEnabled && itemCount > 1 && !splitMode ? [{ key: 'split' as const, onClick: enterSplitMode }] : []),
+                  { key: 'clear' as const, onClick: () => {
+                    if (cart.length > 0) {
+                      setConfirmAction({
+                        title: 'Vaciar carrito',
+                        message: `Se eliminarán ${itemCount} producto(s) de la venta. ¿Continuar?`,
+                        onConfirm: () => setCart([]),
                       })
-                      setToast('🧾 Cuenta enviada a la terminal')
-                    } catch (e: any) { alert(e.message ?? 'Error al imprimir la cuenta') }
-                    finally { setPrintingBill(false) }
-                  }}
-                  className="text-[var(--color-text)] opacity-50 hover:opacity-100 transition-opacity disabled:opacity-30"
-                  title="Imprimir cuenta (antes del pago)">🧾</button>
-              )}
-              {loyaltyOn && (
-                <button onClick={() => setLoyaltyModalOpen(true)} className="relative text-[var(--color-text)] opacity-70 hover:opacity-100 transition-opacity"
-                  title="Agregar tarjeta de lealtad" aria-label="Agregar tarjeta de lealtad">
-                  🎟{cartLoyalty.length > 0 && <span className="absolute -top-1.5 -right-2 bg-[var(--color-primary)] text-white text-[9px] font-bold rounded-full w-4 h-4 flex items-center justify-center">{cartLoyalty.length}</span>}
-                </button>
-              )}
-              <button onClick={() => setNotesModalOpen(true)} className={`transition-colors ${notes ? 'text-[var(--color-primary)]' : 'text-[var(--color-text)] opacity-50 hover:opacity-100'}`} title={notes ? 'Editar nota' : 'Agregar nota'}>📝</button>
-              {multicomandaEnabled && itemCount > 1 && !splitMode && (
-                <button onClick={enterSplitMode} className="text-[var(--color-text)] opacity-50 hover:opacity-100 transition-opacity" title="Dividir comanda">✂️</button>
-              )}
-              <button onClick={() => {
-                if (cart.length > 0) {
-                  setConfirmAction({
-                    title: 'Vaciar carrito',
-                    message: `Se eliminarán ${itemCount} producto(s) de la venta. ¿Continuar?`,
-                    onConfirm: () => setCart([]),
-                  })
-                }
-              }} className="text-red-400 hover:text-red-600 transition-colors" title="Vaciar carrito">🗑️</button>
+                    }
+                  } },
+                ]}
+              />
             </>
           )}
         </div>
@@ -808,7 +803,7 @@ export default function POSPage() {
                   return (
                     <button key={c.cardId} onClick={() => setCardSheet(c.cardId)} aria-label={`Tarjeta de ${c.customerName}`}
                       className={`min-h-[40px] px-3 rounded-full border text-xs flex items-center gap-1 ${redeeming ? 'border-green-300 bg-green-50 text-green-800' : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-dark)]'}`}>
-                      🎟 <span className="font-medium">{c.customerName.split(' ')[0]}</span>
+                      🎟️ <span className="font-medium">{c.customerName.split(' ')[0]}</span>
                       <span className="text-[var(--color-text)]">· {c.points} pts</span>
                       {redeeming && <span>· 🎁 canjea</span>}
                       {hasPrize && <span title="Tiene premio">🎁</span>}
@@ -872,7 +867,7 @@ export default function POSPage() {
           </div>
           {rewards.rewardDiscount > 0 && (
             <div className="flex justify-between text-xs text-green-600">
-              <span>🎟 Premio de lealtad</span>
+              <span>🎟️ Premio de lealtad</span>
               <span>-${rewards.rewardDiscount.toFixed(2)}</span>
             </div>
           )}
@@ -1130,7 +1125,7 @@ export default function POSPage() {
           <div className="fixed inset-0 bg-black/40 z-50 flex items-end sm:items-center justify-center sm:p-4" onClick={close}>
             <div className="bg-white rounded-t-2xl sm:rounded-xl shadow-xl w-full sm:max-w-sm p-5 space-y-3" onClick={e => e.stopPropagation()}>
               <div>
-                <h2 className="text-lg font-bold text-[var(--color-text-dark)]">🎟 {c.customerName}</h2>
+                <h2 className="text-lg font-bold text-[var(--color-text-dark)]">🎟️ {c.customerName}</h2>
                 <p className="text-sm text-[var(--color-text)]">{c.points} pts{c.via === 'phone' ? ' · buscada por celular' : ''}</p>
               </div>
               <ul className="text-xs text-[var(--color-text)] space-y-1">
@@ -1166,7 +1161,7 @@ export default function POSPage() {
       })()}
       {loyaltyModalOpen && (
         <PosLoyaltyModal token={token} existing={cartLoyalty} stampingCards={rewards.stampingCards} units={rewards.paidUnits}
-          onAdd={(card) => { setCartLoyalty(prev => [...prev, card]); setLoyaltyModalOpen(false); setToast(`🎟 ${card.customerName} agregada a la venta`) }}
+          onAdd={(card) => { setCartLoyalty(prev => [...prev, card]); setLoyaltyModalOpen(false); setToast(`🎟️ ${card.customerName} agregada a la venta`) }}
           onClose={() => setLoyaltyModalOpen(false)} />
       )}
       {notesModalOpen && (
