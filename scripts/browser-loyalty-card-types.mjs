@@ -750,7 +750,7 @@ try {
     await clickText(k, 'Iniciar escáner')
     await k.waitForSelector('[data-testid="coupon-state"]', { timeout: 25000 })
     await waitText(k, 'Este cupón ya se usó.')
-    assert(!(await bodyText(k)).includes('🎟 Usar cupón'), 'no debe ofrecer usarlo otra vez')
+    assert(!(await bodyText(k)).includes('🎟️ Usar cupón'), 'no debe ofrecer usarlo otra vez')
     await shot(k, '17-cupon-usado')
   })
   await k.close()

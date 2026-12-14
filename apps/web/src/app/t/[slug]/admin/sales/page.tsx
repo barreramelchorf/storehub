@@ -39,7 +39,7 @@ export default function SalesPage() {
     onSuccess: (res: any) => {
       const name = (res.customerName ?? 'La tarjeta').split(' ')[0]
       const label: Record<string, string> = { stamped: 'sello sumado', daily_limit: 'ya tenía su sello de ese día', inactive: 'tarjeta inactiva, sin sello', pending: 'el sello se dará al aprobarse la venta', requested: 'se envió a Aprobaciones' }
-      setAddCardMsg({ ok: true, text: `🎟 ${name}: ${label[res.status] ?? 'agregada'}` })
+      setAddCardMsg({ ok: true, text: `🎟️ ${name}: ${label[res.status] ?? 'agregada'}` })
       queryClient.invalidateQueries({ queryKey: ['sale-detail'] })
       setAddCardOpen(false)
     },
@@ -319,7 +319,7 @@ export default function SalesPage() {
                   {rows.length === 0 && <p className="text-xs text-[var(--color-text)]">Sin tarjetas.</p>}
                   {rows.map((r: any) => (
                     <div key={r.cardId} className="flex justify-between text-sm">
-                      <span>🎟 {r.customerName}{r.scannedVia === 'phone' ? <span className="text-xs text-[var(--color-text)]"> · por celular</span> : null}</span>
+                      <span>🎟️ {r.customerName}{r.scannedVia === 'phone' ? <span className="text-xs text-[var(--color-text)]"> · por celular</span> : null}</span>
                       <span className="text-xs text-[var(--color-text)]">{cardLabel[r.status] ?? r.status}</span>
                     </div>
                   ))}
@@ -328,7 +328,7 @@ export default function SalesPage() {
                     <>
                       <button onClick={() => { setAddCardMsg(null); setAddCardOpen(true) }} disabled={attachMutation.isPending}
                         className="w-full min-h-[40px] rounded-lg border border-[var(--color-border)] text-sm text-[var(--color-text-dark)] hover:bg-[var(--color-surface)] disabled:opacity-50">
-                        {attachMutation.isPending ? 'Agregando…' : '🎟 Agregar tarjeta a esta venta'}
+                        {attachMutation.isPending ? 'Agregando…' : '🎟️ Agregar tarjeta a esta venta'}
                       </button>
                       <p className="text-[10px] text-[var(--color-text)]">
                         {direct ? 'Se suma el sello del día de la venta.' : 'Pasaron más de 3 horas: un administrador lo aprobará en Aprobaciones.'} No se puede canjear premio aquí.

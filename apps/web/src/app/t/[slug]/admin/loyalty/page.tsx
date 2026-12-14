@@ -651,7 +651,7 @@ function CardsTab({ token }: { token: string }) {
           )}
           {discountPrograms.length > 0 && (
             <button onClick={() => setIssuingDiscount(true)} className="w-full sm:w-auto min-h-[44px] bg-gray-900 text-white rounded-lg px-4 text-sm font-medium hover:bg-gray-800">
-              🏷 Entregar tarjeta de descuento
+              🏷️ Entregar tarjeta de descuento
             </button>
           )}
         </div>
@@ -1282,8 +1282,8 @@ function couponSummary(c: ReturnType<typeof couponConfigOf>): string {
 
 const TYPE_CHOICES: Partial<Record<CardType, { title: string; help: string }>> = {
   stamps: { title: '⭐ Sellos', help: 'Visitas o compras que dan un premio.' },
-  discount: { title: '🏷 Descuento', help: 'Un descuento permanente para quien tiene la tarjeta.' },
-  coupon: { title: '🎟 Cupón', help: 'Una promoción de uno o pocos usos para atraer clientes.' },
+  discount: { title: '🏷️ Descuento', help: 'Un descuento permanente para quien tiene la tarjeta.' },
+  coupon: { title: '🎟️ Cupón', help: 'Una promoción de uno o pocos usos para atraer clientes.' },
   cashback: { title: '💰 Cashback', help: 'Un porcentaje de cada compra regresa como saldo.' },
   gift: { title: '🎁 Tarjeta de regalo', help: 'Saldo prepagado que se regala y se gasta en caja.' },
 }
