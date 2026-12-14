@@ -92,6 +92,7 @@ async function clickText(page, text, { tag = 'button', exact = false, last = fal
   if (!el) throw new Error(`No hay <${tag}> con "${text}". Texto visible: ${(await bodyText(page)).replace(/\s+/g, ' ').slice(0, 200)}`)
   await el.click()
 }
+async function btnClick(page, testId) { await (await visible(page, testId)).asElement().click() }
 async function typeInto(page, selector, value) {
   await page.waitForSelector(selector, { timeout: 8000 })
   await page.$eval(selector, (e) => { e.focus(); e.select() })
@@ -128,14 +129,24 @@ let adminToken = ''
 const dialogs = []
 let browserM, browserD, proxy
 
-// The POS renders its header twice (desktop and phone layouts, one hidden by CSS): use the visible button.
-async function visibleOpenButton(page) {
-  await page.waitForFunction(() => [...document.querySelectorAll('[data-testid="cash-movement-open"]')].some((e) => e.offsetParent !== null), { timeout: 10000 })
-  return page.evaluateHandle(() => [...document.querySelectorAll('[data-testid="cash-movement-open"]')].find((e) => e.offsetParent !== null))
+// The POS renders its header twice (desktop and phone layouts, one hidden by CSS): use the visible element.
+async function visible(page, testId) {
+  await page.waitForFunction((id) => [...document.querySelectorAll(`[data-testid="${id}"]`)].some((e) => e.offsetParent !== null), { timeout: 10000 }, testId)
+  return page.evaluateHandle((id) => [...document.querySelectorAll(`[data-testid="${id}"]`)].find((e) => e.offsetParent !== null), testId)
 }
-async function openMovementDialog(page) {
-  await (await visibleOpenButton(page)).asElement().click()
+const visibleCajaButton = (page) => visible(page, 'cash-sheet-open')
+// "Caja" button → "Caja" panel → a row (Entrada / Salida / Cerrar caja).
+async function openCajaRow(page, row) {
+  await (await visibleCajaButton(page)).asElement().click()
+  await (await visible(page, row)).asElement().click()
+}
+async function openMovementDialog(page, direction = 'out') {
+  await openCajaRow(page, `cash-movement-${direction}`)
   await waitText(page, 'Registra el efectivo que entra o sale')
+}
+async function openCloseDialog(page) {
+  await openCajaRow(page, 'cash-close-open')
+  await waitText(page, 'Cerrar caja')
 }
 async function fill(page, { direction = 'out', category, amount, reason }) {
   await page.click(`[data-testid="cash-mv-dir-${direction}"]`)
@@ -171,16 +182,31 @@ try {
   trackDialogs(phone, dialogs)
   activePage = phone
   console.log('\nCajero en celular (390 x 844, imagen de producción de la web)')
-  await step('inicia sesión como cajero y ve el botón "Entrada / salida de efectivo" en el POS', async () => {
+  await step('inicia sesión como cajero y ve el botón "Caja" en el POS', async () => {
     await login(phone, cashierEmail)
     await phone.goto(`${WEB}/t/${slug}/admin/pos`, { waitUntil: 'networkidle2' })
-    const btn = (await visibleOpenButton(phone)).asElement()
-    assert((await bodyText(phone)).includes('Entrada / salida de efectivo'), 'falta el texto del botón')
+    const btn = (await visibleCajaButton(phone)).asElement()
+    assert((await btn.evaluate((e) => e.textContent)).includes('Caja'), 'falta el texto del botón')
     const h = await btn.evaluate((e) => e.getBoundingClientRect().height)
-    assert(h >= 40, `el botón mide ${h}px (mínimo 40)`)
+    assert(h >= 44, `el botón mide ${h}px (mínimo 44)`)
     const w = await btn.evaluate((e) => e.getBoundingClientRect().right <= window.innerWidth)
     assert(w, 'el botón se sale de la pantalla del celular')
     await shot(phone, '01-pos-celular')
+  })
+  await step('el panel "Caja" ofrece entrada, salida y, al final, cerrar caja; cada acción abre lo suyo', async () => {
+    await btnClick(phone, 'cash-sheet-open')
+    const rows = await phone.$$eval('[role="dialog"][aria-label="Caja"] button[data-testid]', (bs) => bs.map((b) => [b.dataset.testid, Math.round(b.getBoundingClientRect().height)]))
+    assert(JSON.stringify(rows.map((r) => r[0])) === JSON.stringify(['cash-movement-in', 'cash-movement-out', 'cash-close-open']), `filas: ${JSON.stringify(rows)}`)
+    assert(rows.every((r) => r[1] >= 44), `filas de menos de 44 px: ${JSON.stringify(rows)}`)
+    assert((await bodyText(phone)).includes('fondo $1,000.00'), 'el panel no muestra el fondo')
+    await shot(phone, '01b-panel-caja')
+    await (await visible(phone, 'cash-movement-in')).asElement().click()
+    await waitText(phone, 'Registra el efectivo que entra o sale')
+    assert(await phone.$eval('[data-testid="cash-mv-dir-in"]', (e) => e.getAttribute('aria-pressed') === 'true'), '"Entrada de efectivo" no abre con Entrada elegida')
+    await clickText(phone, 'Cancelar')
+    await openMovementDialog(phone, 'out')
+    assert(await phone.$eval('[data-testid="cash-mv-dir-out"]', (e) => e.getAttribute('aria-pressed') === 'true'), '"Salida de efectivo" no abre con Salida elegida')
+    await clickText(phone, 'Cancelar')
   })
   await step('el formulario cabe en el celular y todos sus controles miden 40 px o más', async () => {
     await openMovementDialog(phone)
@@ -386,8 +412,7 @@ try {
   await step('el cajero cierra la caja contando $1,080: cuadra y el resumen lista los movimientos (anulado marcado)', async () => {
     // 1000 float + 200 sales + 50 in - 150 - 20 = 1080 (the 5,000 withdrawal was voided)
     await phone.goto(`${WEB}/t/${slug}/admin/pos`, { waitUntil: 'networkidle2' })
-    await clickText(phone, '🧰 Caja')
-    await waitText(phone, 'Cerrar caja')
+    await openCloseDialog(phone)
     await sleep(300)
     await phone.keyboard.type('1080') // the count field has autoFocus
     await clickText(phone, 'Cerrar caja', { last: true })
@@ -421,8 +446,7 @@ try {
     assert(ids.length === 3, `movimientos vigentes: ${ids.length}`)
     for (const id of ids) assert((await api('POST', `/api/admin/cash-movements/${id}/void`, { token: adminToken, body: { reason: 'Todos anulados' } })).status === 200, 'anular')
     await phone.goto(`${WEB}/t/${slug}/admin/pos`, { waitUntil: 'networkidle2' })
-    await clickText(phone, '🧰 Caja')
-    await waitText(phone, 'Cerrar caja')
+    await openCloseDialog(phone)
     await sleep(300)
     await phone.keyboard.type('1200') // 1000 float + 200 sales
     await clickText(phone, 'Cerrar caja', { last: true })
@@ -438,7 +462,8 @@ try {
   await step('con la caja cerrada el POS no ofrece registrar movimientos y la API responde 409', async () => {
     await phone.reload({ waitUntil: 'networkidle2' })
     await sleep(800)
-    assert(!(await phone.evaluate(() => [...document.querySelectorAll('[data-testid="cash-movement-open"]')].some((e) => e.offsetParent !== null))), 'el botón sigue visible con la caja cerrada')
+    assert(!(await phone.evaluate(() => [...document.querySelectorAll('[data-testid="cash-sheet-open"], [data-testid="cash-movement-in"], [data-testid="cash-movement-out"]')].some((e) => e.offsetParent !== null))), 'el botón "Caja" sigue visible con la caja cerrada')
+    assert((await bodyText(phone)).includes('Abrir caja'), 'falta "Abrir caja" con la caja cerrada')
     const r = await api('POST', '/api/admin/cash-movements', { token: cashierToken, body: { requestId: crypto.randomUUID(), direction: 'out', category: 'supplies', amountCents: 100, reason: 'Con caja cerrada' } })
     assert(r.status === 409 && r.body.code === 'CASH_SESSION_REQUIRED', `${r.status} ${JSON.stringify(r.body)}`)
   })

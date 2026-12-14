@@ -13,11 +13,13 @@ import { PosCartActions } from './PosCartActions'
 import { useConfirmDialog } from '@/components/ConfirmDialog'
 import { rewardPlan, lineKey } from '@/lib/pos-rewards'
 import { CashMovementDialog } from './CashMovementDialog'
+import { ActionSheet } from './ActionSheet'
 import { formatMoney } from '@storehub/schemas/money'
 import { CASH_MOVEMENT_CATEGORY_LABELS, closeSummaryRows } from '@storehub/schemas/cash-movements'
 
 interface CartItem { productId: string; name: string; price: number; quantity: number; modifiers?: Array<{ id: string; name: string; price: number; quantity?: number }> }
-interface Comanda { id: string; name: string; cart: CartItem[]; discount: number; tip: number; paymentMethod: string; notes?: string; fromSplit?: boolean; loyalty?: PosCard[] }
+// saleDate: YYYY-MM-DD only when picked by hand for that comanda; absent = today (kept current by the minute timer).
+interface Comanda { id: string; name: string; cart: CartItem[]; discount: number; tip: number; paymentMethod: string; notes?: string; fromSplit?: boolean; loyalty?: PosCard[]; saleDate?: string }
 interface ComandasState { comandas: Comanda[]; activeId: string }
 
 const CART_KEY = 'storehub-cart'
@@ -104,7 +106,10 @@ export default function POSPage() {
   // Card whose actions are open (sheet), and card waiting for the cashier to tap the product that goes free.
   const [cardSheet, setCardSheet] = useState<string | null>(null)
   // Descuento and Fecha are rarely used (Xalli, Nov-Dec 2026: discount in 2% of sales): folded under "Más opciones".
-  const [moreOptions, setMoreOptions] = useState(false)
+  // Discount and date: set from "Más" (Acciones de la venta) in a small dialog; shown as tags above the total.
+  const [discountModalOpen, setDiscountModalOpen] = useState(false)
+  const [discountDraft, setDiscountDraft] = useState('')
+  const [dateModalOpen, setDateModalOpen] = useState(false)
   const [choosingRewardFor, setChoosingRewardFor] = useState<string | null>(null)
   // One key per checkout: a retry or double click of the same checkout cannot register a second sale.
   const checkoutKey = useRef<string | null>(null)
@@ -112,7 +117,8 @@ export default function POSPage() {
   const pointLoyalty = useRef<Array<{ token: string; confirmLate?: boolean }> | undefined>(undefined)
   const [openCashModal, setOpenCashModal] = useState(false)
   const [closeCashModal, setCloseCashModal] = useState(false)
-  const [cashMovementModal, setCashMovementModal] = useState(false)
+  const [cashMovementModal, setCashMovementModal] = useState<false | 'in' | 'out'>(false)
+  const [cashSheetOpen, setCashSheetOpen] = useState(false)
   const [openFloat, setOpenFloat] = useState('')
   const [closeCount, setCloseCount] = useState('')
   const [closeReport, setCloseReport] = useState<any>(null)
@@ -171,6 +177,10 @@ export default function POSPage() {
   const cashSessionOpen = !!currentCashSession
   // Gate: block cobro only when the module is on AND no session is open
   const cashGateBlocked = cashSessionsEnabled && !cashSessionOpen
+  // Defined before the cart JSX that passes them as handlers.
+  const openDiscount = () => { setDiscountDraft(discount > 0 ? String(discount) : ''); setDiscountModalOpen(true) }
+  const resetSaleDate = () => { setSaleDateTouched(false); setSaleDate(businessToday()) }
+
   const requireCashAmount = tenantConfig?.config?.modules?.requireCashAmount ?? false
   const tipReminderEnabled = tenantConfig?.config?.modules?.tipReminder ?? false
 
@@ -233,16 +243,19 @@ export default function POSPage() {
       setPaymentMethod(activeComanda.paymentMethod ?? 'cash')
       // Each comanda has its own notes (they used to be shared by every comanda).
       setNotes(activeComanda.notes ?? '')
+      // And its own date: a date picked for one comanda used to apply to every comanda (and to whichever was charged first).
+      if (activeComanda.saleDate) { setSaleDate(activeComanda.saleDate); setSaleDateTouched(true) }
+      else { setSaleDateTouched(false); setSaleDate(businessToday()) }
     }
   }, [comandasState.activeId, multicomandaEnabled])
   useEffect(() => {
     if (multicomandaEnabled && comandasLoaded) {
       setComandasState(prev => ({
         ...prev,
-        comandas: prev.comandas.map(c => c.id === prev.activeId ? { ...c, discount, tip, paymentMethod, notes } : c),
+        comandas: prev.comandas.map(c => c.id === prev.activeId ? { ...c, discount, tip, paymentMethod, notes, saleDate: saleDateTouched ? saleDate : undefined } : c),
       }))
     }
-  }, [discount, tip, paymentMethod, notes])
+  }, [discount, tip, paymentMethod, notes, saleDate, saleDateTouched])
 
   const cart = multicomandaEnabled ? (activeComanda?.cart ?? []) : singleCart
 
@@ -537,6 +550,8 @@ export default function POSPage() {
     const newComanda: Comanda = {
       id: generateId(), name: nextComandaName(), cart: movedItems,
       discount: 0, tip: 0, paymentMethod: 'cash', fromSplit: true,
+      // Products split off a sale from another day keep that day.
+      ...(saleDateTouched && { saleDate }),
     }
     setComandasState(prev => ({
       ...prev,
@@ -688,6 +703,8 @@ export default function POSPage() {
                 actions={[
                   ...((tenantConfig?.config?.payments?.pointEnabled || mockEnabled) ? [{ key: 'bill' as const, onClick: printBill, disabled: printingBill }] : []),
                   { key: 'note' as const, onClick: () => setNotesModalOpen(true), active: !!notes },
+                  { key: 'discount' as const, onClick: openDiscount, active: discount > 0 },
+                  { key: 'date' as const, onClick: () => setDateModalOpen(true), active: saleDateTouched && saleDate !== businessToday() },
                   ...(multicomandaEnabled && itemCount > 1 && !splitMode ? [{ key: 'split' as const, onClick: enterSplitMode }] : []),
                   { key: 'clear' as const, onClick: () => {
                     if (cart.length > 0) {
@@ -828,25 +845,27 @@ export default function POSPage() {
             <div><label className="label text-[10px]">Propina</label><input type="number" value={tip || ''} onChange={e => setTip(Number(e.target.value))} className="input py-1 text-sm" placeholder="$0" /></div>
           </div>
           {(() => {
+            // Discount and another date change the money or the day of the sale: always visible above the total once
+            // set (tap to edit, ✕ to remove). Both are per comanda.
             const notToday = saleDateTouched && saleDate !== businessToday()
-            const summary = [discount > 0 ? `Descuento $${discount.toFixed(2)}` : '', notToday ? `Fecha ${formatDay(saleDate)}` : ''].filter(Boolean).join(' · ')
+            if (!(discount > 0) && !notToday) return null
+            const tag = 'inline-flex min-h-[36px] items-center gap-1 rounded-full pl-3 text-xs font-medium'
+            const x = 'inline-flex h-9 w-9 items-center justify-center rounded-full hover:bg-black/5'
             return (
-              <>
-                <button onClick={() => setMoreOptions(v => !v)} aria-expanded={moreOptions}
-                  className="w-full min-h-[36px] flex items-center justify-between text-xs text-[var(--color-text)] hover:text-[var(--color-text-dark)]">
-                  <span>{moreOptions ? '▾' : '▸'} Más opciones <span className="text-[var(--color-text)]">(descuento, fecha)</span></span>
-                  {!moreOptions && summary && <span className={notToday ? 'text-amber-700' : 'text-[var(--color-text-dark)]'}>{notToday ? '⚠ ' : ''}{summary}</span>}
-                </button>
-                {moreOptions && (
-                  <div className="grid grid-cols-2 gap-2">
-                    <div><label className="label text-[10px]">Descuento</label><input type="number" value={discount || ''} onChange={e => setDiscount(Number(e.target.value))} className="input py-1 text-sm" placeholder="$0" /></div>
-                    <div><label className="label text-[10px]">Fecha</label>
-                      <DatePicker value={saleDate} onChange={(v) => { setSaleDate(v); setSaleDateTouched(v !== businessToday()) }} />
-                      {notToday && <p className="text-[10px] text-amber-700 mt-0.5">⚠ No es hoy</p>}
-                    </div>
-                  </div>
+              <div className="flex flex-wrap gap-2" data-testid="sale-extras">
+                {discount > 0 && (
+                  <span className={`${tag} bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200`}>
+                    <button type="button" onClick={openDiscount}>Descuento {formatMoney(Math.round(discount * 100))}</button>
+                    <button type="button" onClick={() => setDiscount(0)} aria-label="Quitar descuento" className={x}>✕</button>
+                  </span>
                 )}
-              </>
+                {notToday && (
+                  <span className={`${tag} bg-amber-50 text-amber-800 ring-1 ring-amber-300`}>
+                    <button type="button" onClick={() => setDateModalOpen(true)}>⚠ Fecha {formatDay(saleDate)} (no es hoy)</button>
+                    <button type="button" onClick={resetSaleDate} aria-label="Volver a hoy" className={x}>✕</button>
+                  </span>
+                )}
+              </div>
             )
           })()}
 
@@ -922,31 +941,33 @@ export default function POSPage() {
     </div>
   )
 
-  // Cash session UI (A+B): compact chip when open (keeps product space),
-  // prominent banner only when closed (sales are blocked anyway).
-  // Chip goes inline next to the title; banner is a full-width row.
-  const cashChip = cashSessionsEnabled && cashSessionOpen ? (
-    <button
-      onClick={() => { setCloseReport(null); setCloseCount(''); setCloseCashModal(true) }}
-      title={`Caja abierta · fondo $${Number(currentCashSession.openingFloat).toFixed(0)} — toca para cerrar`}
-      className="flex items-center gap-1 text-xs font-medium bg-green-50 text-green-700 border border-green-200 rounded-full px-2.5 py-1 hover:bg-green-100 transition-colors whitespace-nowrap"
-    >
-      🧰 Caja
+  // Cash session UI: one "Caja" button (style D, 48 px on a phone) that opens the "Caja" panel: cash in, cash out and
+  // close the drawer (red, kept apart at the end). Before, closing was a tap on a green chip that looked like a status.
+  // Opening stays as the banner: with the drawer closed it is the only action and sales are blocked anyway.
+  const cashButton = cashSessionsEnabled && cashSessionOpen ? (
+    <button type="button" onClick={() => setCashSheetOpen(true)} aria-haspopup="dialog" data-testid="cash-sheet-open"
+      title={`Caja abierta · fondo ${formatMoney(Math.round(Number(currentCashSession.openingFloat) * 100))}`}
+      className="inline-flex h-12 lg:h-10 items-center gap-2 rounded-xl bg-[var(--color-surface)] px-3 text-sm font-semibold text-[var(--color-text-dark)] ring-1 ring-[var(--color-border)] hover:bg-gray-100 whitespace-nowrap">
+      <span aria-hidden="true" className="text-lg leading-none">🧰</span>Caja
+      <span className="h-2 w-2 rounded-full bg-green-500" aria-label="abierta" />
     </button>
   ) : null
-
-  // Cash in/out of the drawer (spec Fase 2A). 44 px high; on a phone it gets its own full-width row.
-  const cashMovementBtn = cashSessionsEnabled && cashSessionOpen ? (
-    <button onClick={() => setCashMovementModal(true)} data-testid="cash-movement-open"
-      className="flex items-center justify-center gap-1.5 min-h-[44px] w-full lg:w-auto text-sm font-medium bg-white text-[var(--color-text-dark)] border border-[var(--color-border)] rounded-lg px-3 hover:bg-[var(--color-surface)] transition-colors whitespace-nowrap">
-      💵 Entrada / salida de efectivo
-    </button>
+  const cashOpenedAt = currentCashSession?.openedAt ? new Date(currentCashSession.openedAt).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' }) : null
+  const cashSheet = cashSheetOpen && cashSessionOpen ? (
+    <ActionSheet title="Caja" onClose={() => setCashSheetOpen(false)}
+      subtitle={`Abierta${cashOpenedAt ? ` a las ${cashOpenedAt}` : ''} · fondo ${formatMoney(Math.round(Number(currentCashSession.openingFloat) * 100))}`}
+      rows={[
+        { key: 'in', label: 'Entrada de efectivo', hint: 'Metes dinero al cajón (cambio, fondo extra)', emoji: '💵', tone: 'bg-green-100', onClick: () => setCashMovementModal('in'), testId: 'cash-movement-in' },
+        { key: 'out', label: 'Salida de efectivo', hint: 'Sacas dinero del cajón (compras, retiros)', emoji: '💸', tone: 'bg-amber-100', onClick: () => setCashMovementModal('out'), testId: 'cash-movement-out' },
+        { key: 'close', label: 'Cerrar caja', hint: 'Cuentas el efectivo y terminas el turno', emoji: '🔒', tone: 'bg-red-100', danger: true, testId: 'cash-close-open',
+          onClick: () => { setCloseReport(null); setCloseCount(''); setCloseCashModal(true) } },
+      ]} />
   ) : null
 
   const cashClosedBanner = cashSessionsEnabled && !cashSessionOpen ? (
     <div className="flex items-center justify-between gap-2 text-sm bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 mb-3 flex-shrink-0">
       <span className="text-amber-700 font-medium">🔒 Caja cerrada — ábrela para vender</span>
-      <button onClick={() => { setOpenFloat(''); setOpenCashModal(true) }} className="bg-amber-500 text-white px-3 py-1.5 rounded-md text-xs font-medium hover:bg-amber-600 whitespace-nowrap">Abrir caja</button>
+      <button onClick={() => { setOpenFloat(''); setOpenCashModal(true) }} className="min-h-[44px] bg-amber-500 text-white px-4 rounded-lg text-sm font-semibold hover:bg-amber-600 whitespace-nowrap">Abrir caja</button>
     </div>
   ) : null
 
@@ -964,8 +985,7 @@ export default function POSPage() {
         <div className="flex-1 flex flex-col min-h-0">
           <div className="flex items-center gap-3 mb-4 flex-shrink-0">
             <h1 className="text-2xl font-bold text-[var(--color-text-dark)]">Punto de Venta</h1>
-            {cashChip}
-            {cashMovementBtn}
+            {cashButton}
           </div>
           {cashClosedBanner}
           {productsGrid}
@@ -981,9 +1001,8 @@ export default function POSPage() {
       <div className="lg:hidden flex flex-col h-[calc(100vh-7rem)]">
         <div className="flex items-center gap-2 mb-3 flex-shrink-0">
           <h1 className="text-xl font-bold text-[var(--color-text-dark)]">Punto de Venta</h1>
-          {cashChip}
+          <div className="ml-auto">{cashButton}</div>
         </div>
-        {cashMovementBtn && <div className="mb-3 flex-shrink-0">{cashMovementBtn}</div>}
         {cashClosedBanner}
         {/* Mobile comanda tabs */}
         {comandaTabs}
@@ -1089,7 +1108,39 @@ export default function POSPage() {
         </div>
       )}
 
-      {cashMovementModal && <CashMovementDialog token={token} onClose={() => setCashMovementModal(false)} onDone={(m) => setToast(`💵 ${m}`)} />}
+      {cashSheet}
+      {cashMovementModal && <CashMovementDialog token={token} initialDirection={cashMovementModal} onClose={() => setCashMovementModal(false)} onDone={(m) => setToast(`💵 ${m}`)} />}
+
+      {discountModalOpen && (
+        <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4" onClick={() => setDiscountModalOpen(false)}>
+          <form className="bg-white rounded-xl shadow-xl w-full max-w-sm p-6" onClick={e => e.stopPropagation()}
+            onSubmit={(e) => { e.preventDefault(); const v = Number(discountDraft); setDiscount(Number.isFinite(v) && v > 0 ? v : 0); setDiscountModalOpen(false) }}>
+            <h2 className="text-lg font-bold text-[var(--color-text-dark)] mb-1">💲 Descuento</h2>
+            <p className="text-xs text-[var(--color-text)] mb-4">Monto en pesos que se resta al total de esta venta</p>
+            <input type="number" inputMode="decimal" min="0" step="0.01" value={discountDraft} onChange={e => setDiscountDraft(e.target.value)}
+              className="input w-full text-lg" placeholder="$0" autoFocus data-testid="discount-input" />
+            <div className="flex gap-2 mt-4">
+              {discount > 0 && <button type="button" onClick={() => { setDiscount(0); setDiscountModalOpen(false) }} className="flex-1 min-h-[44px] rounded-lg border border-[var(--color-border)] text-sm font-medium">Quitar</button>}
+              <button type="submit" className="flex-1 min-h-[44px] rounded-lg bg-[var(--color-primary)] text-white text-sm font-medium hover:opacity-90">Aplicar</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {dateModalOpen && (
+        <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4" onClick={() => setDateModalOpen(false)}>
+          <div className="bg-white rounded-xl shadow-xl w-full max-w-sm p-6" onClick={e => e.stopPropagation()}>
+            <h2 className="text-lg font-bold text-[var(--color-text-dark)] mb-1">🗓️ Fecha de la venta</h2>
+            <p className="text-xs text-[var(--color-text)] mb-4">Úsala solo si registras una venta de otro día.{multicomandaEnabled ? ' Solo cambia esta comanda.' : ''}</p>
+            <DatePicker value={saleDate} onChange={(v) => { setSaleDate(v); setSaleDateTouched(v !== businessToday()) }} />
+            {saleDateTouched && saleDate !== businessToday() && <p className="text-xs text-amber-700 mt-2">⚠ No es hoy: la venta se registrará el {formatDay(saleDate)}</p>}
+            <div className="flex gap-2 mt-4">
+              {saleDateTouched && <button type="button" onClick={() => { resetSaleDate(); setDateModalOpen(false) }} className="flex-1 min-h-[44px] rounded-lg border border-[var(--color-border)] text-sm font-medium">Usar hoy</button>}
+              <button type="button" onClick={() => setDateModalOpen(false)} className="flex-1 min-h-[44px] rounded-lg bg-[var(--color-primary)] text-white text-sm font-medium hover:opacity-90">Listo</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Confirmation modal */}
       {confirmAction && (

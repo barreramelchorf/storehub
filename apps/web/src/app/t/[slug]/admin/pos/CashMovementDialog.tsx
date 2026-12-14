@@ -15,10 +15,14 @@ import {
  * The server answers 409 CASH_MOVEMENT_EXCEEDS_EXPECTED (no figures: the close is a blind count) when an exit is bigger
  * than the cash that should be there; the cashier confirms and the same request is sent again with confirmExceeds.
  */
-export function CashMovementDialog({ token, onClose, onDone }: { token: string; onClose: () => void; onDone: (message: string) => void }) {
+export function CashMovementDialog({ token, onClose, onDone, initialDirection = 'out' }: {
+  token: string; onClose: () => void; onDone: (message: string) => void
+  /** Chosen in the "Caja" panel (Entrada / Salida); the cashier can still switch it here. */
+  initialDirection?: CashDirection
+}) {
   const queryClient = useQueryClient()
-  const [direction, setDirection] = useState<CashDirection>('out')
-  const [category, setCategory] = useState<string>(CASH_MOVEMENT_CATEGORIES.out[0])
+  const [direction, setDirection] = useState<CashDirection>(initialDirection)
+  const [category, setCategory] = useState<string>(CASH_MOVEMENT_CATEGORIES[initialDirection][0])
   const [amountText, setAmountText] = useState('')
   const [reason, setReason] = useState('')
   const [error, setError] = useState<string | null>(null)
