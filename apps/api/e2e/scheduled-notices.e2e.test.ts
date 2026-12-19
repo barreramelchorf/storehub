@@ -171,6 +171,11 @@ describe('última visita: sale a la hora configurada, no a la hora de la última
     cardsH.M = await visit('demo', '2030-03-02T03:00:00Z')
     await sql`update loyalty_cards set demo_expires_at = '2031-01-01T00:00:00Z' where id = ${cardsH.M}`
   })
+  // The store is shared by every e2e file: leave no cards behind (other files count the store's cards, e.g. campaigns).
+  afterAll(async () => {
+    const ids = Object.values(cardsH)
+    if (ids.length) await sql`delete from loyalty_cards where id in ${sql(ids)}`
+  })
 
   it('a las 09:00 locales (sendHour 10) no sale aunque ya toque ese día', () => {
     expect(tick('2030-03-08T15:00:00Z').delivered.sent ?? 0).toBe(0)

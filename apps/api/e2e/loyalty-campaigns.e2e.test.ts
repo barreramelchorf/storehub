@@ -23,9 +23,11 @@ async function enroll(tag: string) {
 }
 const installOnIphone = (cardId: string) => sql`insert into apple_pass_registrations (card_id, device_library_id, push_token)
   values (${cardId}, ${'dev-' + crypto.randomUUID()}, ${'tok-' + crypto.randomUUID()})`
+// Same rule as reachableSql() without Google configured: an iPhone registered and not a landing demo card. The store is
+// shared by every e2e file, so a demo card with an iPhone left by another file must not count.
 async function expectedAudience() {
   const [r] = await sql`select count(*)::int as total,
-      (count(*) filter (where exists (select 1 from apple_pass_registrations r where r.card_id = c.id)))::int as reachable
+      (count(*) filter (where c.demo_expires_at is null and exists (select 1 from apple_pass_registrations r where r.card_id = c.id)))::int as reachable
     from loyalty_cards c where c.program_id = ${programId} and c.status = 'active'`
   return r as { total: number; reachable: number }
 }
