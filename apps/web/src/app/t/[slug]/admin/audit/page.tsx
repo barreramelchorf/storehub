@@ -23,7 +23,27 @@ export default function AuditPage() {
         </select>
       } />
 
-      <div className="card overflow-x-auto">
+      {/* Phone: one card per event (the table needs 700 px). The detail opens on demand. */}
+      <div className="space-y-3 md:hidden" data-testid="audit-cards">
+        {data?.map((log: any) => (
+          <div key={log.id} className="card p-4">
+            <div className="flex items-start justify-between gap-2">
+              <span className="rounded bg-gray-100 px-2 py-0.5 text-xs font-medium break-all">{log.eventType}</span>
+              <span className="shrink-0 text-xs text-[var(--color-text)]">{new Date(log.createdAt).toLocaleString()}</span>
+            </div>
+            <p className="mt-2 text-xs text-[var(--color-text)]">{log.entityType}</p>
+            {log.payload && Object.keys(log.payload).length > 0 && (
+              <details className="mt-2">
+                <summary className="min-h-[44px] flex items-center text-sm font-medium text-[var(--color-primary)] cursor-pointer">Ver detalle</summary>
+                <pre className="mt-1 max-h-60 overflow-auto whitespace-pre-wrap break-words rounded bg-[var(--color-surface)] p-2 text-xs">{JSON.stringify(log.payload, null, 2)}</pre>
+              </details>
+            )}
+          </div>
+        ))}
+        {data?.length === 0 && <div className="card p-6 text-center text-[var(--color-text)]">Sin eventos registrados</div>}
+      </div>
+
+      <div className="hidden md:block card overflow-x-auto">
         <table className="w-full text-sm">
           <thead><tr className="border-b border-[var(--color-border)] bg-[var(--color-surface)]"><th className="p-3 text-left table-header">Fecha</th><th className="p-3 table-header">Evento</th><th className="p-3 table-header">Entidad</th><th className="p-3 text-left table-header">Detalle</th></tr></thead>
           <tbody>

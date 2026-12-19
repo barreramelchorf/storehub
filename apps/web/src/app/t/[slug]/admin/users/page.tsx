@@ -119,7 +119,7 @@ export default function UsersPage() {
                 </div>
                 <div className="relative">
                   <input type={showPassword ? 'text' : 'password'} value={form.password} onChange={e => setForm(f => ({ ...f, password: e.target.value }))} className="input pr-10" autoComplete="new-password" {...(!modal.id && { required: true, minLength: 8 })} />
-                  <button type="button" onClick={() => setShowPassword(v => !v)} className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--color-text)] hover:text-[var(--color-text-dark)]">
+                  <button type="button" onClick={() => setShowPassword(v => !v)} aria-label="Mostrar u ocultar contraseña" className="absolute right-0 top-1/2 inline-flex h-11 w-11 -translate-y-1/2 items-center justify-center text-[var(--color-text)] hover:text-[var(--color-text-dark)]">
                     {showPassword ? (
                       <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
                     ) : (

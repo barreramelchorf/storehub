@@ -6,11 +6,39 @@ import { getAuthStore } from '@/lib/store'
 import { useParams } from 'next/navigation'
 import { LogoUploader } from '@/components/LogoUploader'
 import { PageHeader } from '@/components/admin/PageHeader'
+import { Switch } from '@/components/admin/Switch'
+import { StickySaveBar } from '@/components/admin/StickySaveBar'
+import { useUnsavedChangesGuard } from '@/components/admin/useUnsavedChangesGuard'
+
+type SettingsForm = { name: string; primaryColor: string; secondaryColor: string; address: string; phone: string; whatsapp: string; email: string; hours: string; instagram: string; facebook: string; tiktok: string; website: string; metaTitle: string; metaDescription: string; multicomanda: boolean; modifiers: boolean; requireCashAmount: boolean; tipReminder: boolean; cashSessions: boolean; weekStart: number; mercadoPagoAccessToken: string; pointAccessToken: string; pointTerminalId: string }
+
+/** The form as the saved store has it: the page loads it, and compares against it to know if there are unsaved changes. */
+function formFromInfo(info: any): SettingsForm {
+  const c = info.config ?? {}
+  return {
+    name: info.name ?? '',
+    primaryColor: c.branding?.primaryColor ?? '#635BFF',
+    secondaryColor: c.branding?.secondaryColor ?? '#0A2540',
+    address: c.contact?.address ?? '', phone: c.contact?.phone ?? '', whatsapp: c.contact?.whatsapp ?? '', email: c.contact?.email ?? '', hours: c.contact?.hours ?? '',
+    instagram: c.social?.instagram ?? '', facebook: c.social?.facebook ?? '', tiktok: c.social?.tiktok ?? '', website: c.social?.website ?? '',
+    metaTitle: c.meta?.title ?? '', metaDescription: c.meta?.description ?? '',
+    multicomanda: c.modules?.multicomanda ?? false,
+    modifiers: c.modules?.modifiers ?? false,
+    requireCashAmount: c.modules?.requireCashAmount ?? false, tipReminder: c.modules?.tipReminder ?? false,
+    cashSessions: c.modules?.cashSessions ?? false,
+    weekStart: c.weekStart ?? 1,
+    mercadoPagoAccessToken: c.payments?.mercadoPagoAccessToken ?? '',
+    pointAccessToken: c.payments?.pointAccessToken ?? '',
+    pointTerminalId: c.payments?.pointTerminalId ?? '',
+  }
+}
 
 export default function SettingsPage() {
   const params = useParams(); const token = getAuthStore(params.slug as string)(s => s.token)!
   const queryClient = useQueryClient()
-  const [form, setForm] = useState({ name: '', primaryColor: '#635BFF', secondaryColor: '#0A2540', address: '', phone: '', whatsapp: '', email: '', hours: '', instagram: '', facebook: '', tiktok: '', website: '', metaTitle: '', metaDescription: '', multicomanda: false, modifiers: false, requireCashAmount: false, tipReminder: false, cashSessions: false, weekStart: 1, mercadoPagoAccessToken: '', pointAccessToken: '', pointTerminalId: '' })
+  const [form, setForm] = useState<SettingsForm>({ name: '', primaryColor: '#635BFF', secondaryColor: '#0A2540', address: '', phone: '', whatsapp: '', email: '', hours: '', instagram: '', facebook: '', tiktok: '', website: '', metaTitle: '', metaDescription: '', multicomanda: false, modifiers: false, requireCashAmount: false, tipReminder: false, cashSessions: false, weekStart: 1, mercadoPagoAccessToken: '', pointAccessToken: '', pointTerminalId: '' })
+  // JSON of the saved form (set together with `form`, so there is no flash of "unsaved" while loading).
+  const [baseline, setBaseline] = useState<string | null>(null)
 
   // Store logo: the file is stored when picked; it is attached to the store when the page is saved.
   const [logo, setLogo] = useState<string | undefined>(undefined)
@@ -20,26 +48,13 @@ export default function SettingsPage() {
 
   useEffect(() => {
     if (info) {
-      const c = info.config ?? {}
-      setLogo(c.branding?.logoUrl || undefined); setLogoDirty(false)
-      setForm({
-        name: info.name ?? '',
-        primaryColor: c.branding?.primaryColor ?? '#635BFF',
-        secondaryColor: c.branding?.secondaryColor ?? '#0A2540',
-        address: c.contact?.address ?? '', phone: c.contact?.phone ?? '', whatsapp: c.contact?.whatsapp ?? '', email: c.contact?.email ?? '', hours: c.contact?.hours ?? '',
-        instagram: c.social?.instagram ?? '', facebook: c.social?.facebook ?? '', tiktok: c.social?.tiktok ?? '', website: c.social?.website ?? '',
-        metaTitle: c.meta?.title ?? '', metaDescription: c.meta?.description ?? '',
-        multicomanda: c.modules?.multicomanda ?? false,
-        modifiers: c.modules?.modifiers ?? false,
-        requireCashAmount: c.modules?.requireCashAmount ?? false, tipReminder: c.modules?.tipReminder ?? false,
-        cashSessions: c.modules?.cashSessions ?? false,
-        weekStart: c.weekStart ?? 1,
-        mercadoPagoAccessToken: c.payments?.mercadoPagoAccessToken ?? '',
-        pointAccessToken: c.payments?.pointAccessToken ?? '',
-        pointTerminalId: c.payments?.pointTerminalId ?? '',
-      })
+      const f = formFromInfo(info)
+      setLogo(info.config?.branding?.logoUrl || undefined); setLogoDirty(false)
+      setForm(f); setBaseline(JSON.stringify(f))
     }
   }, [info])
+  const dirty = baseline !== null && (JSON.stringify(form) !== baseline || logoDirty)
+  const unsavedGuard = useUnsavedChangesGuard(dirty)
 
   const saveMutation = useMutation({
     mutationFn: () => api('/api/admin/settings', {
@@ -65,9 +80,11 @@ export default function SettingsPage() {
   const save = () => saveMutation.mutate()
 
   return (
-    <div>
-      <PageHeader title="Configuración" actions={<button onClick={save} disabled={saveMutation.isPending} className="btn-primary min-h-[44px] sm:min-h-0 w-full sm:w-auto">{saveMutation.isPending ? 'Guardando...' : 'Guardar cambios'}</button>} />
-      {saveMutation.isSuccess && <p className="text-green-600 text-sm mb-4">✓ Guardado</p>}
+    <div className="pb-28 md:pb-0">
+      {/* On a phone the save button is the fixed bar at the bottom (StickySaveBar); on a computer it stays up here. */}
+      <PageHeader title="Configuración" actions={<button onClick={save} disabled={saveMutation.isPending} className="btn-primary hidden md:block">{saveMutation.isPending ? 'Guardando...' : 'Guardar cambios'}</button>} />
+      {saveMutation.isSuccess && !dirty && <p className="text-green-600 text-sm mb-4 hidden md:block">✓ Guardado</p>}
+      {dirty && <p className="text-amber-700 text-sm mb-4 hidden md:block">● Hay cambios sin guardar</p>}
 
       <div className="space-y-6">
         <div className="card p-5">
@@ -129,43 +146,13 @@ export default function SettingsPage() {
         </div>
 
         <div className="card p-5">
-          <h2 className="text-sm font-semibold text-[var(--color-text-dark)] mb-4">Módulos</h2>
-          <div className="space-y-3">
-            <label className="flex items-center justify-between cursor-pointer">
-              <div>
-                <p className="text-sm font-medium text-[var(--color-text-dark)]">Multicomanda</p>
-                <p className="text-xs text-[var(--color-text)]">Permite manejar múltiples cuentas/mesas simultáneas en el POS</p>
-              </div>
-              <input type="checkbox" checked={form.multicomanda} onChange={e => setForm(f => ({ ...f, multicomanda: e.target.checked }))} className="w-5 h-5 rounded border-[var(--color-border)] text-[var(--color-primary)]" />
-            </label>
-            <label className="flex items-center justify-between cursor-pointer">
-              <div>
-                <p className="text-sm font-medium text-[var(--color-text-dark)]">Modificadores / Extras</p>
-                <p className="text-xs text-[var(--color-text)]">Permite agregar extras o toppings a los productos en el POS</p>
-              </div>
-              <input type="checkbox" checked={form.modifiers} onChange={e => setForm(f => ({ ...f, modifiers: e.target.checked }))} className="w-5 h-5 rounded border-[var(--color-border)] text-[var(--color-primary)]" />
-            </label>
-            <label className="flex items-center justify-between cursor-pointer">
-              <div>
-                <p className="text-sm font-medium text-[var(--color-text-dark)]">Monto obligatorio en efectivo</p>
-                <p className="text-xs text-[var(--color-text)]">Exige ingresar con cuánto paga el cliente antes de cobrar en efectivo</p>
-              </div>
-              <input type="checkbox" checked={form.requireCashAmount} onChange={e => setForm(f => ({ ...f, requireCashAmount: e.target.checked }))} className="w-5 h-5 rounded border-[var(--color-border)] text-[var(--color-primary)]" />
-            </label>
-            <label className="flex items-center justify-between cursor-pointer">
-              <div>
-                <p className="text-sm font-medium text-[var(--color-text-dark)]">Recordatorio de propina</p>
-                <p className="text-xs text-[var(--color-text)]">Pregunta al cajero si desea agregar propina antes de cobrar</p>
-              </div>
-              <input type="checkbox" checked={form.tipReminder} onChange={e => setForm(f => ({ ...f, tipReminder: e.target.checked }))} className="w-5 h-5 rounded border-[var(--color-border)] text-[var(--color-primary)]" />
-            </label>
-            <label className="flex items-center justify-between cursor-pointer">
-              <div>
-                <p className="text-sm font-medium text-[var(--color-text-dark)]">Apertura y cierre de caja</p>
-                <p className="text-xs text-[var(--color-text)]">Exige abrir la caja (con fondo inicial) antes de vender en efectivo y cerrarla contando el efectivo al final del día</p>
-              </div>
-              <input type="checkbox" checked={form.cashSessions} onChange={e => setForm(f => ({ ...f, cashSessions: e.target.checked }))} className="w-5 h-5 rounded border-[var(--color-border)] text-[var(--color-primary)]" />
-            </label>
+          <h2 className="text-sm font-semibold text-[var(--color-text-dark)] mb-2">Módulos</h2>
+          <div className="divide-y divide-[var(--color-border)]">
+            <Switch checked={form.multicomanda} onChange={v => setForm(f => ({ ...f, multicomanda: v }))} label="Multicomanda" hint="Permite manejar múltiples cuentas/mesas simultáneas en el POS" />
+            <Switch checked={form.modifiers} onChange={v => setForm(f => ({ ...f, modifiers: v }))} label="Modificadores / Extras" hint="Permite agregar extras o toppings a los productos en el POS" />
+            <Switch checked={form.requireCashAmount} onChange={v => setForm(f => ({ ...f, requireCashAmount: v }))} label="Monto obligatorio en efectivo" hint="Exige ingresar con cuánto paga el cliente antes de cobrar en efectivo" />
+            <Switch checked={form.tipReminder} onChange={v => setForm(f => ({ ...f, tipReminder: v }))} label="Recordatorio de propina" hint="Pregunta al cajero si desea agregar propina antes de cobrar" />
+            <Switch checked={form.cashSessions} onChange={v => setForm(f => ({ ...f, cashSessions: v }))} label="Apertura y cierre de caja" hint="Exige abrir la caja (con fondo inicial) antes de vender en efectivo y cerrarla contando el efectivo al final del día" />
           </div>
         </div>
 
@@ -190,6 +177,8 @@ export default function SettingsPage() {
           </div>
         </div>
       </div>
+      <StickySaveBar dirty={dirty} saving={saveMutation.isPending} saved={saveMutation.isSuccess} onSave={save} />
+      {unsavedGuard}
     </div>
   )
 }

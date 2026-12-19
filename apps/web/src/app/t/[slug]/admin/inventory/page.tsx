@@ -177,7 +177,7 @@ export default function InventoryPage() {
                       <div className="flex justify-center gap-1">
                         <button onClick={() => openRestock(p)} className="text-xs px-2 py-1 rounded-md bg-blue-50 text-blue-600 hover:bg-blue-100 transition-colors">+Stock</button>
                         <button onClick={() => openEditProduct(p)} className="btn-secondary text-xs px-2 py-1">Editar</button>
-                        <button onClick={() => setConfirmAction({ title: 'Eliminar producto', message: `¿Eliminar ""?`, confirmLabel: 'Eliminar', onConfirm: () => deleteMutation.mutate(p.id) })} className="btn-danger">Eliminar</button>
+                        <button onClick={() => setConfirmAction({ title: 'Eliminar producto', message: `¿Eliminar "${p.name}"?`, confirmLabel: 'Eliminar', onConfirm: () => deleteMutation.mutate(p.id) })} className="btn-danger">Eliminar</button>
                       </div>
                     </td>
                   </tr>
@@ -206,7 +206,7 @@ export default function InventoryPage() {
                 <div className="flex gap-2 mt-3 pt-3 border-t border-[var(--color-border)]">
                   <button onClick={() => openRestock(p)} className="flex-1 min-h-[44px] text-sm rounded-lg bg-blue-50 text-blue-600 font-medium hover:bg-blue-100 transition-colors">+ Reabastecer</button>
                   <button onClick={() => openEditProduct(p)} className="flex-1 min-h-[44px] text-sm rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-[var(--color-text-dark)] font-medium hover:bg-gray-100 transition-colors">Editar</button>
-                  <button onClick={() => setConfirmAction({ title: 'Eliminar producto', message: `¿Eliminar ""?`, confirmLabel: 'Eliminar', onConfirm: () => deleteMutation.mutate(p.id) })} aria-label={`Eliminar ${p.name}`} className="min-h-[44px] min-w-[44px] text-base px-3 rounded-lg bg-red-50 text-red-600 font-medium hover:bg-red-100 transition-colors">🗑️</button>
+                  <button onClick={() => setConfirmAction({ title: 'Eliminar producto', message: `¿Eliminar "${p.name}"?`, confirmLabel: 'Eliminar', onConfirm: () => deleteMutation.mutate(p.id) })} aria-label={`Eliminar ${p.name}`} className="min-h-[44px] min-w-[44px] text-base px-3 rounded-lg bg-red-50 text-red-600 font-medium hover:bg-red-100 transition-colors">🗑️</button>
                 </div>
               </div>
             ))}
@@ -217,7 +217,21 @@ export default function InventoryPage() {
       {tab === 'categories' && (
         <>
           <div className="mb-4"><button onClick={openNewCategory} className="btn-primary">+ Nueva categoría</button></div>
-          <div className="card overflow-x-auto">
+          {/* Phone: one card per category, with 44 px buttons (the table needs 424 px). */}
+          <div className="space-y-3 md:hidden" data-testid="category-cards">
+            {categories?.map((c: any) => (
+              <div key={c.id} className="card p-4">
+                <p className="font-medium text-[var(--color-text-dark)]">{c.name}</p>
+                {c.description && <p className="mt-0.5 text-sm text-[var(--color-text)]">{c.description}</p>}
+                <div className="mt-3 flex gap-2 border-t border-[var(--color-border)] pt-3">
+                  <button onClick={() => setCategoryProductsModal({ categoryId: c.id, categoryName: c.name })} className="flex-1 min-h-[44px] text-sm rounded-lg bg-blue-50 text-blue-600 font-medium hover:bg-blue-100 transition-colors">Productos</button>
+                  <button onClick={() => openEditCategory(c)} className="flex-1 min-h-[44px] text-sm rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-[var(--color-text-dark)] font-medium hover:bg-gray-100 transition-colors">Editar</button>
+                  <button onClick={() => setConfirmAction({ title: 'Eliminar categoría', message: `¿Eliminar "${c.name}"?`, confirmLabel: 'Eliminar', onConfirm: () => catDeleteMutation.mutate(c.id) })} aria-label={`Eliminar ${c.name}`} className="min-h-[44px] min-w-[44px] text-sm px-4 rounded-lg bg-red-50 text-red-600 font-medium hover:bg-red-100 transition-colors">Eliminar</button>
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="hidden md:block card overflow-x-auto">
             <table className="w-full text-sm">
               <thead><tr className="border-b border-[var(--color-border)] bg-[var(--color-surface)]"><th className="p-3 text-left table-header">Categoría</th><th className="p-3 table-header">Descripción</th><th className="p-3 table-header">Acciones</th></tr></thead>
               <tbody>
@@ -229,7 +243,7 @@ export default function InventoryPage() {
                       <div className="flex justify-center gap-1">
                         <button onClick={() => setCategoryProductsModal({ categoryId: c.id, categoryName: c.name })} className="text-xs px-2 py-1 rounded-md bg-blue-50 text-blue-600 hover:bg-blue-100 transition-colors">Productos</button>
                         <button onClick={() => openEditCategory(c)} className="btn-secondary text-xs px-2 py-1">Editar</button>
-                        <button onClick={() => setConfirmAction({ title: 'Eliminar categoría', message: `¿Eliminar ""?`, confirmLabel: 'Eliminar', onConfirm: () => catDeleteMutation.mutate(c.id) })} className="btn-danger">Eliminar</button>
+                        <button onClick={() => setConfirmAction({ title: 'Eliminar categoría', message: `¿Eliminar "${c.name}"?`, confirmLabel: 'Eliminar', onConfirm: () => catDeleteMutation.mutate(c.id) })} className="btn-danger">Eliminar</button>
                       </div>
                     </td>
                   </tr>
