@@ -9,6 +9,7 @@ import { formatMoney } from '@storehub/schemas/money'
 import { shownDifference } from '@storehub/schemas/cash-movements'
 import { CashTabs } from './CashTabs'
 import { MovementCard } from './MovementRows'
+import { PageHeader } from '@/components/admin/PageHeader'
 
 export default function CashSessionsPage() {
   const params = useParams(); const token = getAuthStore(params.slug as string)(s => s.token)!
@@ -49,8 +50,7 @@ export default function CashSessionsPage() {
 
   return (
     <div>
-      <h1 className="text-2xl font-bold text-[var(--color-text-dark)] mb-6">Caja</h1>
-      <CashTabs />
+      <PageHeader title="Caja" actions={<CashTabs />} />
 
       {(!data?.items || data.items.length === 0) && (
         <div className="card p-8 text-center text-[var(--color-text)]">

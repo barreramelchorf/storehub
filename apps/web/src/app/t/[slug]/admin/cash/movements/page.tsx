@@ -11,6 +11,7 @@ import {
 } from '@storehub/schemas/cash-movements'
 import { CashTabs } from '../CashTabs'
 import { MovementCard, when } from '../MovementRows'
+import { PageHeader } from '@/components/admin/PageHeader'
 
 const ALL_CATEGORIES = ['supplies', 'staff_pay', 'services', 'cash_withdrawal', 'extra_float', 'other']
 const PAGE_SIZE = 25
@@ -54,8 +55,7 @@ export default function CashMovementsPage() {
 
   return (
     <div>
-      <h1 className="text-2xl font-bold text-[var(--color-text-dark)] mb-4">Caja</h1>
-      <CashTabs />
+      <PageHeader title="Caja" actions={<CashTabs />} />
 
       <div className="card p-4 mb-4 grid grid-cols-2 md:grid-cols-4 gap-3" data-testid="movement-filters">
         <div><label className="label">Desde</label><input type="date" value={f.from} onChange={e => set('from', e.target.value)} className="input w-full min-h-[40px]" aria-label="Desde" /></div>

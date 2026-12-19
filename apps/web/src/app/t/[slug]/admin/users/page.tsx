@@ -6,6 +6,7 @@ import { getAuthStore } from '@/lib/store'
 import { useParams } from 'next/navigation'
 import { passwordRequirements } from '@storehub/schemas'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
+import { PageHeader } from '@/components/admin/PageHeader'
 
 export default function UsersPage() {
   const params = useParams(); const token = getAuthStore(params.slug as string)(s => s.token)!
@@ -42,10 +43,7 @@ export default function UsersPage() {
 
   return (
     <div>
-      <div className="flex justify-between items-center mb-6">
-        <h1 className="text-2xl font-bold text-[var(--color-text-dark)]">Usuarios</h1>
-        <button onClick={openNew} className="btn-primary">+ Nuevo usuario</button>
-      </div>
+      <PageHeader title="Usuarios" actions={<button onClick={openNew} className="btn-primary min-h-[44px] sm:min-h-0 w-full sm:w-auto">+ Nuevo usuario</button>} />
 
       {/* Desktop table */}
       <div className="hidden md:block card overflow-x-auto">
@@ -87,8 +85,8 @@ export default function UsersPage() {
               </div>
             </div>
             <div className="flex gap-2 mt-3 pt-3 border-t border-[var(--color-border)]">
-              <button onClick={() => openEdit(u)} className="flex-1 text-xs py-2 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-[var(--color-text-dark)] font-medium hover:bg-gray-100 transition-colors">Editar</button>
-              <button onClick={() => (u.active ? setDeactivateTarget(u) : setReactivateTarget(u))} className={`text-xs py-2 px-3 rounded-lg font-medium transition-colors ${u.active ? 'bg-red-50 text-red-600 hover:bg-red-100' : 'bg-green-50 text-green-700 hover:bg-green-100'}`}>{u.active ? 'Desactivar' : 'Reactivar'}</button>
+              <button onClick={() => openEdit(u)} className="flex-1 min-h-[44px] text-sm rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-[var(--color-text-dark)] font-medium hover:bg-gray-100 transition-colors">Editar</button>
+              <button onClick={() => (u.active ? setDeactivateTarget(u) : setReactivateTarget(u))} className={`min-h-[44px] text-sm px-4 rounded-lg font-medium transition-colors ${u.active ? 'bg-red-50 text-red-600 hover:bg-red-100' : 'bg-green-50 text-green-700 hover:bg-green-100'}`}>{u.active ? 'Desactivar' : 'Reactivar'}</button>
             </div>
           </div>
         ))}

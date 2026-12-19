@@ -6,6 +6,7 @@ import { getAuthStore } from '@/lib/store'
 import { useParams } from 'next/navigation'
 import { DatePicker } from '@/components/DatePicker'
 import { PosLoyaltyModal, type PosCard } from '../pos/PosLoyaltyModal'
+import { PageHeader } from '@/components/admin/PageHeader'
 
 export default function SalesPage() {
   const params = useParams(); const token = getAuthStore(params.slug as string)(s => s.token)!
@@ -156,26 +157,23 @@ export default function SalesPage() {
 
   return (
     <div>
-      <div className="flex justify-between items-center mb-6">
-        <h1 className="text-2xl font-bold text-[var(--color-text-dark)]">Ventas</h1>
-        <div className="flex items-center gap-2">
-          <button onClick={() => { setNotesFilter(!notesFilter); setPage(1) }}
-            className={`px-3 py-2 rounded-lg text-xs font-medium transition-colors ${notesFilter ? 'bg-amber-100 text-amber-700' : 'bg-white border border-[var(--color-border)] text-[var(--color-text)]'}`}
+      <PageHeader title="Ventas" actions={<>
+          <button onClick={() => { setNotesFilter(!notesFilter); setPage(1) }} aria-pressed={notesFilter}
+            className={`min-h-[44px] sm:min-h-[40px] px-3 rounded-lg text-sm font-medium whitespace-nowrap transition-colors ${notesFilter ? 'bg-amber-100 text-amber-700' : 'bg-white border border-[var(--color-border)] text-[var(--color-text)]'}`}
             title="Filtrar ventas con notas">
             📝 {notesFilter ? 'Con notas' : 'Notas'}
           </button>
-          <select value={statusFilter} onChange={e => { setStatusFilter(e.target.value); setPage(1) }} className="input w-auto">
+          <select value={statusFilter} onChange={e => { setStatusFilter(e.target.value); setPage(1) }} className="input flex-1 sm:w-auto sm:flex-none" aria-label="Estado de la venta">
             <option value="">Todas</option>
             <option value="approved">Aprobadas</option>
             <option value="pending_approval">Pendientes</option>
             <option value="pending_delete">Eliminación pendiente</option>
             <option value="cancelled">Canceladas</option>
           </select>
-        </div>
-      </div>
+      </>} />
 
       {/* Desktop table */}
-      <div className="hidden md:block card overflow-hidden">
+      <div className="hidden md:block card overflow-x-auto">
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b border-[var(--color-border)] bg-[var(--color-surface)]">
@@ -232,9 +230,9 @@ export default function SalesPage() {
                 <span className={`text-xs px-2 py-0.5 rounded-full ${st.color}`}>{st.label}</span>
               </div>
               <div className="flex gap-2 mt-3 pt-3 border-t border-[var(--color-border)]">
-                <button onClick={() => setSelectedSale(s)} className="flex-1 text-xs py-2 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-[var(--color-text-dark)] font-medium">Ver detalle</button>
+                <button onClick={() => setSelectedSale(s)} className="flex-1 min-h-[44px] text-sm rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-[var(--color-text-dark)] font-medium">Ver detalle</button>
                 {s.status === 'approved' && (
-                  <button onClick={() => setShowDeleteConfirm(s.id)} className="text-xs py-2 px-3 rounded-lg bg-red-50 text-red-600 font-medium">Eliminar</button>
+                  <button onClick={() => setShowDeleteConfirm(s.id)} className="min-h-[44px] text-sm px-4 rounded-lg bg-red-50 text-red-600 font-medium">Eliminar</button>
                 )}
               </div>
             </div>

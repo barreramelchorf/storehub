@@ -5,6 +5,8 @@ import { api } from '@/lib/api'
 import { getAuthStore } from '@/lib/store'
 import { useParams } from 'next/navigation'
 import { DatePicker } from '@/components/DatePicker'
+import { Tabs } from '@/components/admin/Tabs'
+import { PageHeader } from '@/components/admin/PageHeader'
 
 const MONTH_NAMES = ['Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic']
 
@@ -89,14 +91,12 @@ export default function AnalyticsPage() {
 
   return (
     <div>
-      <div className="flex justify-between items-center mb-6">
-        <h1 className="text-2xl font-bold text-[var(--color-text-dark)]">Analytics</h1>
-        <div className="flex gap-2">
-          {[{k:'day',l:'Hoy'},{k:'week',l:'Semana'},{k:'month',l:'Mes'},{k:'year',l:'Año'},{k:'custom',l:'Rango'}].map(p => (
-            <button key={p.k} onClick={() => setPeriod(p.k)} className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${period === p.k ? 'bg-[var(--color-primary)] text-white' : 'bg-white border border-[var(--color-border)] text-[var(--color-text)]'}`}>{p.l}</button>
-          ))}
-        </div>
-      </div>
+      <PageHeader title="Analytics" actions={
+        <Tabs label="Periodo" value={period} onChange={setPeriod} items={[
+          { key: 'day', label: 'Hoy' }, { key: 'week', label: 'Semana' }, { key: 'month', label: 'Mes' },
+          { key: 'year', label: 'Año' }, { key: 'custom', label: 'Rango' },
+        ]} />
+      } />
 
       {/* Custom date range picker */}
       {period === 'custom' && (
@@ -285,8 +285,7 @@ export default function AnalyticsPage() {
               <div className="flex justify-between items-center mb-4">
                 <h2 className="text-sm font-semibold text-[var(--color-text-dark)]">Top productos</h2>
                 <div className="flex gap-1">
-                  <button onClick={() => setTopProductsSort('qty')} className={`text-[10px] px-2 py-1 rounded ${topProductsSort === 'qty' ? 'bg-[var(--color-primary)] text-white' : 'bg-[var(--color-surface)] text-[var(--color-text)]'}`}>Cantidad</button>
-                  <button onClick={() => setTopProductsSort('revenue')} className={`text-[10px] px-2 py-1 rounded ${topProductsSort === 'revenue' ? 'bg-[var(--color-primary)] text-white' : 'bg-[var(--color-surface)] text-[var(--color-text)]'}`}>Ingresos</button>
+                  <Tabs size="sm" label="Ordenar productos por" value={topProductsSort} onChange={setTopProductsSort} items={[{ key: 'qty', label: 'Cantidad' }, { key: 'revenue', label: 'Ingresos' }]} />
                 </div>
               </div>
               <div className="space-y-2">
@@ -533,22 +532,24 @@ function YearlyView({ data, categoryData }: { data: any; categoryData?: any }) {
       {/* Month-by-month bar chart */}
       <div className="card p-5">
         <h2 className="text-sm font-semibold text-[var(--color-text-dark)] mb-4">Ventas por mes</h2>
-        <div className="flex items-end gap-2 h-40">
+        {/* 12 columns in 310 px on a phone: no gaps to spare and no amounts under the bars there (tapping a month shows
+            its detail below); from sm up, as before. */}
+        <div className="flex items-end gap-1 sm:gap-2 h-40">
           {data.monthlyData?.map((m: any) => {
             const barHeight = m.total > 0 ? Math.max((m.total / maxMonthTotal) * 100, 4) : 2
             const isSelected = selectedMonth === m.month
             return (
-              <div key={m.month} className="flex-1 flex flex-col items-center justify-end cursor-pointer" style={{ height: '100%' }}
+              <div key={m.month} className="flex-1 min-w-0 flex flex-col items-center justify-end cursor-pointer" style={{ height: '100%' }}
                 onClick={() => setSelectedMonth(isSelected ? null : m.month)}>
                 <div
                   className={`w-full rounded-t transition-all ${m.total > 0 ? (isSelected ? 'bg-[var(--color-primary)]' : 'bg-[var(--color-primary)] opacity-70 hover:opacity-100') : 'bg-gray-200'}`}
                   style={{ height: `${barHeight}%` }}
                   title={`${MONTH_NAMES[m.month - 1]} — $${Number(m.total).toLocaleString('es-MX')} (${m.count} ventas)`} />
-                <span className={`text-xs mt-2 ${isSelected ? 'font-bold text-[var(--color-primary)]' : 'text-[var(--color-text)]'}`}>
+                <span className={`text-[10px] sm:text-xs mt-2 ${isSelected ? 'font-bold text-[var(--color-primary)]' : 'text-[var(--color-text)]'}`}>
                   {MONTH_NAMES[m.month - 1]}
                 </span>
                 {m.total > 0 && (
-                  <span className="text-[9px] text-[var(--color-text)]">${(m.total / 1000).toFixed(1)}k</span>
+                  <span className="hidden sm:block text-[9px] text-[var(--color-text)]">${(m.total / 1000).toFixed(1)}k</span>
                 )}
               </div>
             )
@@ -671,8 +672,7 @@ function YearlyView({ data, categoryData }: { data: any; categoryData?: any }) {
           <div className="flex justify-between items-center mb-4">
             <h2 className="text-sm font-semibold text-[var(--color-text-dark)]">Top productos del año</h2>
             <div className="flex gap-1">
-              <button onClick={() => setTopYearSort('qty')} className={`text-[10px] px-2 py-1 rounded ${topYearSort === 'qty' ? 'bg-[var(--color-primary)] text-white' : 'bg-[var(--color-surface)] text-[var(--color-text)]'}`}>Cantidad</button>
-              <button onClick={() => setTopYearSort('revenue')} className={`text-[10px] px-2 py-1 rounded ${topYearSort === 'revenue' ? 'bg-[var(--color-primary)] text-white' : 'bg-[var(--color-surface)] text-[var(--color-text)]'}`}>Ingresos</button>
+              <Tabs size="sm" label="Ordenar productos del año por" value={topYearSort} onChange={setTopYearSort} items={[{ key: 'qty', label: 'Cantidad' }, { key: 'revenue', label: 'Ingresos' }]} />
             </div>
           </div>
           <div className="space-y-2">

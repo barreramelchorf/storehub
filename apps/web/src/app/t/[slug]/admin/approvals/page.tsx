@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/lib/api'
 import { getAuthStore } from '@/lib/store'
 import { useParams } from 'next/navigation'
+import { PageHeader } from '@/components/admin/PageHeader'
 
 export default function ApprovalsPage() {
   const params = useParams(); const token = getAuthStore(params.slug as string)(s => s.token)!
@@ -39,7 +40,7 @@ export default function ApprovalsPage() {
 
   return (
     <div>
-      <h1 className="text-2xl font-bold text-[var(--color-text-dark)] mb-6">Aprobaciones</h1>
+      <PageHeader title="Aprobaciones" />
 
       {cardItems.length > 0 && (
         <div className="card p-4 mb-6">
@@ -77,7 +78,7 @@ export default function ApprovalsPage() {
       {/* Desktop table */}
       {allPending.length > 0 && (
         <>
-          <div className="hidden md:block card overflow-hidden">
+          <div className="hidden md:block card overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-[var(--color-border)] bg-[var(--color-surface)]">

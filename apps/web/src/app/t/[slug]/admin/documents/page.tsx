@@ -5,6 +5,7 @@ import { api } from '@/lib/api'
 import { getAuthStore } from '@/lib/store'
 import { useParams } from 'next/navigation'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
+import { PageHeader } from '@/components/admin/PageHeader'
 
 export default function DocumentsPage() {
   const params = useParams(); const token = getAuthStore(params.slug as string)(s => s.token)!
@@ -72,7 +73,7 @@ export default function DocumentsPage() {
 
   return (
     <div>
-      <h1 className="text-2xl font-bold mb-4">Documentos PDF</h1>
+      <PageHeader title="Documentos PDF" />
 
       <div className="bg-white rounded-lg shadow p-4 mb-4">
         <h2 className="font-medium mb-3">Subir PDF</h2>

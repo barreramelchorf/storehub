@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { api } from '@/lib/api'
 import { getAuthStore } from '@/lib/store'
 import { useParams } from 'next/navigation'
+import { PageHeader } from '@/components/admin/PageHeader'
 
 export default function AuditPage() {
   const params = useParams(); const token = getAuthStore(params.slug as string)(s => s.token)!
@@ -15,15 +16,14 @@ export default function AuditPage() {
 
   return (
     <div>
-      <div className="flex justify-between items-center mb-6">
-        <h1 className="text-2xl font-bold text-[var(--color-text-dark)]">Auditoría</h1>
-        <select value={filter} onChange={e => setFilter(e.target.value)} className="input w-auto">
+      <PageHeader title="Auditoría" actions={
+        <select value={filter} onChange={e => setFilter(e.target.value)} className="input w-full sm:w-auto" aria-label="Tipo de evento">
           <option value="">Todos los eventos</option>
           {eventTypes.map(t => <option key={t} value={t}>{t.replace(/_/g, ' ')}</option>)}
         </select>
-      </div>
+      } />
 
-      <div className="card overflow-hidden">
+      <div className="card overflow-x-auto">
         <table className="w-full text-sm">
           <thead><tr className="border-b border-[var(--color-border)] bg-[var(--color-surface)]"><th className="p-3 text-left table-header">Fecha</th><th className="p-3 table-header">Evento</th><th className="p-3 table-header">Entidad</th><th className="p-3 text-left table-header">Detalle</th></tr></thead>
           <tbody>

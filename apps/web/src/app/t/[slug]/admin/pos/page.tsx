@@ -593,16 +593,17 @@ export default function POSPage() {
   const comandaTabs = multicomandaEnabled ? (
     <div className="flex items-center gap-1 overflow-x-auto pb-2 mb-3 border-b border-[var(--color-border)] flex-shrink-0">
       {comandasState.comandas.map(c => (
-        <div key={c.id} className={`flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap cursor-pointer transition-colors ${c.id === comandasState.activeId ? 'bg-[var(--color-primary)] text-white' : 'bg-[var(--color-surface)] border border-[var(--color-border)] text-[var(--color-text)] hover:border-[var(--color-primary)]'}`}>
+        // The whole tab switches comanda (it used to be only the name's text); ✏ and ✕ stop the click.
+        <div key={c.id} onClick={() => { if (editingName !== c.id) switchComanda(c.id) }} className={`flex min-h-[40px] items-center gap-1 px-3 py-1 rounded-lg text-xs font-medium whitespace-nowrap cursor-pointer transition-colors ${c.id === comandasState.activeId ? 'bg-[var(--color-primary)] text-white' : 'bg-[var(--color-surface)] border border-[var(--color-border)] text-[var(--color-text)] hover:border-[var(--color-primary)]'}`}>
           {editingName === c.id ? (
             <input ref={renameRef} defaultValue={c.name} className="bg-transparent border-none outline-none w-20 text-xs"
               onBlur={e => renameComanda(c.id, e.target.value)}
               onKeyDown={e => { if (e.key === 'Enter') renameComanda(c.id, (e.target as HTMLInputElement).value) }} />
           ) : (
             <>
-              <span onClick={() => switchComanda(c.id)}>{c.name}</span>
+              <span>{c.name}</span>
               {c.id === comandasState.activeId && (
-                <button onClick={(e) => { e.stopPropagation(); setEditingName(c.id) }} className="ml-0.5 opacity-60 hover:opacity-100">✏️</button>
+                <button onClick={(e) => { e.stopPropagation(); setEditingName(c.id) }} aria-label="Renombrar comanda" className="-my-1 inline-flex h-8 w-8 items-center justify-center rounded-md opacity-70 hover:opacity-100 hover:bg-white/15">✏️</button>
               )}
             </>
           )}
@@ -620,11 +621,11 @@ export default function POSPage() {
               } else {
                 closeComanda(c.id)
               }
-            }} className={`ml-1 text-xs opacity-50 hover:opacity-100 ${c.id === comandasState.activeId ? 'text-white' : 'text-[var(--color-text)]'}`}>✕</button>
+            }} aria-label={`Cerrar ${c.name}`} className={`-my-1 -mr-2 inline-flex h-8 w-8 items-center justify-center rounded-md text-xs opacity-60 hover:opacity-100 hover:bg-black/5 ${c.id === comandasState.activeId ? 'text-white' : 'text-[var(--color-text)]'}`}>✕</button>
           )}
         </div>
       ))}
-      <button onClick={addComanda} className="px-3 py-1.5 rounded-lg text-xs font-medium border border-dashed border-[var(--color-border)] text-[var(--color-text)] hover:border-[var(--color-primary)] hover:text-[var(--color-primary)] whitespace-nowrap transition-colors">
+      <button onClick={addComanda} className="min-h-[40px] px-3 py-1 rounded-lg text-xs font-medium border border-dashed border-[var(--color-border)] text-[var(--color-text)] hover:border-[var(--color-primary)] hover:text-[var(--color-primary)] whitespace-nowrap transition-colors">
         + Nueva
       </button>
     </div>

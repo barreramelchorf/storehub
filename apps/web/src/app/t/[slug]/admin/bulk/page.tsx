@@ -3,6 +3,7 @@ import { useState, useRef } from 'react'
 import { api } from '@/lib/api'
 import { getAuthStore } from '@/lib/store'
 import { useParams } from 'next/navigation'
+import { PageHeader } from '@/components/admin/PageHeader'
 
 interface PreviewData {
   mode: 'preview'
@@ -116,13 +117,12 @@ export default function BulkImportPage() {
 
   return (
     <div>
-      <div className="flex justify-between items-center mb-6">
-        <h1 className="text-2xl font-bold text-[var(--color-text-dark)]">Carga masiva de productos</h1>
+      <PageHeader title="Carga masiva de productos" actions={
         <button onClick={handleDownloadTemplate}
-          className="px-4 py-2 text-sm border border-[var(--color-border)] rounded-lg text-[var(--color-text)] hover:bg-gray-50 transition-colors">
+          className="min-h-[44px] sm:min-h-[40px] w-full sm:w-auto px-4 text-sm border border-[var(--color-border)] rounded-lg text-[var(--color-text)] hover:bg-gray-50 transition-colors">
           📥 Descargar template
         </button>
-      </div>
+      } />
 
       {/* Instructions */}
       <div className="card p-5 mb-6">

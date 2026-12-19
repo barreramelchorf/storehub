@@ -5,6 +5,7 @@ import { api } from '@/lib/api'
 import { getAuthStore } from '@/lib/store'
 import { useParams } from 'next/navigation'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
+import { PageHeader } from '@/components/admin/PageHeader'
 
 const DAY_NAMES = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb']
 
@@ -46,10 +47,7 @@ export default function CampaignsPage() {
 
   return (
     <div>
-      <div className="flex justify-between items-center mb-6">
-        <h1 className="text-2xl font-bold text-[var(--color-text-dark)]">Campañas</h1>
-        <button onClick={() => setForm({ ...emptyCampaign })} className="btn-primary">+ Nueva campaña</button>
-      </div>
+      <PageHeader title="Campañas" actions={<button onClick={() => setForm({ ...emptyCampaign })} className="btn-primary min-h-[44px] sm:min-h-0 w-full sm:w-auto">+ Nueva campaña</button>} />
 
       {campaignsList?.length > 0 ? (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

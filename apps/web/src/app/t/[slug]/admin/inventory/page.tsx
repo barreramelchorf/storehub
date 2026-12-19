@@ -9,6 +9,8 @@ import { AssignModal } from '@/components/AssignModal'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 
 import Link from 'next/link'
+import { Tabs } from '@/components/admin/Tabs'
+import { PageHeader } from '@/components/admin/PageHeader'
 
 export default function InventoryPage() {
   const params = useParams(); const token = getAuthStore(params.slug as string)(s => s.token)!
@@ -128,14 +130,13 @@ export default function InventoryPage() {
 
   return (
     <div>
-      <div className="flex justify-between items-center mb-6">
-        <h1 className="text-2xl font-bold text-[var(--color-text-dark)]">Inventario</h1>
-        <div className="flex gap-2">
-          <button onClick={() => setTab('products')} className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${tab === 'products' ? 'bg-[var(--color-primary)] text-white' : 'bg-white border border-[var(--color-border)] text-[var(--color-text)]'}`}>Productos</button>
-          <button onClick={() => setTab('categories')} className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${tab === 'categories' ? 'bg-[var(--color-primary)] text-white' : 'bg-white border border-[var(--color-border)] text-[var(--color-text)]'}`}>Categorías</button>
-          {modifiersEnabled && <button onClick={() => setTab('modifiers')} className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${tab === 'modifiers' ? 'bg-[var(--color-primary)] text-white' : 'bg-white border border-[var(--color-border)] text-[var(--color-text)]'}`}>Modificadores</button>}
-        </div>
-      </div>
+      <PageHeader title="Inventario" actions={
+        <Tabs label="Vista del inventario" value={tab} onChange={setTab} items={[
+          { key: 'products', label: 'Productos' },
+          { key: 'categories', label: 'Categorías' },
+          ...(modifiersEnabled ? [{ key: 'modifiers' as const, label: 'Modificadores' }] : []),
+        ]} />
+      } />
 
       {tab === 'products' && (
         <>
@@ -156,7 +157,7 @@ export default function InventoryPage() {
           </div>
 
           {/* Desktop table */}
-          <div className="hidden md:block card overflow-hidden">
+          <div className="hidden md:block card overflow-x-auto">
             <table className="w-full text-sm">
               <thead><tr className="border-b border-[var(--color-border)] bg-[var(--color-surface)]"><th className="p-3 text-left table-header">Producto</th><th className="p-3 table-header">Categoría</th><th className="p-3 table-header">Precio</th><th className="p-3 table-header">Stock</th><th className="p-3 table-header">Estado</th><th className="p-3 table-header">Acciones</th></tr></thead>
               <tbody>
@@ -203,9 +204,9 @@ export default function InventoryPage() {
                   </div>
                 </div>
                 <div className="flex gap-2 mt-3 pt-3 border-t border-[var(--color-border)]">
-                  <button onClick={() => openRestock(p)} className="flex-1 text-xs py-2 rounded-lg bg-blue-50 text-blue-600 font-medium hover:bg-blue-100 transition-colors">+ Reabastecer</button>
-                  <button onClick={() => openEditProduct(p)} className="flex-1 text-xs py-2 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-[var(--color-text-dark)] font-medium hover:bg-gray-100 transition-colors">Editar</button>
-                  <button onClick={() => setConfirmAction({ title: 'Eliminar producto', message: `¿Eliminar ""?`, confirmLabel: 'Eliminar', onConfirm: () => deleteMutation.mutate(p.id) })} className="text-xs py-2 px-3 rounded-lg bg-red-50 text-red-600 font-medium hover:bg-red-100 transition-colors">🗑️</button>
+                  <button onClick={() => openRestock(p)} className="flex-1 min-h-[44px] text-sm rounded-lg bg-blue-50 text-blue-600 font-medium hover:bg-blue-100 transition-colors">+ Reabastecer</button>
+                  <button onClick={() => openEditProduct(p)} className="flex-1 min-h-[44px] text-sm rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] text-[var(--color-text-dark)] font-medium hover:bg-gray-100 transition-colors">Editar</button>
+                  <button onClick={() => setConfirmAction({ title: 'Eliminar producto', message: `¿Eliminar ""?`, confirmLabel: 'Eliminar', onConfirm: () => deleteMutation.mutate(p.id) })} aria-label={`Eliminar ${p.name}`} className="min-h-[44px] min-w-[44px] text-base px-3 rounded-lg bg-red-50 text-red-600 font-medium hover:bg-red-100 transition-colors">🗑️</button>
                 </div>
               </div>
             ))}
@@ -216,7 +217,7 @@ export default function InventoryPage() {
       {tab === 'categories' && (
         <>
           <div className="mb-4"><button onClick={openNewCategory} className="btn-primary">+ Nueva categoría</button></div>
-          <div className="card overflow-hidden">
+          <div className="card overflow-x-auto">
             <table className="w-full text-sm">
               <thead><tr className="border-b border-[var(--color-border)] bg-[var(--color-surface)]"><th className="p-3 text-left table-header">Categoría</th><th className="p-3 table-header">Descripción</th><th className="p-3 table-header">Acciones</th></tr></thead>
               <tbody>
@@ -255,7 +256,7 @@ export default function InventoryPage() {
                   <div className="flex justify-between items-center mb-3">
                     <h3 className="text-sm font-semibold text-[var(--color-text-dark)]">{g.name}</h3>
                     <div className="flex gap-1">
-                      <button onClick={() => setModifierModalForm({ type: 'rename', groupId: g.id, groupName: g.name, name: g.name, price: '' })} className="btn-secondary text-xs px-2 py-1">Renombrar</button>
+                      <button onClick={() => setModifierModalForm({ type: 'rename', groupId: g.id, groupName: g.name, name: g.name, price: '' })} className="btn-secondary text-xs px-3 min-h-[40px]">Renombrar</button>
                       <button onClick={() => setConfirmAction({
                         title: 'Eliminar grupo',
                         message: `¿Eliminar el grupo "${g.name}" y todas sus opciones?`,
@@ -264,7 +265,7 @@ export default function InventoryPage() {
                           await api(`/api/admin/modifiers/${g.id}`, { method: 'DELETE', token })
                           queryClient.invalidateQueries({ queryKey: ['modifiers'] })
                         },
-                      })} className="text-xs px-2 py-1 rounded-md bg-red-50 text-red-600 hover:bg-red-100">Eliminar</button>
+                      })} className="text-xs px-3 min-h-[40px] rounded-md bg-red-50 text-red-600 hover:bg-red-100">Eliminar</button>
                     </div>
                   </div>
 
@@ -283,12 +284,12 @@ export default function InventoryPage() {
                               await api(`/api/admin/modifiers/options/${opt.id}`, { method: 'DELETE', token })
                               queryClient.invalidateQueries({ queryKey: ['modifiers'] })
                             },
-                          })} className="text-xs text-red-500 hover:text-red-700">✕</button>
+                          })} aria-label="Quitar opción" className="-my-2 -mr-2 inline-flex h-10 w-10 items-center justify-center rounded-md text-sm text-red-500 hover:bg-red-50 hover:text-red-700">✕</button>
                         </div>
                       </div>
                     ))}
                   </div>
-                  <button onClick={() => setModifierModalForm({ type: 'option', groupId: g.id, name: '', price: '' })} className="text-xs text-[var(--color-primary)] hover:underline">+ Agregar opción</button>
+                  <button onClick={() => setModifierModalForm({ type: 'option', groupId: g.id, name: '', price: '' })} className="min-h-[40px] text-sm text-[var(--color-primary)] hover:underline">+ Agregar opción</button>
 
                   {/* Assignments */}
                   <div className="mt-4 pt-3 border-t border-[var(--color-border)]">
@@ -312,11 +313,11 @@ export default function InventoryPage() {
                       <button onClick={() => {
                         const assignedCatIds = (g.categoryLinks ?? []).map((l: any) => l.categoryId)
                         setAssignModal({ groupId: g.id, type: 'categories', assignedIds: assignedCatIds })
-                      }} className="text-xs px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[var(--color-text)] hover:bg-[var(--color-surface)]">Categorías</button>
+                      }} className="text-xs px-3 min-h-[40px] rounded-lg border border-[var(--color-border)] text-[var(--color-text)] hover:bg-[var(--color-surface)]">Categorías</button>
                       <button onClick={() => {
                         const assignedProductIds = g.productLinks?.map((l: any) => l.productId) ?? []
                         setAssignModal({ groupId: g.id, type: 'products', assignedIds: assignedProductIds })
-                      }} className="text-xs px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[var(--color-text)] hover:bg-[var(--color-surface)]">Productos</button>
+                      }} className="text-xs px-3 min-h-[40px] rounded-lg border border-[var(--color-border)] text-[var(--color-text)] hover:bg-[var(--color-surface)]">Productos</button>
                     </div>
                   </div>
                 </div>

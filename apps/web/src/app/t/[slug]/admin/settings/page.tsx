@@ -5,6 +5,7 @@ import { api } from '@/lib/api'
 import { getAuthStore } from '@/lib/store'
 import { useParams } from 'next/navigation'
 import { LogoUploader } from '@/components/LogoUploader'
+import { PageHeader } from '@/components/admin/PageHeader'
 
 export default function SettingsPage() {
   const params = useParams(); const token = getAuthStore(params.slug as string)(s => s.token)!
@@ -65,10 +66,7 @@ export default function SettingsPage() {
 
   return (
     <div>
-      <div className="flex justify-between items-center mb-6">
-        <h1 className="text-2xl font-bold text-[var(--color-text-dark)]">Configuración</h1>
-        <button onClick={save} disabled={saveMutation.isPending} className="btn-primary">{saveMutation.isPending ? 'Guardando...' : 'Guardar cambios'}</button>
-      </div>
+      <PageHeader title="Configuración" actions={<button onClick={save} disabled={saveMutation.isPending} className="btn-primary min-h-[44px] sm:min-h-0 w-full sm:w-auto">{saveMutation.isPending ? 'Guardando...' : 'Guardar cambios'}</button>} />
       {saveMutation.isSuccess && <p className="text-green-600 text-sm mb-4">✓ Guardado</p>}
 
       <div className="space-y-6">

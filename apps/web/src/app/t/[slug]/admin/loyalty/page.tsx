@@ -19,6 +19,8 @@ import { formatMoney, parseMoneyToCents, parsePercentToBp, formatPercentBp, cash
 import { normalizeMxPhone, normalizeMemberCode, MAX_STAMPS, DEFAULT_STAMP_COLORS, STAMP_ICONS, DEFAULT_STAMP_ICON, getStampIcon,
   resolveNotifications, resolveNoticeSendHour, DEFAULT_NOTICE_SEND_HOUR, renderNotification, NOTIFICATION_VARIABLES, NOTIFICATION_MESSAGE_MAX,
   type LoyaltyNotifications, type NotificationContext } from '@storehub/schemas'
+import { PageHeader } from '@/components/admin/PageHeader'
+import { Tabs } from '@/components/admin/Tabs'
 
 type Tab = 'program' | 'cards' | 'scanner' | 'campaigns'
 
@@ -51,16 +53,9 @@ export default function LoyaltyAdminPage() {
 
   return (
     <div className={current === 'program' ? 'max-w-5xl' : 'max-w-3xl'}>
-      <h1 className="text-2xl font-bold text-gray-800 mb-1">Lealtad</h1>
-      <p className="text-gray-500 mb-6">Programa de tarjetas en Apple Wallet y Google Wallet.</p>
-
-      <div className="flex gap-1 border-b border-gray-200 mb-6 overflow-x-auto overflow-y-hidden">
-        {tabs.map(t => (
-          <button key={t.key} onClick={() => setTab(t.key)}
-            className={`px-4 py-2 text-sm font-medium whitespace-nowrap border-b-2 -mb-px transition-colors ${current === t.key ? 'border-gray-900 text-gray-900' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>
-            <span className="mr-1.5">{t.icon}</span>{t.label}
-          </button>
-        ))}
+      <PageHeader title="Lealtad" subtitle="Programa de tarjetas en Apple Wallet y Google Wallet." />
+      <div className="mb-6">
+        <Tabs label="Sección de lealtad" value={current} onChange={setTab} items={tabs} />
       </div>
 
       {current === 'scanner' && <ScannerTab token={token} />}

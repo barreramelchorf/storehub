@@ -205,7 +205,8 @@ export default function TenantAdminLayout({ children }: { children: React.ReactN
         </Link>
       )}
       <div className="fixed top-0 left-0 right-0 h-14 bg-[var(--color-secondary)] flex items-center px-4 z-40 md:hidden">
-        <button onClick={() => setMenuOpen(!menuOpen)} className="text-white text-2xl">☰</button>
+        <button onClick={() => setMenuOpen(!menuOpen)} aria-label={menuOpen ? 'Cerrar menú' : 'Abrir menú'} aria-expanded={menuOpen}
+          className="-ml-2 inline-flex h-11 w-11 items-center justify-center rounded-lg text-2xl text-white hover:bg-white/10">☰</button>
         <span className="text-white font-bold ml-3">{tenantName}</span>
       </div>
       {menuOpen && <div className="fixed inset-0 bg-black/40 z-40 md:hidden" onClick={() => setMenuOpen(false)} />}
