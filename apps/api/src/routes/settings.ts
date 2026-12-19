@@ -6,6 +6,7 @@ import { requirePermission } from '../middleware/permissions.js'
 import { managedLogoProblem } from '../lib/branding/logo-store.js'
 import { onStoreLogoChanged, pruneLogosSafely } from '../lib/branding/logo-events.js'
 import { parseManagedLogoUrl, logoFileUrl } from '../lib/branding/logo-image.js'
+import { mergeStoreModules } from '../lib/store-modules.js'
 
 export async function settingsRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate)
@@ -51,7 +52,9 @@ export async function settingsRoutes(app: FastifyInstance) {
           nextLogo = logoFileUrl(m.tenantId, m.hash, 'master')
         }
         const { logoUrl: _ignored, ...branding } = (config.branding ?? {}) as Record<string, unknown>
-        updates.config = { ...config, ...(Object.keys(branding).length > 0 || nextLogo ? { branding: { ...branding, ...(nextLogo ? { logoUrl: nextLogo } : {}) } } : {}) }
+        // `modules` is merged against the stored value: plan keys (loyalty*, pos, ...) are never taken from the browser.
+        const modules = mergeStoreModules((current?.config as any)?.modules, config.modules)
+        updates.config = { ...config, modules, ...(Object.keys(branding).length > 0 || nextLogo ? { branding: { ...branding, ...(nextLogo ? { logoUrl: nextLogo } : {}) } } : {}) }
         const logoChanged = (nextLogo ?? '') !== (currentLogo ?? '')
         if (logoChanged) {
           await tx.insert(auditLog).values({

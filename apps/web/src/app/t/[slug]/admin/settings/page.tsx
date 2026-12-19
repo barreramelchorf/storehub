@@ -68,7 +68,7 @@ export default function SettingsPage() {
           social: { instagram: form.instagram, facebook: form.facebook, tiktok: form.tiktok, website: form.website },
           meta: { title: form.metaTitle, description: form.metaDescription },
           weekStart: form.weekStart,
-          modules: { ...info?.config?.modules, pos: true, inventory: true, analytics: true, multicomanda: form.multicomanda, modifiers: form.modifiers, requireCashAmount: form.requireCashAmount, tipReminder: form.tipReminder, cashSessions: form.cashSessions },
+          modules: { multicomanda: form.multicomanda, modifiers: form.modifiers, requireCashAmount: form.requireCashAmount, tipReminder: form.tipReminder, cashSessions: form.cashSessions },
           payments: { mercadoPagoAccessToken: form.mercadoPagoAccessToken || undefined, pointAccessToken: form.pointAccessToken || undefined, pointTerminalId: form.pointTerminalId || undefined },
         },
       }),
