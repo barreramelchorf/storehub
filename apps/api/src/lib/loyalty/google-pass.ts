@@ -199,6 +199,10 @@ export function buildObjectPayload(
     // use the short member code so it reads like a card number, not a UUID.
     barcode: { type: 'QR_CODE', value: data.memberCode, alternateText: data.memberCode },
     ...(heroImage ? { heroImage } : {}),
+    // "Cerca del local" (Google's Nearby notification; Google picks the text and the distance). A program with a location
+    // but a card that does not carry it sends null so a PATCH clears what an earlier update set (same as `messages: null`).
+    // Programs that never set a location send nothing: their PATCHes stay exactly as before.
+    ...(data.nearby ? { merchantLocations: data.nearby.location ? [{ latitude: data.nearby.location.latitude, longitude: data.nearby.location.longitude }] : null } : {}),
     ...(textModulesData.length > 0 ? { textModulesData } : {}),
     ...(data.redacted ? { messages: null } : messages.length > 0 ? { messages } : {}),
   }
@@ -396,7 +400,9 @@ export async function buildGoogleSaveUrl(data: PassData, programId: string): Pro
   const obj = buildObjectPayload(data, cfg.issuerId, programId, await resolveObjectImages(data))
   const getRes = await apiRequest('GET', `/loyaltyObject/${obj.id}`, token)
   if (getRes.status === 404) {
-    await failIfNotOk(await apiRequest('POST', '/loyaltyObject', token, obj), 'crear objeto')
+    // A new object has nothing to clear: no null `merchantLocations` on create.
+    const { merchantLocations, ...rest } = obj as typeof obj & { merchantLocations?: unknown }
+    await failIfNotOk(await apiRequest('POST', '/loyaltyObject', token, merchantLocations ? obj : rest), 'crear objeto')
   } else {
     await failIfNotOk(getRes, 'consultar objeto')
   }

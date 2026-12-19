@@ -1,6 +1,7 @@
 export * from './loyalty-stamps'
 export * from './stamp-icons'
 export * from './loyalty-notifications'
+export * from './loyalty-nearby'
 export * from './loyalty-card-types'
 export * from './money'
 export * from './cash-movements'

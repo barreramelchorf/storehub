@@ -4,7 +4,7 @@
  * deals with platform-specific field names.
  */
 
-import type { CardType } from '@storehub/schemas'
+import type { CardType, NearbyPassData } from '@storehub/schemas'
 
 export interface PassBranding {
   logoUrl?: string
@@ -78,6 +78,12 @@ export interface PassData {
    * because Google keeps the object (accountName, messages) and the phone keeps the pass until the visitor removes it.
    */
   redacted?: boolean
+  /**
+   * "Cerca del local" (see @storehub/schemas loyalty-nearby.ts). Absent = the program never set a location: the pass is built
+   * exactly as before. Present with `location: null` = the program has a location but this card does not carry it (feature
+   * off or card not eligible): Google gets an explicit clear, Apple just leaves `locations` out.
+   */
+  nearby?: NearbyPassData
   branding: PassBranding
 }
 

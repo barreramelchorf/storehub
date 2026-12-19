@@ -121,6 +121,13 @@ export async function buildApplePass(data: PassData): Promise<Buffer> {
 
   pass.type = 'storeCard'
 
+  // "Cerca del local": the store point + a short text, shown by Wallet as a silent lock-screen suggestion. `locations` and
+  // `relevantText` are not fields: they carry no changeMessage, so adding, changing or removing them never notifies
+  // (checked in __tests__/nearby-silent-reissue.test.ts). No maxDistance: Apple's default small radius is used.
+  if (data.nearby?.location) {
+    pass.setLocations({ latitude: data.nearby.location.latitude, longitude: data.nearby.location.longitude, relevantText: data.nearby.location.text })
+  }
+
   // One rule for every card: progress toward the next prize + prizes waiting.
   // Notifications (changeMessage fires on ANY value change, up or down) are attached only
   // to the field that matters for the last movement: a scan that earned a prize announces

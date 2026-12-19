@@ -25,7 +25,7 @@ import { checkSearchLock, recordSeenCards } from '../lib/loyalty/search-guard.js
 import { SEARCH_LIMIT } from '../lib/rate-limits.js'
 import crypto from 'node:crypto'
 import { HANDOFF_TTL_MS, handoffStatus, handoffBlockedReason } from '../lib/loyalty/card-handoff.js'
-import { handoffNeedsManager, loyaltyProgramSchema, loyaltyScanSchema, loyaltyRedeemSchema, loyaltyAdjustSchema, loyaltyCampaignSchema, normalizeMxPhone, normalizeMemberCode, cardTypeOf, isMoneyType, giftConfigOf, cashbackConfigOf, balanceExpiryMonthsOf, couponConfigOf, couponState, discountConfigOf, discountExpired, discountText, loyaltyVoidSchema, formatMoney, loyaltyAddonsOf, programCreationProblem, programTakesNew, cardTypeAllowed, CARD_TYPES_ADDON_REACTIVATE, CARD_TYPES_ADDON_REQUIRED } from '@storehub/schemas'
+import { handoffNeedsManager, loyaltyProgramSchema, loyaltyScanSchema, loyaltyRedeemSchema, loyaltyAdjustSchema, loyaltyCampaignSchema, normalizeMxPhone, normalizeMemberCode, cardTypeOf, isMoneyType, giftConfigOf, cashbackConfigOf, balanceExpiryMonthsOf, couponConfigOf, couponState, discountConfigOf, discountExpired, discountText, loyaltyVoidSchema, formatMoney, loyaltyAddonsOf, programCreationProblem, programTakesNew, cardTypeAllowed, CARD_TYPES_ADDON_REACTIVATE, CARD_TYPES_ADDON_REQUIRED, resolveNearby, nearbyLocationBodySchema, roundCoordinate, type NearbyLocation } from '@storehub/schemas'
 import { adjustBalance, expireIfDue } from '../lib/loyalty/movements.js'
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission } from '../middleware/permissions.js'
@@ -37,6 +37,7 @@ import { installView } from '../lib/loyalty/install-state.js'
 import { scanCardView } from '../lib/loyalty/card-view.js'
 import { resolveProgramType } from '../lib/loyalty/program-type.js'
 import { expiryRuleTightened } from '../lib/loyalty/balance-expiry.js'
+import { mergeNearby, nearbyPassChanged } from '../lib/loyalty/nearby-store.js'
 
 /** Whether a program edit changes what the customer sees on the pass. */
 function passLookChanged(
@@ -68,6 +69,21 @@ async function expiryChangeRefusal(program: { id: string; cardType: string; type
     needsExpiryConfirmation: true, code: 'EXPIRY_CONFIRMATION',
     error: 'Tus clientes ya tienen saldo en este programa. Activar o acortar el vencimiento sin avisarles con al menos 1 mes de anticipación podría infringir leyes de protección al consumidor. El aviso y las fechas son responsabilidad de tu negocio, no de StoreHub.',
   }
+}
+
+/** The store's confirmed "Cerca del local" point, from any of its programs (they all carry the same one). */
+async function storeNearbyLocation(tenantId: string): Promise<NearbyLocation | null> {
+  const rows = await db.select({ notifications: loyaltyPrograms.notifications }).from(loyaltyPrograms).where(eq(loyaltyPrograms.tenantId, tenantId)).orderBy(loyaltyPrograms.createdAt)
+  for (const r of rows) { const l = resolveNearby(r.notifications).location; if (l) return l }
+  return null
+}
+
+/** `notifications` to store on a program save: the form's values with `nearby` merged by the server rules. */
+function notificationsToStore(incoming: Record<string, any>, stored: unknown, cardType: string | null | undefined, inherited: NearbyLocation | null) {
+  const { nearby: incomingNearby, ...rest } = incoming
+  const merged = mergeNearby(stored, incomingNearby, cardType, inherited)
+  if (!merged.ok) return merged
+  return { ok: true as const, notifications: { ...rest, ...(merged.nearby ? { nearby: merged.nearby } : {}) } }
 }
 
 /** What the scanner shows about the prize: description and how many are ready to redeem. */
@@ -114,6 +130,8 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
     // `loyaltyMultiProgram`. Editing an existing program is always allowed (PUT); only creating is gated.
     // The tenant row is locked while counting and inserting: two creations at the same time (double click, two tabs)
     // cannot both pass the count.
+    const nearbyOut = notificationsToStore(data.notifications, null, type.cardType, await storeNearbyLocation(request.tenant.id))
+    if (!nearbyOut.ok) return reply.code(400).send({ error: nearbyOut.error })
     const addons = loyaltyAddonsOf(request.tenant.config)
     const outcome = await db.transaction(async (tx) => {
       await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, request.tenant.id)).for('update')
@@ -132,7 +150,7 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
         rewardThreshold: type.rewardThreshold,
         rewardDescription: type.rewardDescription,
         branding: data.branding,
-        notifications: data.notifications,
+        notifications: nearbyOut.notifications,
         cardType: type.cardType,
         typeConfig: type.typeConfig,
       }).returning()
@@ -164,6 +182,8 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
     if (reactivationRefused(before, data.active, request.tenant.config)) return reply.code(409).send({ error: CARD_TYPES_ADDON_REACTIVATE })
     const expiryRefusal = await expiryChangeRefusal(before, type.typeConfig, data.confirmExpiryChange)
     if (expiryRefusal) return reply.code(409).send(expiryRefusal)
+    const nearbyOut = notificationsToStore(data.notifications, before.notifications, before.cardType, null)
+    if (!nearbyOut.ok) return reply.code(400).send({ error: nearbyOut.error })
     const [updated] = await db.update(loyaltyPrograms).set({
       name: data.name,
       active: data.active,
@@ -173,14 +193,68 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
       rewardThreshold: type.rewardThreshold,
       rewardDescription: type.rewardDescription,
       branding: data.branding,
-      notifications: data.notifications,
+      notifications: nearbyOut.notifications,
       typeConfig: type.typeConfig,
     }).where(and(eq(loyaltyPrograms.id, id), eq(loyaltyPrograms.tenantId, request.tenant.id))).returning()
     if (!updated) return reply.code(404).send({ error: 'Programa no encontrado' })
     void syncGoogleClassSafely(updated.id, request.log)
     pruneLogosSafely(request.tenant.id, request.log)
-    if (passLookChanged(before, updated)) pushDispatcher.refreshProgram(updated.id).catch((err) => request.log.error({ err }, 'no se pudo encolar el reenvío de tarjetas'))
+    if (passLookChanged(before, updated) || nearbyPassChanged(before.notifications, updated.notifications)) pushDispatcher.refreshProgram(updated.id).catch((err) => request.log.error({ err }, 'no se pudo encolar el reenvío de tarjetas'))
     return updated
+  })
+
+  // ─── "Cerca del local": the store's point (one per store, copied to each of its programs) ──────────────────────
+  // Its own endpoint, not PUT /api/admin/settings: that one replaces `config` with the fields of its form and would erase a
+  // key it does not know. The point lives in each program's `notifications.nearby.location` (see loyalty-nearby.ts).
+  const addressOf = (config: unknown): string | null => {
+    const a = (config as { contact?: { address?: unknown } } | null | undefined)?.contact?.address
+    return typeof a === 'string' && a.trim() ? a.trim().slice(0, 300) : null
+  }
+
+  app.get('/api/admin/loyalty/location', { preHandler: requirePermission('loyalty.manage') }, async (request) => {
+    const location = await storeNearbyLocation(request.tenant.id)
+    const currentAddress = addressOf(request.tenant.config)
+    return {
+      location,
+      // The address text changed after the owner confirmed the point: ask to check it (nothing is switched off by itself).
+      addressChanged: !!location && (location.address ?? null) !== currentAddress,
+    }
+  })
+
+  app.put('/api/admin/loyalty/location', { preHandler: requirePermission('loyalty.manage') }, async (request, reply) => {
+    const parsed = nearbyLocationBodySchema.safeParse(request.body)
+    if (!parsed.success) return reply.code(400).send({ error: parsed.error.errors[0]?.message ?? 'Datos inválidos' })
+    const location: NearbyLocation = {
+      lat: roundCoordinate(parsed.data.lat), lng: roundCoordinate(parsed.data.lng),
+      confirmedAt: new Date().toISOString(), address: addressOf(request.tenant.config),
+    }
+    // One statement for every program of the store: jsonb_set only touches `nearby.location`, so enabled / text / the other
+    // notices of each program are not read back and written over (no lost update against a program save).
+    const rows = await db.transaction(async (tx) => {
+      const updated = await tx.execute(sql`
+        update loyalty_programs
+           set notifications = jsonb_set(
+             coalesce(notifications, '{}'::jsonb), '{nearby}',
+             (case when jsonb_typeof(notifications->'nearby') = 'object' then notifications->'nearby' else '{}'::jsonb end)
+               || jsonb_build_object('location', jsonb_build_object('lat', ${location.lat}::float8, 'lng', ${location.lng}::float8, 'confirmedAt', ${location.confirmedAt}::text, 'address', ${location.address}::text)), true)
+         where tenant_id = ${request.tenant.id}
+        returning id, notifications`)
+      if (updated.length === 0) return null
+      await tx.insert(auditLog).values({
+        tenantId: request.tenant.id, userId: request.user.id, eventType: 'loyalty_nearby_location_set', entityType: 'tenant', entityId: request.tenant.id,
+        payload: { programs: updated.length },
+      })
+      return updated as unknown as Array<{ id: string; notifications: unknown }>
+    })
+    if (!rows) return reply.code(409).send({ error: 'Primero crea un programa de lealtad.' })
+    // The programs that use it re-issue their installed cards (silent: locations carry no changeMessage). Same job as a look change.
+    let reissued = 0
+    for (const r of rows) {
+      if (!resolveNearby(r.notifications).enabled) continue
+      reissued++
+      pushDispatcher.refreshProgram(r.id).catch((err) => request.log.error({ err }, 'no se pudo encolar el reenvío de tarjetas'))
+    }
+    return { location, programs: rows.length, reissuedPrograms: reissued }
   })
 
   // Legacy singular endpoints (backward compat): GET returns the first program;
@@ -214,6 +288,8 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
     }
     const legacyRefusal = existing ? await expiryChangeRefusal(existing, type.typeConfig, data.confirmExpiryChange) : null
     if (legacyRefusal) return reply.code(409).send(legacyRefusal)
+    const legacyNearby = notificationsToStore(data.notifications, existing?.notifications ?? null, existing?.cardType ?? type.cardType, null)
+    if (!legacyNearby.ok) return reply.code(400).send({ error: legacyNearby.error })
     if (existing) {
       const [updated] = await db.update(loyaltyPrograms).set({
         name: data.name,
@@ -224,12 +300,12 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
         rewardThreshold: type.rewardThreshold,
         rewardDescription: type.rewardDescription,
         branding: data.branding,
-        notifications: data.notifications,
+        notifications: legacyNearby.notifications,
         typeConfig: type.typeConfig,
       }).where(eq(loyaltyPrograms.id, existing.id)).returning()
       void syncGoogleClassSafely(updated.id, request.log)
       pruneLogosSafely(request.tenant.id, request.log)
-      if (passLookChanged(existing, updated)) pushDispatcher.refreshProgram(updated.id).catch((err) => request.log.error({ err }, 'no se pudo encolar el reenvío de tarjetas'))
+      if (passLookChanged(existing, updated) || nearbyPassChanged(existing.notifications, updated.notifications)) pushDispatcher.refreshProgram(updated.id).catch((err) => request.log.error({ err }, 'no se pudo encolar el reenvío de tarjetas'))
       return updated
     }
     // First program: the tenant row is locked and the check repeated, so two first saves at once create one program.
@@ -247,7 +323,7 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
       rewardThreshold: type.rewardThreshold,
       rewardDescription: type.rewardDescription,
       branding: data.branding,
-      notifications: data.notifications,
+      notifications: legacyNearby.notifications,
       cardType: type.cardType,
       typeConfig: type.typeConfig,
       }).returning()

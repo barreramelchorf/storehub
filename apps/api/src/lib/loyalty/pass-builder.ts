@@ -4,8 +4,8 @@
  */
 import { db } from '@storehub/db'
 import type { PassData, PassBranding } from './pass-data.js'
-import { isRedactedDemoCard } from './demo-logic.js'
-import { earnedPrizeNow, resolveNotifications, renderNotification, cardTypeOf, cashbackConfigOf, couponConfigOf, couponState, formatShortDate, discountConfigOf, discountText, formatPercentBp } from '@storehub/schemas'
+import { isRedactedDemoCard, isDemoTenant } from './demo-logic.js'
+import { earnedPrizeNow, resolveNotifications, renderNotification, cardTypeOf, cashbackConfigOf, couponConfigOf, couponState, formatShortDate, discountConfigOf, discountText, formatPercentBp, resolveNearby, nearbyForPass } from '@storehub/schemas'
 
 const TZ = process.env.BUSINESS_TIMEZONE ?? 'America/Mexico_City'
 
@@ -97,7 +97,7 @@ export async function buildPassData(card: CardRow, offer?: string | null, extra:
 
   const tenant = await db.query.tenants.findFirst({
     where: (t, { eq }) => eq(t.id, program.tenantId),
-    columns: { name: true, config: true },
+    columns: { name: true, slug: true, config: true },
   })
   const { programName, businessName, branding } = resolveProgramPassData(program, tenant)
 
@@ -136,6 +136,14 @@ export async function buildPassData(card: CardRow, offer?: string | null, extra:
   }
 
   const redacted = isRedactedDemoCard(fullCard)
+  // "Cerca del local": never on the landing demo store or on a demo card (checked here, not only by configuration).
+  const nearby = resolveNearby(program.notifications).location
+    ? nearbyForPass(resolveNearby(program.notifications), {
+        cardType, status: fullCard?.status, points: card.points, rewardThreshold: program.rewardThreshold, balanceCents,
+        expiresAt: fullCard?.expiresAt ?? null, usesLeft: fullCard?.usesLeft ?? null,
+        isDemo: isDemoTenant(tenant) || !!fullCard?.demoExpiresAt || redacted,
+      }, ctx)
+    : undefined
   return {
     cardId: card.id,
     memberCode: card.memberCode,
@@ -163,6 +171,7 @@ export async function buildPassData(card: CardRow, offer?: string | null, extra:
     notices: redacted ? { earn: null, prize: null, redeem: null } : notices,
     lastNotice: redacted ? null : (fullCard?.lastNotice ?? null),
     ...(fullCard?.demoExpiresAt ? { expiresAt: fullCard.demoExpiresAt } : {}),
+    ...(nearby && nearby.configured ? { nearby } : {}),
     branding,
   }
 }

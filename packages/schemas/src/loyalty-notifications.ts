@@ -17,6 +17,15 @@ export const NOTIFICATION_MESSAGE_MAX = 150
 const message = z.string().trim().max(NOTIFICATION_MESSAGE_MAX, `Máximo ${NOTIFICATION_MESSAGE_MAX} caracteres`)
 const item = z.object({ enabled: z.boolean(), message })
 
+/** "Cerca del local" text limit: lock screens truncate long texts and there is no documented limit (stricter than the 150 above). */
+export const NEARBY_MESSAGE_MAX = 60
+/** What the program form sends for "Cerca del local" (see loyalty-nearby.ts; the location is NOT part of it). */
+export const nearbyInputSchema = z.object({
+  enabled: z.boolean(),
+  message: z.string().trim().max(NEARBY_MESSAGE_MAX, `Máximo ${NEARBY_MESSAGE_MAX} caracteres`),
+})
+export type NearbyInput = z.infer<typeof nearbyInputSchema>
+
 export const loyaltyNotificationsSchema = z.object({
   earn: item.optional(),
   prize: item.optional(),
@@ -27,6 +36,8 @@ export const loyaltyNotificationsSchema = z.object({
   expiring: item.extend({ days: z.number().int().min(1).max(60) }).optional(),
   // Local hour (store time zone) when birthday / last-visit notices are sent. Default 10.
   sendHour: z.number().int().min(0).max(23).optional(),
+  // "Cerca del local" (loyalty-nearby.ts): the program form sends enabled + text; the location is set by its own endpoint.
+  nearby: nearbyInputSchema.optional(),
 })
 export type LoyaltyNotificationsInput = z.infer<typeof loyaltyNotificationsSchema>
 
