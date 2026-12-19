@@ -2,6 +2,7 @@
 import { useState } from 'react'
 import { useRouter, useParams } from 'next/navigation'
 import { getAuthStore } from '@/lib/store'
+import { storeProductsOf } from '@storehub/schemas'
 
 export default function LoginPage() {
   const [identifier, setIdentifier] = useState('')
@@ -43,11 +44,18 @@ export default function LoginPage() {
             return JSON.parse(atob(padded)).permissions ?? []
           } catch { return [] }
         })()
-        const routes = [
+        // A Loyalty-only store has no dashboard, POS, sales or inventory: go straight to Lealtad. If the store info
+        // cannot be read, fall through to the permission rules (the layout redirects anyway once it loads).
+        const info = await fetch('/api/public/info', { headers: { 'x-tenant-slug': slug } }).then(r => (r.ok ? r.json() : null)).catch(() => null)
+        const posOn = storeProductsOf(info?.config).pos
+        const routes = posOn ? [
           { path: '', perm: 'analytics.view' },
           { path: '/pos', perm: 'sales.create' },
           { path: '/sales', perm: 'sales.view' },
           { path: '/inventory', perm: 'inventory.view' },
+        ] : [
+          { path: '/loyalty', perm: 'loyalty.manage' },
+          { path: '/loyalty', perm: 'loyalty.scan' },
         ]
         const first = routes.find(r => perms.includes(r.perm))
         router.push(`${base}${first?.path ?? ''}`)

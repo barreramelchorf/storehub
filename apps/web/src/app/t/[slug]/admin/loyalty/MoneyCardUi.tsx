@@ -8,11 +8,15 @@
  */
 import { useState, type ReactNode } from 'react'
 import { api } from '@/lib/api'
+import { useStoreProducts } from '@/lib/use-store-products'
 import { useConfirmDialog } from '@/components/ConfirmDialog'
 import { formatMoney, parseMoneyToCents, parseSignedMoneyToCents, amountProblem, cashbackOutcome, formatPercentBp, formatShortDate, DEFAULT_GIFT_MAX_OPERATION_CENTS, DEFAULT_CASHBACK_MAX_OPERATION_CENTS, GIFT_SPEND_ONLY, CASHBACK_SPEND_ONLY } from '@storehub/schemas'
 
 /** Shown wherever money enters or leaves a gift card (decision D5: the cash drawer is not connected yet). */
 export const CASH_NOTICE = 'El dinero de las tarjetas de regalo no aparece en el corte de caja ni en los reportes de ventas. Si cobras una recarga en efectivo, llévala aparte.'
+/** Same notice for a Loyalty-only store: it has no cash cut or sales reports to mention. */
+export const CASH_NOTICE_LOYALTY_ONLY = 'StoreHub no lleva tu caja: el dinero que cobras por las tarjetas de regalo anótalo en tu control de ingresos, como cualquier otro cobro.'
+export const cashNotice = (pos: boolean) => (pos ? CASH_NOTICE : CASH_NOTICE_LOYALTY_ONLY)
 
 const TZ = process.env.NEXT_PUBLIC_TIMEZONE ?? 'America/Mexico_City'
 
@@ -25,6 +29,8 @@ function BalanceExpiry({ expiresAt }: { expiresAt?: string | null }) {
 
 /** Cashback: the balance is a discount the cashier applies by hand, so only the difference is charged. */
 export const CASHBACK_NOTICE = 'El saldo que usa el cliente no se registra en el corte de caja ni en las ventas: cobra solo la diferencia y regístrala como siempre.'
+export const CASHBACK_NOTICE_LOYALTY_ONLY = 'El saldo que usa el cliente es un descuento que aplicas tú: cobra solo la diferencia, como siempre.'
+export const cashbackNotice = (pos: boolean) => (pos ? CASHBACK_NOTICE : CASHBACK_NOTICE_LOYALTY_ONLY)
 
 export const inputClass = 'w-full border border-gray-300 rounded-lg px-3 min-h-[44px] text-base focus:outline-none focus:ring-2 focus:ring-gray-400'
 export const primaryBtn = 'min-h-[44px] bg-gray-900 text-white rounded-lg px-4 text-sm font-medium hover:bg-gray-800 disabled:opacity-50'
@@ -145,6 +151,7 @@ export function SellGiftCardModal({ token, programs, onClose, onSold }: {
   onClose: () => void
   onSold: (card: { id: string; customerName: string; balanceCents: number }) => void
 }) {
+  const { pos } = useStoreProducts(token)
   const [programId, setProgramId] = useState(programs[0]?.id ?? '')
   const [amount, setAmount] = useState('')
   const [name, setName] = useState('')
@@ -208,7 +215,7 @@ export function SellGiftCardModal({ token, programs, onClose, onSold }: {
           </label>
         </div>
         <p className="text-xs text-gray-400">Sin correo no se puede recuperar la tarjeta si se pierde: tendrías que volver a entregarla desde aquí.</p>
-        <p className="text-xs text-amber-700 bg-amber-50 rounded-lg px-3 py-2">{CASH_NOTICE}</p>
+        <p className="text-xs text-amber-700 bg-amber-50 rounded-lg px-3 py-2">{cashNotice(pos)}</p>
         {error && <p className="text-sm text-red-600 bg-red-50 rounded-lg px-3 py-2" role="alert">{error}</p>}
         <div className="flex gap-2 pt-1">
           <button type="button" onClick={sell} disabled={busy || !amount.trim() || !programId} className={`${primaryBtn} flex-1`}>{busy ? 'Creando…' : 'Crear tarjeta'}</button>
@@ -230,6 +237,7 @@ export type BalanceAction =
   | { kind: 'reverse'; card: { id: string; customerName: string }; tx: { id: string; type: string; amountCents: number } }
 
 export function BalanceActionModal({ token, action, onClose, onDone }: { token: string; action: BalanceAction; onClose: () => void; onDone: () => void }) {
+  const { pos } = useStoreProducts(token)
   const [amount, setAmount] = useState('')
   const [note, setNote] = useState('')
   const [requestId, setRequestId] = useState(() => crypto.randomUUID())
@@ -299,7 +307,7 @@ export function BalanceActionModal({ token, action, onClose, onDone }: { token: 
             <input type="text" value={note} maxLength={300} onChange={(e) => setNote(e.target.value)} placeholder="Ej. Se cobró dos veces" className={inputClass} />
           </label>
         )}
-        {action.kind === 'topup' && <p className="text-xs text-amber-700 bg-amber-50 rounded-lg px-3 py-2">{CASH_NOTICE}</p>}
+        {action.kind === 'topup' && <p className="text-xs text-amber-700 bg-amber-50 rounded-lg px-3 py-2">{cashNotice(pos)}</p>}
         {error && <p className="text-sm text-red-600 bg-red-50 rounded-lg px-3 py-2" role="alert">{error}</p>}
         <div className="flex gap-2 pt-1">
           <button type="button" onClick={submit} disabled={busy} className={`${primaryBtn} flex-1`}>{busy ? 'Guardando…' : 'Continuar'}</button>
@@ -371,6 +379,7 @@ export function CashbackScanPanel({ token, result, scannedCode, onUpdated }: {
   scannedCode: string | null
   onUpdated: (card: any) => void
 }) {
+  const { pos } = useStoreProducts(token)
   const [purchase, setPurchase] = useState('')
   const [useBalance, setUseBalance] = useState('')
   const [requestId, setRequestId] = useState(() => crypto.randomUUID())
@@ -473,7 +482,7 @@ export function CashbackScanPanel({ token, result, scannedCode, onUpdated }: {
             {busy ? 'Registrando…' : 'Registrar compra'}
           </button>
           {error && <p className="text-sm text-red-600 bg-red-50 rounded-lg px-3 py-2" role="alert">{error}</p>}
-          <p className="text-xs text-gray-400">{CASHBACK_NOTICE}</p>
+          <p className="text-xs text-gray-400">{cashbackNotice(pos)}</p>
         </div>
       )}
       {dialog}

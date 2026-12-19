@@ -4,9 +4,14 @@ import { useState } from 'react'
 import { api } from '@/lib/api'
 import { getAuthStore } from '@/lib/store'
 import { useParams } from 'next/navigation'
+import { useStoreProducts } from '@/lib/use-store-products'
 
 export default function AdminDashboard() {
   const params = useParams(); const token = getAuthStore(params.slug as string)(s => s.token)
+  // The dashboard is sales analytics (POS). A Loyalty-only store never lands here: the layout sends it to Lealtad, and
+  // this stops the queries (the API answers 403 to them) in the instant before that redirect.
+  const { pos: posOn, loaded } = useStoreProducts(token)
+  const pos = posOn && loaded
   const [selectedSale, setSelectedSale] = useState<any>(null)
   const [topSort, setTopSort] = useState<'qty' | 'revenue'>('qty')
   const { data, isLoading } = useQuery({ queryKey: ['analytics'], queryFn: () => {
@@ -14,7 +19,7 @@ export default function AdminDashboard() {
     const from = new Date(Date.UTC(now.getFullYear(), now.getMonth(), 1))
     const to = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999))
     return api(`/api/admin/analytics?from=${from.toISOString()}&to=${to.toISOString()}`, { token: token! })
-  }, enabled: !!token })
+  }, enabled: !!token && pos })
   const { data: todayData } = useQuery({
     queryKey: ['analytics-today'],
     queryFn: () => {
@@ -22,15 +27,17 @@ export default function AdminDashboard() {
       const today = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()))
       const end = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999))
       return api(`/api/admin/analytics?from=${today.toISOString()}&to=${end.toISOString()}`, { token: token! })
-    }, enabled: !!token
+    }, enabled: !!token && pos
   })
-  const { data: products } = useQuery({ queryKey: ['products'], queryFn: () => api('/api/admin/products?pageSize=500', { token: token! }), enabled: !!token })
-  const { data: recentSales } = useQuery({ queryKey: ['recent-sales'], queryFn: () => api('/api/admin/sales?pageSize=5', { token: token! }), enabled: !!token })
+  const { data: products } = useQuery({ queryKey: ['products'], queryFn: () => api('/api/admin/products?pageSize=500', { token: token! }), enabled: !!token && pos })
+  const { data: recentSales } = useQuery({ queryKey: ['recent-sales'], queryFn: () => api('/api/admin/sales?pageSize=5', { token: token! }), enabled: !!token && pos })
   const { data: saleDetail } = useQuery({ queryKey: ['sale-detail', selectedSale?.id], queryFn: () => api(`/api/admin/sales/${selectedSale.id}`, { token: token! }), enabled: !!selectedSale })
 
   const prevChange = data?.previousPeriod?.totalSales > 0
     ? (((Number(data.summary?.totalSales ?? 0) - Number(data.previousPeriod.totalSales)) / Number(data.previousPeriod.totalSales)) * 100).toFixed(0)
     : null
+
+  if (!posOn) return null
 
   return (
     <div>

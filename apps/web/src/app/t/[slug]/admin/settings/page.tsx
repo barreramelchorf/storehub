@@ -9,6 +9,7 @@ import { PageHeader } from '@/components/admin/PageHeader'
 import { Switch } from '@/components/admin/Switch'
 import { StickySaveBar } from '@/components/admin/StickySaveBar'
 import { useUnsavedChangesGuard } from '@/components/admin/useUnsavedChangesGuard'
+import { storeProductsOf } from '@storehub/schemas'
 
 type SettingsForm = { name: string; primaryColor: string; secondaryColor: string; address: string; phone: string; whatsapp: string; email: string; hours: string; instagram: string; facebook: string; tiktok: string; website: string; metaTitle: string; metaDescription: string; multicomanda: boolean; modifiers: boolean; requireCashAmount: boolean; tipReminder: boolean; cashSessions: boolean; weekStart: number; mercadoPagoAccessToken: string; pointAccessToken: string; pointTerminalId: string }
 
@@ -45,6 +46,9 @@ export default function SettingsPage() {
   const [logoDirty, setLogoDirty] = useState(false)
 
   const { data: info } = useQuery({ queryKey: ['settings'], queryFn: () => api('/api/admin/settings', { token }) })
+
+  // Loyalty-only stores (modules.pos === false) do not see the POS settings: sales modules, week start (Analytics) and online payments.
+  const posOn = storeProductsOf(info?.config).pos
 
   useEffect(() => {
     if (info) {
@@ -95,6 +99,7 @@ export default function SettingsPage() {
               <div><label className="label">Color primario</label><input type="color" value={form.primaryColor} onChange={e => setForm(f => ({ ...f, primaryColor: e.target.value }))} className="input h-10" /></div>
               <div><label className="label">Color secundario</label><input type="color" value={form.secondaryColor} onChange={e => setForm(f => ({ ...f, secondaryColor: e.target.value }))} className="input h-10" /></div>
             </div>
+            {posOn && (
             <div>
               <label className="label">Inicio de semana</label>
               <select value={form.weekStart} onChange={e => setForm(f => ({ ...f, weekStart: Number(e.target.value) }))} className="input">
@@ -103,6 +108,7 @@ export default function SettingsPage() {
               </select>
               <p className="text-xs text-[var(--color-text)] mt-1">Define desde qué día se calcula la semana en Analytics.</p>
             </div>
+            )}
           </div>
         </div>
 
@@ -112,7 +118,7 @@ export default function SettingsPage() {
             value={logo} token={token} endpoint="/api/admin/branding/logo" trimEndpoint="/api/admin/branding/logo/trim"
             previewColor={form.primaryColor} unsaved={logoDirty}
             onChange={(url) => { setLogo(url); setLogoDirty(true) }}
-            help="Aparece en tu tienda en línea, en la pestaña del navegador y en la tarjeta de lealtad que tus clientes guardan en su celular. Usa una imagen grande y nítida; si tiene fondo transparente, se ve mejor."
+            help={`${posOn ? 'Aparece en tu tienda en línea, en la pestaña del navegador y en la tarjeta de lealtad' : 'Aparece en la página de registro, en la pestaña del navegador y en la tarjeta de lealtad'} que tus clientes guardan en su celular. Usa una imagen grande y nítida; si tiene fondo transparente, se ve mejor.`}
           />
         </div>
 
@@ -145,6 +151,7 @@ export default function SettingsPage() {
           </div>
         </div>
 
+        {posOn && (<>
         <div className="card p-5">
           <h2 className="text-sm font-semibold text-[var(--color-text-dark)] mb-2">Módulos</h2>
           <div className="divide-y divide-[var(--color-border)]">
@@ -176,6 +183,7 @@ export default function SettingsPage() {
             </div>
           </div>
         </div>
+        </>)}
       </div>
       <StickySaveBar dirty={dirty} saving={saveMutation.isPending} saved={saveMutation.isSuccess} onSave={save} />
       {unsavedGuard}

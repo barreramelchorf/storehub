@@ -7,6 +7,7 @@ import { startProactiveRefresh } from '@/lib/auth'
 import { setAuthCallbacks } from '@/lib/api'
 import { api } from '@/lib/api'
 import Link from 'next/link'
+import { storeProductsOf } from '@storehub/schemas'
 
 export default function TenantAdminLayout({ children }: { children: React.ReactNode }) {
   const params = useParams()
@@ -57,17 +58,26 @@ export default function TenantAdminLayout({ children }: { children: React.ReactN
     } catch { return [] }
   })()
 
-  const allNav = [
-    { href: base, label: 'Dashboard', icon: '📊', permission: 'analytics.view' },
-    { href: `${base}/pos`, label: 'Punto de Venta', icon: '🛒', permission: 'sales.create' },
-    { href: `${base}/sales`, label: 'Ventas', icon: '💰', permission: 'sales.delete' },
-    { href: `${base}/cash`, label: 'Caja', icon: '🧰', permission: 'cash.view', module: 'cashSessions' },
-    { href: `${base}/inventory`, label: 'Inventario', icon: '📦', permission: 'inventory.view' },
-    { href: `${base}/campaigns`, label: 'Campañas', icon: '🎁', permission: 'inventory.manage' },
+  // Load tenant config for branding (uses public endpoint, no permissions needed)
+  const { data: tenantConfig, isError: tenantConfigError } = useQuery({
+    queryKey: ['tenant-config'],
+    queryFn: () => api('/api/public/info', { token: token! }),
+    enabled: !!token,
+  })
+
+  // `pos: true` items belong to the POS product: a Loyalty-only store (config.modules.pos === false) never shows them,
+  // whatever the role's permissions. The tenant config is loaded below; until it arrives POS counts as on.
+  const allNav: { href: string; label: string; icon: string; permission: string; alsoPermissions?: string[]; module?: string; pos?: boolean }[] = [
+    { href: base, label: 'Dashboard', icon: '📊', permission: 'analytics.view', pos: true },
+    { href: `${base}/pos`, label: 'Punto de Venta', icon: '🛒', permission: 'sales.create', pos: true },
+    { href: `${base}/sales`, label: 'Ventas', icon: '💰', permission: 'sales.delete', pos: true },
+    { href: `${base}/cash`, label: 'Caja', icon: '🧰', permission: 'cash.view', pos: true, module: 'cashSessions' },
+    { href: `${base}/inventory`, label: 'Inventario', icon: '📦', permission: 'inventory.view', pos: true },
+    { href: `${base}/campaigns`, label: 'Campañas', icon: '🎁', permission: 'inventory.manage', pos: true },
     // Cashiers (loyalty.scan) see Lealtad too, with only the scanner tab.
     { href: `${base}/loyalty`, label: 'Lealtad', icon: '🎟️', permission: 'loyalty.manage', alsoPermissions: ['loyalty.scan'], module: 'loyalty' },
-    { href: `${base}/analytics`, label: 'Analytics', icon: '📈', permission: 'analytics.view' },
-    { href: `${base}/approvals`, label: 'Aprobaciones', icon: '✅', permission: 'users.manage' },
+    { href: `${base}/analytics`, label: 'Analytics', icon: '📈', permission: 'analytics.view', pos: true },
+    { href: `${base}/approvals`, label: 'Aprobaciones', icon: '✅', permission: 'users.manage', pos: true },
     { href: `${base}/documents`, label: 'Documentos', icon: '📄', permission: 'documents.manage' },
     { href: `${base}/users`, label: 'Usuarios', icon: '👤', permission: 'users.manage' },
     { href: `${base}/audit`, label: 'Auditoría', icon: '🔍', permission: 'audit.view' },
@@ -75,8 +85,9 @@ export default function TenantAdminLayout({ children }: { children: React.ReactN
   ]
 
   // Same rule for the menu and for the redirect below: the item's permission or any alternative one.
-  const canAccess = (n: { permission: string; alsoPermissions?: string[] }) =>
-    userPermissions.includes(n.permission) || (n.alsoPermissions ?? []).some(p => userPermissions.includes(p))
+  const posOn = storeProductsOf(tenantConfig?.config).pos
+  const canAccess = (n: { permission: string; alsoPermissions?: string[]; pos?: boolean }) =>
+    (posOn || !n.pos) && (userPermissions.includes(n.permission) || (n.alsoPermissions ?? []).some(p => userPermissions.includes(p)))
   const nav = allNav.filter(n => canAccess(n))
 
   // Redirect to first allowed section if user is on a page they can't access
@@ -89,12 +100,13 @@ export default function TenantAdminLayout({ children }: { children: React.ReactN
     if (userPermissions.length === 0) return // Token not parsed yet
     if (nav.length === 0) return // Safety: don't redirect if no nav items computed yet
 
-    const onUnauthorizedPage = (isOnDashboard && !userPermissions.includes('analytics.view')) ||
+    // /bulk (product import) is a POS page that is not in the menu.
+    const onUnauthorizedPage = (isOnDashboard && !canAccess(allNav[0])) || (!posOn && pathname.startsWith(`${base}/bulk`)) ||
       (currentNavItem && !canAccess(currentNavItem))
     if (onUnauthorizedPage) {
       router.push(nav[0].href)
     }
-  }, [pathname, token, hydrated])
+  }, [pathname, token, hydrated, posOn])
 
   useEffect(() => {
     if (hydrated && !token && !isLoginPage) router.push(`${base}/login`)
@@ -115,13 +127,6 @@ export default function TenantAdminLayout({ children }: { children: React.ReactN
 
   useEffect(() => { setMenuOpen(false) }, [pathname])
 
-  // Load tenant config for branding (uses public endpoint, no permissions needed)
-  const { data: tenantConfig, isError: tenantConfigError } = useQuery({
-    queryKey: ['tenant-config'],
-    queryFn: () => api('/api/public/info', { token: token! }),
-    enabled: !!token,
-  })
-
   const primaryColor = tenantConfig?.config?.branding?.primaryColor || '#635BFF'
   const secondaryColor = tenantConfig?.config?.branding?.secondaryColor || '#0A2540'
   const tenantName = tenantConfig?.config?.meta?.title || tenantConfig?.name || slug
@@ -131,23 +136,23 @@ export default function TenantAdminLayout({ children }: { children: React.ReactN
   const { data: pendingApprovalData } = useQuery({
     queryKey: ['nav-pending-approval'],
     queryFn: () => api('/api/admin/sales?status=pending_approval', { token: token! }),
-    enabled: !!token && canApprove,
+    enabled: !!token && canApprove && !!tenantConfig && posOn,
     refetchInterval: 60000,
   })
   const { data: pendingDeleteData } = useQuery({
     queryKey: ['nav-pending-delete'],
     queryFn: () => api('/api/admin/sales?status=pending_delete', { token: token! }),
-    enabled: !!token && canApprove,
+    enabled: !!token && canApprove && !!tenantConfig && posOn,
     refetchInterval: 60000,
   })
   const loyaltyOnForNav = tenantConfig?.config?.modules?.loyalty === true
   const { data: cardRequestsData } = useQuery({
     queryKey: ['nav-loyalty-card-requests'],
     queryFn: () => api('/api/admin/sales/loyalty-requests', { token: token! }),
-    enabled: !!token && canApprove && loyaltyOnForNav,
+    enabled: !!token && canApprove && !!tenantConfig && posOn && loyaltyOnForNav,
     refetchInterval: 60000,
   })
-  const pendingCount = (pendingApprovalData?.items?.length ?? 0) + (pendingDeleteData?.items?.length ?? 0) + (cardRequestsData?.items?.length ?? 0)
+  const pendingCount = !posOn ? 0 : (pendingApprovalData?.items?.length ?? 0) + (pendingDeleteData?.items?.length ?? 0) + (cardRequestsData?.items?.length ?? 0)
 
   // Dynamic page title - update on every navigation
   useEffect(() => {
@@ -192,7 +197,7 @@ export default function TenantAdminLayout({ children }: { children: React.ReactN
   return (
     <div className={`min-h-screen flex bg-[var(--color-surface)] transition-opacity duration-150 ${ready ? 'opacity-100' : 'opacity-0'}`} style={cssVars}>
       {/* Pending approvals bell (admin/manager only, hidden when none) */}
-      {canApprove && pendingCount > 0 && (
+      {canApprove && posOn && pendingCount > 0 && (
         <Link
           href={`${base}/approvals`}
           title={`${pendingCount} aprobación(es) pendiente(s)`}

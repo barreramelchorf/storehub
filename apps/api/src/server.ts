@@ -24,6 +24,7 @@ import { profileRoutes } from './routes/profile.js'
 import { auditRoutes } from './routes/audit.js'
 import { settingsRoutes } from './routes/settings.js'
 import { brandingRoutes } from './routes/branding.js'
+import { requirePosProduct } from './middleware/pos-enabled.js'
 import { platformRoutes } from "./routes/platform.js"
 import { webhookRoutes } from './routes/webhooks.js'
 import { publicRoutes } from './routes/public.js'
@@ -131,19 +132,24 @@ await app.register(loyaltyDemoRoutes)
 await app.register(async (tenantApp) => {
   tenantApp.addHook("preHandler", resolveTenant)
   await tenantApp.register(publicRoutes)
-  await tenantApp.register(categoryRoutes)
-  await tenantApp.register(productRoutes)
-  await tenantApp.register(inventoryRoutes)
-  await tenantApp.register(bulkRoutes)
-  await tenantApp.register(modifierRoutes)
-  await tenantApp.register(campaignRoutes)
-  await tenantApp.register(pointRoutes)
-  await tenantApp.register(saleRoutes)
-  await tenantApp.register(cashSessionRoutes)
-  await tenantApp.register(cashMovementRoutes)
-  await tenantApp.register(analyticsRoutes)
+  // POS product routes: a Loyalty-only store (config.modules.pos === false) gets 403 on all of them.
+  await tenantApp.register(async (posApp) => {
+    posApp.addHook('preHandler', requirePosProduct)
+    await posApp.register(categoryRoutes)
+    await posApp.register(productRoutes)
+    await posApp.register(inventoryRoutes)
+    await posApp.register(bulkRoutes)
+    await posApp.register(modifierRoutes)
+    await posApp.register(campaignRoutes)
+    await posApp.register(pointRoutes)
+    await posApp.register(saleRoutes)
+    await posApp.register(cashSessionRoutes)
+    await posApp.register(cashMovementRoutes)
+    await posApp.register(analyticsRoutes)
+    await posApp.register(uploadRoutes) // product images
+    await posApp.register(posLoyaltyRoutes) // the POS + Loyalty integration
+  })
   await tenantApp.register(documentRoutes)
-  await tenantApp.register(uploadRoutes)
   await tenantApp.register(userRoutes)
   await tenantApp.register(profileRoutes)
   await tenantApp.register(auditRoutes)
@@ -152,7 +158,6 @@ await app.register(async (tenantApp) => {
   await tenantApp.register(loyaltyPublicRoutes)
   await tenantApp.register(loyaltyAdminRoutes)
   await tenantApp.register(loyaltyBalanceRoutes)
-  await tenantApp.register(posLoyaltyRoutes)
 })
 
 // Warm the wallet pass path BEFORE accepting traffic: the first pass in a fresh process takes ~5 s, and every new pod

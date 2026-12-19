@@ -392,3 +392,4 @@ export const loyaltyCampaignSchema = z.object({
 })
 export * from './store-logo'
 export * from './logo-backdrop'
+export * from './store-products'

@@ -9,7 +9,8 @@ import { walletPendingMs } from '@/lib/wallet-config'
 import type { DemoConfig } from '@/lib/landing-demo'
 import { landingMetadata } from '@/lib/landing-metadata'
 import { CUSTOM_DOMAIN_UNAVAILABLE_TEXT, customDomainFailure } from '@/lib/custom-domain-fallback'
-import { notFound } from 'next/navigation'
+import { notFound, redirect } from 'next/navigation'
+import { storeProductsOf } from '@storehub/schemas'
 
 export const dynamic = 'force-dynamic'
 
@@ -49,6 +50,8 @@ export default async function RootPage() {
         api('/api/public/info', opts),
       ])
 
+      // A Loyalty-only store has no catalog: its public page is the loyalty sign-up.
+      if (!storeProductsOf(info.config).pos && info.slug) redirect(`/t/${info.slug}/loyalty`)
       const primaryColor = info.config?.branding?.primaryColor || '#635BFF'
       const secondaryColor = info.config?.branding?.secondaryColor || '#0A2540'
 
@@ -86,6 +89,7 @@ export default async function RootPage() {
         </main>
       )
     } catch (err) {
+      if (String((err as { digest?: unknown })?.digest ?? '').startsWith('NEXT_REDIRECT')) throw err // redirect() above
       // Never the StoreHub landing under a custom domain: 404 for a store that does not exist, a neutral message otherwise.
       if (customDomainFailure(err) === 'not-found') notFound()
       return (

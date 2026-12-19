@@ -65,7 +65,7 @@ export async function publicRoutes(app: FastifyInstance) {
 
   app.get('/api/public/info', async (request) => {
     const t = request.tenant
-    return { name: t.name, giro: t.giro, config: publicTenantConfig(t.config) }
+    return { name: t.name, slug: t.slug, giro: t.giro, config: publicTenantConfig(t.config) }
   })
 
   app.get('/api/public/categories', async (request) => {

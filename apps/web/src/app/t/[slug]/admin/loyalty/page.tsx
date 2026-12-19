@@ -14,8 +14,8 @@ import { CardSearch, programUsable, balanceHidden, type CardSearchResult } from 
 import { CouponScanPanel, DiscountScanPanel, IssueDiscountCardModal } from './CouponUi'
 import { ExpiryApplySection, EXPIRY_LEGAL_WARNING } from './ExpiryUi'
 import { useConfirmDialog } from '@/components/ConfirmDialog'
-import { GiftScanPanel, CashbackScanPanel, SellGiftCardModal, BalanceActionModal, VoidWithBalanceModal, CASH_NOTICE, CASHBACK_NOTICE, type BalanceAction } from './MoneyCardUi'
-import { formatMoney, parseMoneyToCents, parsePercentToBp, formatPercentBp, cashbackConfigOf, giftConfigOf, couponConfigOf, couponState, cardDeliveryProblem, handoffNeedsManager, formatShortDate, COUPON_STATE_LABELS, discountConfigOf, discountText, discountExpired, isMoneyType, cardTypeOf, CARD_TYPE_LABELS, IMPLEMENTED_CARD_TYPES, defaultNotificationsFor, notificationVariablesFor, type CardType, loyaltyAddonsOf, cardTypeAllowed, programCreationProblem, type LoyaltyAddons } from '@storehub/schemas'
+import { GiftScanPanel, CashbackScanPanel, SellGiftCardModal, BalanceActionModal, VoidWithBalanceModal, cashNotice, cashbackNotice, type BalanceAction } from './MoneyCardUi'
+import { formatMoney, parseMoneyToCents, parsePercentToBp, formatPercentBp, cashbackConfigOf, giftConfigOf, couponConfigOf, couponState, cardDeliveryProblem, handoffNeedsManager, formatShortDate, COUPON_STATE_LABELS, discountConfigOf, discountText, discountExpired, isMoneyType, cardTypeOf, CARD_TYPE_LABELS, IMPLEMENTED_CARD_TYPES, defaultNotificationsFor, notificationVariablesFor, type CardType, loyaltyAddonsOf, storeProductsOf, cardTypeAllowed, programCreationProblem, type LoyaltyAddons } from '@storehub/schemas'
 import { normalizeMxPhone, normalizeMemberCode, MAX_STAMPS, DEFAULT_STAMP_COLORS, STAMP_ICONS, DEFAULT_STAMP_ICON, getStampIcon,
   resolveNotifications, resolveNoticeSendHour, DEFAULT_NOTICE_SEND_HOUR, renderNotification, NOTIFICATION_VARIABLES, NOTIFICATION_MESSAGE_MAX,
   type LoyaltyNotifications, type NotificationContext } from '@storehub/schemas'
@@ -1369,6 +1369,7 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
     queryKey: ['tenant-config'],
     queryFn: () => api('/api/public/info', { token }),
   })
+  const posOn = storeProductsOf(info?.config).pos
   // D14: a new program only offers the types the store can create now (add-ons and the programs it already has).
   const { data: allPrograms } = useQuery({ queryKey: ['loyalty-programs'], queryFn: () => api('/api/admin/loyalty/programs', { token }), enabled: !program })
   const allowedTypes = program ? [] : creatableTypes(allPrograms, loyaltyAddonsOf(info?.config))
@@ -1592,7 +1593,7 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
                 <input type="checkbox" checked={current.active} onChange={(e) => set({ active: e.target.checked })} />
                 Programa activo
               </label>
-              <p className="sm:col-span-2 text-xs text-amber-700 bg-amber-50 rounded-lg px-3 py-2">{CASHBACK_NOTICE}</p>
+              <p className="sm:col-span-2 text-xs text-amber-700 bg-amber-50 rounded-lg px-3 py-2">{cashbackNotice(posOn)}</p>
             </div>
           )}
           {gift && (
@@ -1612,7 +1613,7 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
                 <input type="checkbox" checked={current.active} onChange={(e) => set({ active: e.target.checked })} />
                 Programa activo
               </label>
-              <p className="sm:col-span-2 text-xs text-amber-700 bg-amber-50 rounded-lg px-3 py-2">{CASH_NOTICE}</p>
+              <p className="sm:col-span-2 text-xs text-amber-700 bg-amber-50 rounded-lg px-3 py-2">{cashNotice(posOn)}</p>
             </div>
           )}
           {money && (

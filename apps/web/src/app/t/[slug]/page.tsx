@@ -3,6 +3,8 @@ import { StoreClient } from '@/components/StoreClient'
 import type { Metadata } from 'next'
 import { storeIcons } from '@/lib/store-icons'
 import { assetUrl } from '@/lib/assets'
+import { redirect } from 'next/navigation'
+import { storeProductsOf } from '@storehub/schemas'
 
 export const dynamic = 'force-dynamic'
 
@@ -18,6 +20,10 @@ export async function generateMetadata({ params }: { params: { slug: string } })
 
 export default async function TenantStorePage({ params }: { params: { slug: string } }) {
   const opts = { headers: { 'x-tenant-slug': params.slug } }
+
+  // A Loyalty-only store has no catalog: its public page is the loyalty sign-up.
+  const info0 = await api('/api/public/info', opts)
+  if (!storeProductsOf(info0.config).pos) redirect(`/t/${params.slug}/loyalty`)
 
   const [{ items: products }, categories, info] = await Promise.all([
     api('/api/public/products', opts),
