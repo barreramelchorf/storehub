@@ -30,6 +30,13 @@ export const DATA_V2_IMAGES = {
 
 export const GARAGE_BUCKET = "storehub";
 
+// `pg_isready` on PATH is a Perl wrapper (postgresql-common/pg_wrapper) in the Debian image: starting it costs
+// ~65 ms of CPU against ~11 ms for the real binary, and every probe runs inside the container's CPU limit.
+// Probes call the binary directly. The path carries the major version, so it is derived from the pinned image.
+const PG_MAJOR = DATA_V2_IMAGES.postgres.match(/postgres:(\d+)\./)?.[1];
+if (!PG_MAJOR) throw new Error("DATA_V2_IMAGES.postgres must look like postgres:<major>.<minor>-...");
+const PG_ISREADY = `/usr/lib/postgresql/${PG_MAJOR}/bin/pg_isready`;
+
 const retain = { whenDeleted: "Retain", whenScaled: "Retain" };
 const dropAll = { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } };
 
@@ -76,9 +83,15 @@ export function createDataV2(args: DataV2Args) {
               { name: "POSTGRES_PASSWORD", valueFrom: { secretKeyRef: { name: pgSecret.metadata.name, key: "POSTGRES_PASSWORD" } } },
             ],
             ports: [{ containerPort: 5432, name: "postgres" }],
-            readinessProbe: { exec: { command: ["pg_isready", "-U", "postgres", "-d", "storehub"] }, periodSeconds: 5 },
-            livenessProbe: { exec: { command: ["pg_isready", "-U", "postgres"] }, periodSeconds: 20, initialDelaySeconds: 30 },
-            resources: { requests: { memory: "256Mi", cpu: "100m" }, limits: { memory: "512Mi", cpu: "500m" } },
+            // Exec probes were killed at the default 1 s timeout whenever the node or the CPU limit stalled them,
+            // and 3 liveness failures restart Postgres (2026-12-19 20:01 UTC). Readiness stays quick to pull a
+            // broken Postgres out of the Service (<= ~20 s); liveness only restarts a Postgres that has been
+            // unresponsive for ~3 min (a crashed one exits by itself and is restarted without any probe).
+            startupProbe: { exec: { command: [PG_ISREADY, "-U", "postgres"] }, periodSeconds: 5, timeoutSeconds: 5, failureThreshold: 60 },
+            readinessProbe: { exec: { command: [PG_ISREADY, "-U", "postgres", "-d", "storehub"] }, periodSeconds: 5, timeoutSeconds: 5, failureThreshold: 3 },
+            livenessProbe: { exec: { command: [PG_ISREADY, "-U", "postgres"] }, periodSeconds: 30, timeoutSeconds: 10, failureThreshold: 6 },
+            // CPU limit 1 core (was 500m): the probe shares the container's CFS quota with Postgres.
+            resources: { requests: { memory: "256Mi", cpu: "100m" }, limits: { memory: "512Mi", cpu: "1000m" } },
             securityContext: dropAll,
             volumeMounts: [{ name: "data", mountPath: "/var/lib/postgresql/data" }],
           }],
@@ -183,7 +196,10 @@ admin_token = "${args.garageAdminToken}"
             command: ["sh", "-c", 'exec redis-server --requirepass "$REDIS_PASSWORD" --appendonly yes --dir /data'],
             env: [{ name: "REDIS_PASSWORD", valueFrom: { secretKeyRef: { name: redisSecret.metadata.name, key: "REDIS_PASSWORD" } } }],
             ports: [{ containerPort: 6379, name: "redis" }],
-            readinessProbe: { exec: { command: ["sh", "-c", 'redis-cli -a "$REDIS_PASSWORD" --no-auth-warning ping | grep -q PONG'] }, periodSeconds: 10 },
+            // No pipe: with `| grep` a timed-out probe left redis-cli and grep orphaned under redis-server (PID 1,
+            // which never reaps them): 118 zombies in prod and 737 in staging on 2026-12-19. REDISCLI_AUTH keeps the
+            // password out of argv. redis-cli exits 0 on error replies (NOAUTH, LOADING), so compare the reply.
+            readinessProbe: { exec: { command: ["sh", "-c", '[ "$(REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli ping)" = PONG ]'] }, periodSeconds: 10, timeoutSeconds: 5, failureThreshold: 3 },
             livenessProbe: { tcpSocket: { port: 6379 }, periodSeconds: 20, initialDelaySeconds: 15 },
             resources: { requests: { memory: "32Mi", cpu: "20m" }, limits: { memory: "128Mi", cpu: "200m" } },
             securityContext: dropAll,
