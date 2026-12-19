@@ -101,19 +101,23 @@ export async function runNoticesTick(opts: { enqueue: (job: NoticeJob) => Promis
       // Period = local date of the last visit (enrollment if they never came): a new absence, a new period.
       // Coupons: only while the coupon can still be used ("todavía tienes tu cupón" to a used or expired one is wrong).
       // Discounts: only while not expired ("recuerda que tienes 10 % de descuento" on an expired card is wrong).
+      // Calendar days in the store's time zone, never elapsed hours (a 21:00 visit is already the next day in UTC).
+      // The columns are `timestamp without time zone` holding UTC. Due: local date of the last visit + N days <= local
+      // today, and it goes out at the first tick at or after the send hour (a worker that was down catches up that day).
+      const lastVisitLocalDate = sql`((coalesce(c.last_scan_at, c.created_at) at time zone 'UTC') at time zone ${NOTICE_TIME_ZONE})::date`
       const usable = p.card_type === 'coupon' ? sql`and coalesce(c.uses_left, 0) > 0 and (c.expires_at is null or c.expires_at > (now() at time zone 'UTC'))`
         : p.card_type === 'discount' ? sql`and (c.expires_at is null or c.expires_at > (now() at time zone 'UTC'))` : sql``
       const rows = (await db.execute(sql`
         select c.id, c.birth_date::text as birth_date,
           ${reachable()} as installed,
-          to_char((coalesce(c.last_scan_at, c.created_at) at time zone 'UTC') at time zone ${NOTICE_TIME_ZONE}, 'YYYY-MM-DD') as period
+          to_char(${lastVisitLocalDate}, 'YYYY-MM-DD') as period
         from loyalty_cards c
         where c.program_id = ${p.id} and c.status = 'active' and c.demo_expires_at is null
-          and coalesce(c.last_scan_at, c.created_at) <= (now() at time zone 'UTC') - make_interval(days => ${settings.inactive.days})
+          and ${lastVisitLocalDate} + ${settings.inactive.days}::int <= ${local.date}::date
           ${usable}
           and not exists (
             select 1 from loyalty_notice_log l where l.card_id = c.id and l.kind = 'inactive'
-              and l.period = to_char((coalesce(c.last_scan_at, c.created_at) at time zone 'UTC') at time zone ${NOTICE_TIME_ZONE}, 'YYYY-MM-DD'))`)) as unknown as Array<{ id: string; birth_date: string | null; installed: boolean; period: string }>
+              and l.period = to_char(${lastVisitLocalDate}, 'YYYY-MM-DD'))`)) as unknown as Array<{ id: string; birth_date: string | null; installed: boolean; period: string }>
       for (const r of rows) {
         // Birthday has priority: no last-visit reminder on the customer's birthday.
         if (birthdayOn && isBirthdayToday(r.birth_date, local)) continue

@@ -132,3 +132,97 @@ describe('avisos programados en Android', () => {
     expect((await logOf(cards.F)).map((x) => [x.kind, x.status])).toEqual([['birthday', 'skipped_not_installed']])
   })
 })
+
+// Last-visit reminder goes out at the configured hour, counted in calendar days of the store's time zone
+// (not elapsed hours). Clocks are injected with --now. America/Mexico_City is UTC-6 all year since 2022.
+describe('última visita: sale a la hora configurada, no a la hora de la última visita', () => {
+  const tick = (iso: string, extraEnv: Record<string, string> = {}) => {
+    const out = execFileSync('npx', ['tsx', 'src/scripts/notices-tick.ts', `--now=${iso}`], {
+      cwd: API_DIR, env: { ...process.env, DATABASE_URL, BUSINESS_TIMEZONE: TZ, ...extraEnv }, encoding: 'utf8',
+    })
+    return JSON.parse(out.trim().split('\n').pop() as string) as { delivered: Record<string, number> }
+  }
+  const inactiveOf = async (cardId: string) => (await sql`select status, period from loyalty_notice_log where card_id = ${cardId} and kind = 'inactive'`)
+  const setSendHour = async (sendHour: number) => {
+    const [prog] = (await as(world().a).get('/api/admin/loyalty/programs')).body
+    const r = await as(world().a).put(`/api/admin/loyalty/programs/${prog.id}`, {
+      name: prog.name, pointsPerVisit: 1, welcomePoints: 1, maxScansPerDay: 0, rewardThreshold: prog.rewardThreshold, rewardDescription: prog.rewardDescription,
+      notifications: { sendHour, birthday: { enabled: false, message: '' }, inactive: { enabled: true, days: 7, message: '{nombre}, ¡te extrañamos!' } },
+    })
+    expect(r.status).toBe(200)
+    const back = await as(world().a).get('/api/admin/loyalty/programs')
+    expect(back.body[0].notifications.sendHour).toBe(sendHour) // saved and read back
+  }
+  const cardsH: Record<string, string> = {}
+  const visit = async (tag: string, lastScan: string | null, createdAt?: string) => {
+    const id = await enroll(tag)
+    await sql`update loyalty_cards set last_scan_at = ${lastScan}, created_at = ${createdAt ?? lastScan ?? '2030-01-01T00:00:00Z'}, birth_date = null where id = ${id}`
+    await installOnIphone(id)
+    return id
+  }
+
+  beforeAll(async () => {
+    await setSendHour(10)
+    // Last visits, all with 7 days of absence configured; due on local day Mar 8 unless noted.
+    cardsH.G = await visit('visita-21h', '2030-03-02T03:00:00Z') // 21:00 local of Mar 1 (already Mar 2 in UTC)
+    cardsH.J = await visit('visita-2359', '2030-03-02T05:59:00Z') // 23:59 local of Mar 1 -> due Mar 8
+    cardsH.K = await visit('visita-0001', '2030-03-02T06:01:00Z') // 00:01 local of Mar 2 -> due Mar 9
+    cardsH.L = await visit('nunca-vino', null, '2030-03-02T03:00:00Z') // never visited: enrollment date counts
+    cardsH.M = await visit('demo', '2030-03-02T03:00:00Z')
+    await sql`update loyalty_cards set demo_expires_at = '2031-01-01T00:00:00Z' where id = ${cardsH.M}`
+  })
+
+  it('a las 09:00 locales (sendHour 10) no sale aunque ya toque ese día', () => {
+    expect(tick('2030-03-08T15:00:00Z').delivered.sent ?? 0).toBe(0)
+    return Promise.all(['G', 'J', 'K', 'L', 'M'].map(async (k) => expect(await inactiveOf(cardsH[k])).toEqual([])))
+  })
+
+  it('a las 10:00 locales sale una vez (visita a las 21:00, 23:59 y nunca vino); la de 00:01 y la demo no', async () => {
+    tick('2030-03-08T16:00:00Z')
+    for (const k of ['G', 'J', 'L']) expect(await inactiveOf(cardsH[k])).toMatchObject([{ status: 'sent' }])
+    expect(await inactiveOf(cardsH.G)).toEqual([{ status: 'sent', period: '2030-03-01' }]) // period = local date, not UTC
+    expect(await inactiveOf(cardsH.K)).toEqual([]) // 00:01 of Mar 2: due on Mar 9
+    expect(await inactiveOf(cardsH.M)).toEqual([]) // demo card
+  })
+
+  it('a las 10:15 no se repite, ni en ticks posteriores del mismo día', async () => {
+    const r = tick('2030-03-08T16:15:00Z')
+    expect(r.delivered.sent ?? 0).toBe(0)
+    tick('2030-03-09T05:00:00Z') // 23:00 local, K not due yet (due Mar 9)
+    expect((await inactiveOf(cardsH.G)).length).toBe(1)
+    expect(await inactiveOf(cardsH.K)).toEqual([])
+  })
+
+  it('si el worker estuvo caído a las 10:00, sale más tarde ese día', async () => {
+    tick('2030-03-09T22:00:00Z') // 16:00 local of Mar 9: K is due (Mar 2 + 7)
+    expect(await inactiveOf(cardsH.K)).toEqual([{ status: 'sent', period: '2030-03-02' }])
+  })
+
+  it('sendHour 0 manda desde las 00:00 locales; sendHour 23 espera a las 23:00', async () => {
+    await setSendHour(23)
+    const x = await visit('visita-sh23', '2030-03-12T15:00:00Z') // 09:00 local Mar 12 -> due Mar 19
+    tick('2030-03-20T04:00:00Z') // 22:00 local Mar 19
+    expect(await inactiveOf(x)).toEqual([])
+    tick('2030-03-20T05:00:00Z') // 23:00 local
+    expect(await inactiveOf(x)).toMatchObject([{ status: 'sent' }])
+    await setSendHour(0)
+    const y = await visit('visita-sh0', '2030-04-01T15:00:00Z') // Apr 1 09:00 local -> due Apr 8
+    tick('2030-04-08T05:59:00Z') // 23:59 local Apr 7
+    expect(await inactiveOf(y)).toEqual([])
+    tick('2030-04-08T06:00:00Z') // 00:00 local Apr 8
+    expect(await inactiveOf(y)).toMatchObject([{ status: 'sent' }])
+  })
+
+  it('otra BUSINESS_TIMEZONE (Tijuana, UTC-8 en invierno) usa su propio día', async () => {
+    await setSendHour(10)
+    // 2030-01-02T07:00Z is 01:00 on Jan 2 in Mexico City but 23:00 on Jan 1 in Tijuana
+    const h = await visit('visita-tijuana', '2030-01-02T07:00:00Z')
+    tick('2030-01-08T18:30:00Z', { BUSINESS_TIMEZONE: 'America/Tijuana' }) // 10:30 Jan 8 in Tijuana: due (Jan 1 + 7)
+    expect(await inactiveOf(h)).toEqual([{ status: 'sent', period: '2030-01-01' }])
+    const h2 = await visit('visita-cdmx', '2030-02-02T07:00:00Z')
+    tick('2030-02-08T18:30:00Z') // 12:30 Feb 8 in Mexico City: not due (Feb 2 + 7 = Feb 9)
+    expect(await inactiveOf(h2)).toEqual([])
+    tick('2030-02-09T18:30:00Z')
+    expect(await inactiveOf(h2)).toEqual([{ status: 'sent', period: '2030-02-02' }])
+  })
+})

@@ -41,13 +41,25 @@ export function isSendTime(local: Pick<LocalNow, 'hour'>, sendHour: number): boo
   return local.hour >= sendHour
 }
 
-/** Days without a visit, counted from the last visit (or enrollment if the customer never came). */
+/** The last visit, or enrollment if the customer never came. */
 export function lastVisitOf(card: { lastScanAt: Date | null; createdAt: Date }): Date {
   return card.lastScanAt ?? card.createdAt
 }
 
-export function isInactiveDue(lastVisit: Date, now: Date, days: number): boolean {
-  return now.getTime() - lastVisit.getTime() >= days * 24 * 60 * 60 * 1000
+/** Calendar date (YYYY-MM-DD) of an instant in the store's time zone. */
+export function localDateOf(instant: Date, timeZone: string): string {
+  return localNow(instant, timeZone).date
+}
+
+/**
+ * Last-visit reminder rule, in calendar days of the store's time zone (not elapsed hours): due when
+ * local date of the last visit + N days <= local today. So it is the same for a customer who visited at 09:00 or at
+ * 21:00, and the notice goes out at the configured send hour, not at the hour of the last visit.
+ * Twin of the SQL in runNoticesTick (scheduled-notices.ts); the e2e test checks both agree.
+ */
+export function isInactiveDue(lastVisit: Date, localToday: string, days: number, timeZone: string): boolean {
+  const toDay = (d: string) => Date.UTC(Number(d.slice(0, 4)), Number(d.slice(5, 7)) - 1, Number(d.slice(8, 10))) / 86_400_000
+  return toDay(localToday) - toDay(localDateOf(lastVisit, timeZone)) >= days
 }
 
 /** Period key of a birthday notice: one per year. (Inactivity periods are computed in SQL: the local date of the last visit.) */

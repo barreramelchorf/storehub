@@ -37,7 +37,7 @@ Estado: **aprobado e implementado en staging** (2026-12-04). Fase 1: solo iPhone
   - instalada.
 - **Elegibles por última visita:**
   - tarjeta activa;
-  - última visita (`last_scan_at`, o la fecha de alta si nunca vino) hace ≥ N días (`days` del programa);
+  - última visita (`last_scan_at`, o la fecha de alta si nunca vino): fecha local de la última visita + N días (`days`) <= fecha local de hoy (días de calendario en la zona de la tienda, no horas transcurridas; sale en el primer tick con hora local >= `sendHour`);
   - sin aviso de inactividad desde esa última visita;
   - instalada;
   - hoy no es su cumpleaños.

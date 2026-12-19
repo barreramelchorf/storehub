@@ -1186,6 +1186,9 @@ function NotificationsSection({ value, onChange, example, sendHour, onSendHourCh
         <span className="text-xs text-gray-400">hora de la tienda</span>
       </label>
       <p className="text-xs text-gray-400 -mt-2">
+        Los avisos salen a partir de esa hora (hora de tu tienda). Si pasan los días de ausencia, el de última visita sale ese día a partir de la hora elegida, no a la hora en que el cliente vino por última vez.
+      </p>
+      <p className="text-xs text-gray-400 -mt-2">
         Los avisos programados solo llegan a quien tiene la tarjeta instalada en su celular. En Android llegan como mensaje de la tarjeta (Google permite 3 avisos con notificación por tarjeta al día; los demás quedan en la tarjeta sin notificar).
       </p>
       {typedRows.map(({ key, title, when, scheduled }) => {

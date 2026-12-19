@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { localNow, isBirthdayToday, birthdayMonthDaysToday, isSendTime, lastVisitOf, isInactiveDue, birthdayPeriod, isLeapYear } from '../lib/loyalty/scheduled-notices-logic.js'
+import { localNow, isBirthdayToday, birthdayMonthDaysToday, isSendTime, lastVisitOf, localDateOf, isInactiveDue, birthdayPeriod, isLeapYear } from '../lib/loyalty/scheduled-notices-logic.js'
 import { resolveNoticeSendHour, DEFAULT_NOTICE_SEND_HOUR, loyaltyProgramSchema } from '@storehub/schemas'
 
 const TZ = 'America/Mexico_City'
@@ -45,16 +45,55 @@ describe('avisos programados: cumpleaños', () => {
   })
 })
 
-describe('avisos programados: última visita', () => {
-  const now = new Date('2027-03-16T18:00:00Z')
+describe('avisos programados: última visita (días de calendario en la hora de la tienda)', () => {
+  const day = (iso: string, days = 7) => (today: string) => isInactiveDue(new Date(iso), today, days, TZ)
   it('cuenta desde la última visita, o desde el alta si nunca vino', () => {
     const created = new Date('2027-01-01T00:00:00Z')
     expect(lastVisitOf({ lastScanAt: null, createdAt: created })).toBe(created)
     const scan = new Date('2027-02-10T00:00:00Z')
     expect(lastVisitOf({ lastScanAt: scan, createdAt: created })).toBe(scan)
   })
-  it('vence al cumplir N días sin venir', () => {
-    expect(isInactiveDue(new Date('2027-02-14T18:00:00Z'), now, 30)).toBe(true)
-    expect(isInactiveDue(new Date('2027-02-15T18:00:01Z'), now, 30)).toBe(false)
+  it('no depende de la hora de la visita: 09:00 y 21:00 locales vencen el mismo día', () => {
+    // 2027-03-01 09:00 y 21:00 en CDMX (UTC-6, sin horario de verano en 2027)
+    for (const iso of ['2027-03-01T15:00:00Z', '2027-03-02T03:00:00Z']) {
+      expect(day(iso)('2027-03-07')).toBe(false)
+      expect(day(iso)('2027-03-08')).toBe(true)
+    }
+  })
+  it('UTC contra hora local: una visita a las 21:00 locales cuenta como ese día, no como el siguiente', () => {
+    // 2027-03-02T03:00Z es el 2 en UTC pero el 1 en la tienda
+    expect(localDateOf(new Date('2027-03-02T03:00:00Z'), TZ)).toBe('2027-03-01')
+    expect(day('2027-03-02T03:00:00Z')('2027-03-08')).toBe(true)
+  })
+  it('23:59 y 00:01 locales caen en días distintos', () => {
+    const late = '2027-03-02T05:59:00Z' // 23:59 del 1
+    const early = '2027-03-02T06:01:00Z' // 00:01 del 2
+    expect(day(late)('2027-03-08')).toBe(true)
+    expect(day(early)('2027-03-08')).toBe(false)
+    expect(day(early)('2027-03-09')).toBe(true)
+  })
+  it('cruza fin de mes, fin de año y febrero bisiesto', () => {
+    expect(day('2027-12-28T18:00:00Z')('2028-01-03')).toBe(false)
+    expect(day('2027-12-28T18:00:00Z')('2028-01-04')).toBe(true)
+    expect(day('2028-02-25T18:00:00Z')('2028-03-03')).toBe(true) // 2028 es bisiesto: 25 feb + 7 = 3 mar
+    expect(day('2028-02-25T18:00:00Z')('2028-03-02')).toBe(false)
+    expect(day('2027-02-25T18:00:00Z')('2027-03-04')).toBe(true) // 2027 no: 25 feb + 7 = 4 mar
+  })
+  it('otra zona horaria (Tijuana, UTC-8) usa su propio día', () => {
+    // 2027-03-02T05:00Z: 23:00 del 1 en CDMX... y 21:00 del 1 en Tijuana; 2027-03-02T07:00Z: 01:00 del 2 en CDMX, 23:00 del 1 en Tijuana
+    expect(localDateOf(new Date('2027-03-02T07:00:00Z'), 'America/Mexico_City')).toBe('2027-03-02')
+    expect(localDateOf(new Date('2027-03-02T07:00:00Z'), 'America/Tijuana')).toBe('2027-03-01')
+  })
+  it('N = 1: toca al día siguiente en calendario, aunque hayan pasado pocas horas', () => {
+    expect(isInactiveDue(new Date('2027-03-02T05:59:00Z'), '2027-03-02', 1, TZ)).toBe(true) // 23:59 → 00:30
+    expect(isInactiveDue(new Date('2027-03-02T05:59:00Z'), '2027-03-01', 1, TZ)).toBe(false)
+  })
+})
+
+describe('avisos programados: hora de envío en los extremos', () => {
+  it('sendHour 0 manda desde medianoche y 23 solo en la última hora', () => {
+    expect(isSendTime({ hour: 0 }, 0)).toBe(true)
+    expect(isSendTime({ hour: 22 }, 23)).toBe(false)
+    expect(isSendTime({ hour: 23 }, 23)).toBe(true)
   })
 })
