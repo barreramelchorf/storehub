@@ -20,6 +20,7 @@ import { and, asc, eq, gte, sql } from 'drizzle-orm'
 import { addStamp, dailyLimitReached, redeemPrize } from './movements.js'
 import { businessNoon, isLateScan, type ScanReceipt } from './pos-logic.js'
 import { pushDispatcher } from './push-dispatcher.js'
+import { storeProductsOf } from '@storehub/schemas'
 
 export interface SaleCardInput { receipt: ScanReceipt; confirmLate: boolean; reward?: { productId: string; amount: number } }
 export type SaleCardStatus = 'stamped' | 'daily_limit' | 'late' | 'inactive' | 'pending' | 'rejected' | 'reversed' | 'redeemed' | 'reward_unavailable' | 'requested' | 'request_rejected' | 'error'
@@ -34,6 +35,10 @@ async function stampInTx(tx: Tx, cardId: string, o: { tenantId: string; saleId: 
   if (!card) return { status: 'inactive' as const, card: null }
   const program = await tx.query.loyaltyPrograms.findFirst({ where: (p, { eq }) => eq(p.id, card.programId) })
   if (card.status !== 'active' || !program?.active) return { status: 'inactive' as const, card }
+  // MO-3: every way a sale gives a stamp (checkout, approval of a backdated sale, a card added later) passes through here. A
+  // store without Loyalty gives none, even for a sale or a receipt that was made while it still had it.
+  const tenant = await tx.query.tenants.findFirst({ where: (t, { eq }) => eq(t.id, o.tenantId), columns: { config: true } })
+  if (!storeProductsOf(tenant?.config).loyalty) return { status: 'inactive' as const, card }
 
   if (await dailyLimitReached(tx, card.id, program.maxScansPerDay, o.at)) return { status: 'daily_limit' as const, card }
   const s = await addStamp(tx, card, program, { at: o.at, userId: o.userId, note: 'Venta', saleId: o.saleId })

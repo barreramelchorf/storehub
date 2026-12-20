@@ -12,6 +12,7 @@
 import { db, loyaltyCards } from '@storehub/db'
 import { and, asc, eq, inArray, isNull, isNotNull, lt, or, sql } from 'drizzle-orm'
 import { getGoogleConfig } from './config.js'
+import { loyaltyOnSql } from './store-loyalty.js'
 import { getGoogleObjectState, googleAccessToken } from './google-pass.js'
 
 const RECONCILE_LIMIT = 2000
@@ -26,6 +27,8 @@ export async function reconcileGoogleInstalls(opts: { log: (msg: string, extra?:
   const rows = await db.select({ id: loyaltyCards.id }).from(loyaltyCards)
     .where(and(
       inArray(loyaltyCards.status, ['active', 'blocked']),
+      // MO-3: only stores that have Loyalty (no Google calls for a store that turned it off; they resume when it is back on).
+      sql`${loyaltyCards.tenantId} in (select t.id from tenants t where ${loyaltyOnSql(sql`t.config`)})`,
       or(
         isNull(loyaltyCards.googleCheckedAt),
         and(isNotNull(loyaltyCards.googleLinkOpenedAt), lt(loyaltyCards.googleCheckedAt, day)),

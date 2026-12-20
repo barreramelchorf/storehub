@@ -16,6 +16,7 @@ import { db, loyaltyCards, loyaltyPrograms, loyaltyExpiryApplications, loyaltyEx
 import { and, asc, eq, gt, inArray, isNull, lt, sql } from 'drizzle-orm'
 import {
   businessDayEnd, expiryApplyProblem, isCalendarYmd, formatMoney, formatShortDate, isMoneyType, displayFirstName,
+  cardTypeAllowed, CARD_TYPES_ADDON_REMOVED, type LoyaltyAddons,
 } from '@storehub/schemas'
 import { expireIfDue } from './movements.js'
 import { sendCardUpdate } from './push-dispatcher.js'
@@ -158,10 +159,12 @@ async function applicationCardIds(applicationId: string): Promise<string[]> {
   return rows.map((r) => r.id)
 }
 
-export async function applyExpiry(o: { tenantId: string; programId: string; userId: string; ymd: string; underResponsibility: boolean; confirmWord?: string; businessName: string; now?: Date }) {
+export async function applyExpiry(o: { tenantId: string; programId: string; userId: string; ymd: string; underResponsibility: boolean; confirmWord?: string; businessName: string; addons: LoyaltyAddons; now?: Date }) {
   const now = o.now ?? new Date()
   const program = await moneyProgram(o.tenantId, o.programId)
   if (!program) return { status: 404 as const, body: { error: 'Programa de saldo no encontrado' } }
+  // MO-2: a store that no longer has the card-types add-on does not set new expiry dates on that type of card.
+  if (!cardTypeAllowed(program.cardType, o.addons)) return { status: 409 as const, body: { error: CARD_TYPES_ADDON_REMOVED } }
   if (o.underResponsibility && o.confirmWord?.trim().toUpperCase() !== 'ENTIENDO') {
     return { status: 400 as const, body: { error: 'Para aplicar con menos de 30 días de aviso escribe ENTIENDO.' } }
   }

@@ -14,6 +14,16 @@ describe('canAccessNav (M-6: abrir una sección por URL)', () => {
     }
     expect(canAccessNav(loyalty, admin, { modules: { loyalty: true } }, true)).toBe(true)
   })
+  it('Lealtad apagada pero con datos (el servidor dice loyaltyReadOnly): la sección abre; una tienda que nunca la tuvo, no', () => {
+    const off = { modules: { pos: true, loyalty: false } }
+    expect(canAccessNav(loyalty, admin, off, true, true)).toBe(true)
+    expect(canAccessNav(loyalty, ['loyalty.scan'], off, true, true)).toBe(true)
+    expect(canAccessNav(loyalty, admin, off, true, false)).toBe(false)
+    expect(canAccessNav(loyalty, admin, { modules: { pos: true } }, true)).toBe(false)
+    // The read-only flag opens Loyalty only; it does not open other sections nor skip the permission.
+    expect(canAccessNav(loyalty, ['sales.delete'], off, true, true)).toBe(false)
+    expect(canAccessNav(sales, admin, { modules: { pos: false, loyalty: false } }, true, true)).toBe(false)
+  })
   it('un cajero con solo loyalty.scan entra a Lealtad si la tienda la tiene, y no si no', () => {
     expect(canAccessNav(loyalty, ['loyalty.scan'], { modules: { loyalty: true } }, true)).toBe(true)
     expect(canAccessNav(loyalty, ['loyalty.scan'], { modules: { pos: true } }, true)).toBe(false)

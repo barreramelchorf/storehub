@@ -44,11 +44,12 @@ export function classifyRoute(url: string): RouteClass | null {
  * Decision D-1 (owner, 2026-12-20): when a store does NOT have Loyalty (never contracted, or turned off), the panel is
  * READ-ONLY plus SPENDING EXISTING BALANCE. Allowed: listing and looking up cards, programs and campaigns; spending an
  * existing gift/cashback balance; using an existing coupon; redeeming an already earned reward. Everything that creates or
- * adds value (scan to add stamps/points, adjustments, top-ups, selling cards, campaigns, creating/editing programs, delivery
- * links, nearby, logo, expiry, block/void/delete) is refused with 403 `loyalty_not_contracted`.
+ * adds value (scan to add stamps/points, point adjustments, top-ups, selling cards, campaigns, creating/editing programs, delivery
+ * links, nearby, logo, expiry, void/delete, reverting a movement) is refused with 403 `loyalty_not_contracted`.
  *
  * Keys are "METHOD url-as-registered". HEAD counts as GET. A route not listed here is refused: to open one more, add it here
- * (batch L03 refines what happens INSIDE `operate`, e.g. no new cashback, and may move routes in or out of this list).
+ * Batch L03 added block/unblock (protects a customer whose card was stolen), `balance-adjust` (negative only) and the read-only
+ * `lookup` and `access`; void and revert stay out because they change value.
  */
 export const LOYALTY_OFF_ALLOWED: ReadonlySet<string> = new Set([
   // Read-only
@@ -65,9 +66,16 @@ export const LOYALTY_OFF_ALLOWED: ReadonlySet<string> = new Set([
   'GET /api/admin/loyalty/campaigns',
   'GET /api/admin/loyalty/campaigns/:id',
   'GET /api/admin/loyalty/campaigns/audience',
+  'GET /api/admin/loyalty/access',     // tells the panel whether to open read-only (a store that had Loyalty) or not at all
   // Spend what the customer already has
-  'POST /api/admin/loyalty/operate',  // spend gift/cashback balance, use a coupon (L03: nothing that adds value inside it)
-  'POST /api/admin/loyalty/redeem',   // redeem a reward already earned
+  'POST /api/admin/loyalty/lookup',    // the read-only scanner: shows the card, never adds a visit or a point
+  'POST /api/admin/loyalty/operate',   // spend gift/cashback balance, use a coupon. Inside (L03): no new cashback, no discount use
+  'POST /api/admin/loyalty/redeem',    // redeem a reward already earned
+  // Protect the customer (L03): a stolen card must be blockable whatever the plan. Neither adds value.
+  'POST /api/admin/loyalty/cards/:id/block',
+  'POST /api/admin/loyalty/cards/:id/unblock',
+  // Correct a balance (L03): only TAKING money off passes; the handler refuses a positive adjustment with 403 when Loyalty is off.
+  'POST /api/admin/loyalty/cards/:id/balance-adjust',
 ])
 
 const routeKey = (method: string, url: string) => `${method === 'HEAD' ? 'GET' : method} ${url}`

@@ -64,11 +64,13 @@ function MoneyField({ label, value, onChange, hint, signed, autoFocus }: { label
 // ─── Scanner: a gift card was read ──────────────────────────────────────────
 
 /** Balance and "Usar saldo" for a scanned gift card. Spending needs the code read from the QR (never a phone lookup). */
-export function GiftScanPanel({ token, result, scannedCode, onUpdated }: {
+export function GiftScanPanel({ token, result, scannedCode, onUpdated, hideSpendOnlyNote = false }: {
   token: string
   result: { card: { customerName: string; balanceCents: number; status: string; expiresAt?: string | null }; canSpend: boolean; spendOnly?: boolean; programName?: string; config?: { maxOperationCents?: number } }
   scannedCode: string | null
   onUpdated: (card: any) => void
+  /** The read-only Loyalty screen already says, once, that only existing balance can be used. */
+  hideSpendOnlyNote?: boolean
 }) {
   const [amount, setAmount] = useState('')
   const [requestId, setRequestId] = useState(() => crypto.randomUUID())
@@ -114,7 +116,7 @@ export function GiftScanPanel({ token, result, scannedCode, onUpdated }: {
       <p className="text-4xl font-bold text-gray-900" data-testid="gift-balance">{formatMoney(balance)}</p>
       <BalanceExpiry expiresAt={result.card.expiresAt} />
       {result.card.status !== 'active' && <p className="mt-3 bg-amber-50 text-amber-800 rounded-lg px-3 py-2 text-sm">Esta tarjeta no está activa; no se puede usar el saldo.</p>}
-      {result.spendOnly && result.card.status === 'active' && <p className="mt-3 bg-amber-50 text-amber-800 rounded-lg px-3 py-2 text-sm">{GIFT_SPEND_ONLY}</p>}
+      {result.spendOnly && !hideSpendOnlyNote && result.card.status === 'active' && <p className="mt-3 bg-amber-50 text-amber-800 rounded-lg px-3 py-2 text-sm">{GIFT_SPEND_ONLY}</p>}
       {done && (
         <p className="mt-3 bg-green-50 text-green-800 rounded-lg px-3 py-2 text-sm font-medium" role="status">
           ✅ Se descontaron {formatMoney(done.spent)}. Saldo: {formatMoney(done.left)}
@@ -373,11 +375,13 @@ export function VoidWithBalanceModal({ token, card, onClose, onDone }: {
 type CashbackCfg = { percentBp: number; minPurchaseCents: number; maxOperationCents?: number }
 
 /** Register a purchase on a scanned cashback card: the cashier types the total and, optionally, the balance used. */
-export function CashbackScanPanel({ token, result, scannedCode, onUpdated }: {
+export function CashbackScanPanel({ token, result, scannedCode, onUpdated, hideSpendOnlyNote = false }: {
   token: string
   result: { card: { customerName: string; balanceCents: number; status: string; expiresAt?: string | null }; canSpend: boolean; spendOnly?: boolean; programName?: string; config?: CashbackCfg; recent?: { createdAt: string; type: string; amountCents: number | null; purchaseCents: number | null } | null }
   scannedCode: string | null
   onUpdated: (card: any) => void
+  /** The read-only Loyalty screen already says, once, that only existing balance can be used. */
+  hideSpendOnlyNote?: boolean
 }) {
   const { pos } = useStoreProducts(token)
   const [purchase, setPurchase] = useState('')
@@ -450,7 +454,7 @@ export function CashbackScanPanel({ token, result, scannedCode, onUpdated }: {
       <p className="text-4xl font-bold text-gray-900" data-testid="cashback-balance">{formatMoney(balance)}</p>
       <BalanceExpiry expiresAt={result.card.expiresAt} />
       {result.card.status !== 'active' && <p className="mt-3 bg-amber-50 text-amber-800 rounded-lg px-3 py-2 text-sm">Esta tarjeta no está activa; no se puede registrar la compra.</p>}
-      {spendOnly && result.card.status === 'active' && <p className="mt-3 bg-amber-50 text-amber-800 rounded-lg px-3 py-2 text-sm">{CASHBACK_SPEND_ONLY}</p>}
+      {spendOnly && !hideSpendOnlyNote && result.card.status === 'active' && <p className="mt-3 bg-amber-50 text-amber-800 rounded-lg px-3 py-2 text-sm">{CASHBACK_SPEND_ONLY}</p>}
       {recentMin !== null && (
         <p className="mt-3 bg-amber-50 text-amber-800 rounded-lg px-3 py-2 text-sm" role="status">
           Hace {recentMin} min ya se registró una compra en esta tarjeta. Revisa que no sea la misma.

@@ -25,6 +25,7 @@ const CANCEL_TEXT: Record<string, string> = {
   expired: 'Ya había vencido',
   program_inactive: 'El programa estaba desactivado',
   loyalty_off: 'Lealtad no estaba activa',
+  addon_removed: 'La tienda ya no tiene este tipo de tarjeta',
   superseded: 'Salió una oferta más reciente',
 }
 

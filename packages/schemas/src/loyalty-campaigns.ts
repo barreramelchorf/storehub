@@ -18,7 +18,7 @@ export const CAMPAIGN_MAX_LATE_MINUTES = 120
 
 export type CampaignStatus = 'scheduled' | 'pending' | 'sending' | 'sent' | 'failed' | 'cancelled'
 /** Why a campaign was cancelled (column cancel_reason). `owner` is a person, the rest are decided by the worker. */
-export type CampaignCancelReason = 'owner' | 'late' | 'expired' | 'program_inactive' | 'loyalty_off' | 'superseded'
+export type CampaignCancelReason = 'owner' | 'late' | 'expired' | 'program_inactive' | 'loyalty_off' | 'addon_removed' | 'superseded'
 
 /** Only a campaign still waiting for its time can be edited or cancelled; once the worker took it, it is on its way. */
 export const campaignChangeable = (status: string): boolean => status === 'scheduled'

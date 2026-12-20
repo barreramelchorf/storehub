@@ -14,6 +14,7 @@ import { resolveNotifications, resolveNoticeSendHour, renderNotification, cardTy
 import { localNow, birthdayMonthDaysToday, birthdayPeriod, isBirthdayToday, isSendTime, type NoticeKind } from './scheduled-notices-logic.js'
 import { sendCardUpdate } from './push-dispatcher.js'
 import { getGoogleConfig } from './config.js'
+import { loyaltyOnSql, storeHasLoyalty } from './store-loyalty.js'
 
 /** SQL (card alias `c`): a notice can reach the card. Twin of reachableSql in install-state-sql.ts. */
 export function reachable() {
@@ -49,7 +50,7 @@ export async function runNoticesTick(opts: { enqueue: (job: NoticeJob) => Promis
   const programs = (await db.execute(sql`
     select p.id, p.tenant_id, p.notifications, p.card_type, p.active
     from loyalty_programs p join tenants t on t.id = p.tenant_id
-    where (p.active or p.card_type in ('gift', 'cashback')) and coalesce(t.config->'modules'->>'loyalty', 'false') = 'true'`)) as unknown as ProgramRow[]
+    where (p.active or p.card_type in ('gift', 'cashback')) and ${loyaltyOnSql(sql`t.config`)}`)) as unknown as ProgramRow[]
   const totals = { programs: 0, queued: 0, skipped: 0 }
 
   for (const p of programs) {
@@ -144,6 +145,8 @@ export async function deliverNotice(job: NoticeJob, opts: { isLastAttempt?: bool
     const program = await db.query.loyaltyPrograms.findFirst({ where: (p, { eq }) => eq(p.id, entry.programId) })
     const tenant = await db.query.tenants.findFirst({ where: (t, { eq }) => eq(t.id, entry.tenantId), columns: { name: true } })
     if (!card || !program || card.status !== 'active') return await fail('La tarjeta ya no está activa')
+    // MO-3: queued while the store had Loyalty and sent after it was turned off: nothing goes out.
+    if (!(await storeHasLoyalty(entry.tenantId))) return await fail('Lealtad se apagó antes de enviarse')
     // Notices written when they were created (an expiry applied or cancelled by the owner) carry their own text.
     const preset = entry.message
     const setting = preset ? null : resolveNotifications(program.notifications, program.cardType)[entry.kind as 'birthday' | 'inactive' | 'expiring']

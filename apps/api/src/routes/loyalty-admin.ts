@@ -27,15 +27,16 @@ import { checkSearchLock, recordSeenCards } from '../lib/loyalty/search-guard.js
 import { SEARCH_LIMIT } from '../lib/rate-limits.js'
 import crypto from 'node:crypto'
 import { HANDOFF_TTL_MS, handoffStatus, handoffBlockedReason } from '../lib/loyalty/card-handoff.js'
-import { handoffNeedsManager, loyaltyProgramSchema, loyaltyScanSchema, loyaltyRedeemSchema, loyaltyAdjustSchema, loyaltyCampaignSchema, loyaltyCampaignUpdateSchema, scheduleProblem, campaignChangeable, normalizeMxPhone, normalizeMemberCode, cardTypeOf, isMoneyType, giftConfigOf, cashbackConfigOf, balanceExpiryMonthsOf, couponConfigOf, couponState, discountConfigOf, discountExpired, discountText, loyaltyVoidSchema, formatMoney, loyaltyAddonsOf, programCreationProblem, programTakesNew, cardTypeAllowed, CARD_TYPES_ADDON_REACTIVATE, CARD_TYPES_ADDON_REQUIRED, resolveNearby, nearbyLocationBodySchema, roundCoordinate, type NearbyLocation } from '@storehub/schemas'
+import { handoffNeedsManager, loyaltyProgramSchema, loyaltyScanSchema, loyaltyRedeemSchema, loyaltyAdjustSchema, loyaltyCampaignSchema, loyaltyCampaignUpdateSchema, scheduleProblem, campaignChangeable, normalizeMxPhone, normalizeMemberCode, cardTypeOf, isMoneyType, giftConfigOf, cashbackConfigOf, balanceExpiryMonthsOf, couponConfigOf, couponState, discountConfigOf, discountExpired, discountText, loyaltyVoidSchema, formatMoney, loyaltyAddonsOf, programCreationProblem, programTakesNew, cardTypeAllowed, CARD_TYPES_ADDON_REMOVED, CARD_TYPES_ADDON_REACTIVATE, CARD_TYPES_ADDON_REQUIRED, resolveNearby, nearbyLocationBodySchema, roundCoordinate, type NearbyLocation } from '@storehub/schemas'
 import { adjustBalance, expireIfDue } from '../lib/loyalty/movements.js'
 import { authenticate } from '../middleware/auth.js'
-import { requirePermission } from '../middleware/permissions.js'
+import { requirePermission, requireAnyPermission } from '../middleware/permissions.js'
 import { hasReachedReward, pointsToReward } from '../lib/loyalty/scan-logic.js'
 import { addStamp, dailyLimitReached, redeemPrize } from '../lib/loyalty/movements.js'
 import { pushDispatcher } from '../lib/loyalty/push-dispatcher.js'
 import { countReachable } from '../lib/loyalty/campaigns.js'
 import { lockProgramCampaigns, campaignClash, clashMessage, campaignLockedMessage } from '../lib/loyalty/scheduled-campaigns.js'
+import { loyaltyReadOnlyOf } from '../lib/loyalty/store-loyalty.js'
 import { installView } from '../lib/loyalty/install-state.js'
 import { scanCardView } from '../lib/loyalty/card-view.js'
 import { resolveProgramType } from '../lib/loyalty/program-type.js'
@@ -89,12 +90,38 @@ function notificationsToStore(incoming: Record<string, any>, stored: unknown, ca
   return { ok: true as const, notifications: { ...rest, ...(merged.nearby ? { nearby: merged.nearby } : {}) } }
 }
 
-/** What the scanner shows about the prize: description and how many are ready to redeem. */
 /** D14: a program of a type the store no longer has can be edited and deactivated, but not turned back on. */
 function reactivationRefused(before: { active: boolean; cardType: string | null }, nextActive: boolean, tenantConfig: unknown): boolean {
   return !before.active && nextActive && !cardTypeAllowed(before.cardType, loyaltyAddonsOf(tenantConfig))
 }
 
+/**
+ * What the scanner shows for a card that is not a stamp card (gift, cashback, coupon, discount): the card, its program and the
+ * data the panel needs to ask for an amount. READS only; the money moves in a second call (routes/loyalty-balance.ts). Shared by
+ * `scan` and by the read-only `lookup` (store without Loyalty), so both show the same thing.
+ */
+async function moneyCardScanBody(tx: Pick<typeof db, 'select'>, card: typeof loyaltyCards.$inferSelect, program: typeof loyaltyPrograms.$inferSelect, o: { now: Date; spendOnly: boolean; canSpend: boolean }) {
+  // A purchase registered minutes ago is shown to the cashier (the same purchase twice is the usual slip).
+  const [recent] = await tx.select({ createdAt: loyaltyTransactions.createdAt, type: loyaltyTransactions.type, amountCents: loyaltyTransactions.amountCents, purchaseCents: loyaltyTransactions.purchaseCents })
+    .from(loyaltyTransactions)
+    .where(and(eq(loyaltyTransactions.cardId, card.id), gt(loyaltyTransactions.createdAt, new Date(o.now.getTime() - 10 * 60_000)), inArray(loyaltyTransactions.type, ['cashback', 'spend', 'discount_use'])))
+    .orderBy(desc(loyaltyTransactions.createdAt)).limit(1)
+  return {
+    card: scanCardView(card),
+    cardType: cardTypeOf(program.cardType),
+    programName: program.name,
+    needsInput: true,
+    spendOnly: o.spendOnly,
+    canSpend: o.canSpend,
+    config: cardTypeOf(program.cardType) === 'cashback' ? cashbackConfigOf(program.typeConfig) : cardTypeOf(program.cardType) === 'coupon' ? couponConfigOf(program.typeConfig)
+      : cardTypeOf(program.cardType) === 'discount' ? discountConfigOf(program.typeConfig) : giftConfigOf(program.typeConfig),
+    ...(cardTypeOf(program.cardType) === 'discount' ? { discountExpired: discountExpired(card, o.now) } : {}),
+    ...(cardTypeOf(program.cardType) === 'coupon' ? { couponState: couponState(card, o.now) } : {}),
+    recent: recent ?? null,
+  }
+}
+
+/** What the scanner shows about the prize: description and how many are ready to redeem. */
 function rewardView(points: number, program: { rewardThreshold: number | null; rewardDescription: string | null }) {
   const threshold = program.rewardThreshold && program.rewardThreshold > 0 ? program.rewardThreshold : null
   return {
@@ -718,27 +745,7 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
       // call (routes/loyalty-balance.ts, with its own idempotency key). Spending needs the QR's member code: a phone
       // lookup (or an old UUID QR) shows the balance but cannot spend it.
       if (cardTypeOf(program.cardType) !== 'stamps') {
-        // A purchase registered minutes ago is shown to the cashier (the same purchase twice is the usual slip).
-        const [recent] = await tx.select({ createdAt: loyaltyTransactions.createdAt, type: loyaltyTransactions.type, amountCents: loyaltyTransactions.amountCents, purchaseCents: loyaltyTransactions.purchaseCents })
-          .from(loyaltyTransactions)
-          .where(and(eq(loyaltyTransactions.cardId, card.id), gt(loyaltyTransactions.createdAt, new Date(now.getTime() - 10 * 60_000)), inArray(loyaltyTransactions.type, ['cashback', 'spend', 'discount_use'])))
-          .orderBy(desc(loyaltyTransactions.createdAt)).limit(1)
-        return {
-          status: 200,
-          body: {
-            card: scanCardView(card),
-            cardType: cardTypeOf(program.cardType),
-            programName: program.name,
-            needsInput: true,
-            spendOnly,
-            canSpend: parsed.data.via === 'qr' && !isUuid && !!code,
-            config: cardTypeOf(program.cardType) === 'cashback' ? cashbackConfigOf(program.typeConfig) : cardTypeOf(program.cardType) === 'coupon' ? couponConfigOf(program.typeConfig)
-              : cardTypeOf(program.cardType) === 'discount' ? discountConfigOf(program.typeConfig) : giftConfigOf(program.typeConfig),
-            ...(cardTypeOf(program.cardType) === 'discount' ? { discountExpired: discountExpired(card, now) } : {}),
-            ...(cardTypeOf(program.cardType) === 'coupon' ? { couponState: couponState(card, now) } : {}),
-            recent: recent ?? null,
-          },
-        }
+        return { status: 200, body: await moneyCardScanBody(tx, card, program, { now, spendOnly, canSpend: parsed.data.via === 'qr' && !isUuid && !!code }) }
       }
 
       // Daily limit and the stamp itself: lib/loyalty/stamp.ts (shared with POS sales).
@@ -804,6 +811,54 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
     // notice (if enabled in the program); Apple reads it from the last movement.
     if (out.push) pushDispatcher.updateCard(out.push.cardId, undefined, { prizeEarned: out.push.prizeEarned, earned: true })
     return reply.code(out.status).send(out.body)
+  })
+
+  // ─── Look up a card without changing anything (the scanner of a store whose Loyalty is off) ─────────────────
+  // Same card lookup as `scan`, but it never adds a visit or a point: it only shows what the card has, so the cashier can charge a
+  // balance, use a coupon or redeem a prize the customer already earned (decision D-1; those are the calls that follow, to
+  // /operate and /redeem). Open with Loyalty off. No row lock: nothing is written. Stamp cards are shown even when their program
+  // is deactivated, because /redeem lets an earned prize be given anyway.
+  app.post('/api/admin/loyalty/lookup', { preHandler: requirePermission('loyalty.scan') }, async (request, reply) => {
+    const parsed = loyaltyScanSchema.safeParse(request.body)
+    if (!parsed.success) return reply.code(400).send({ error: parsed.error.errors[0]?.message ?? 'cardId inválido' })
+    const tenantId = request.tenant.id
+    const scanned = parsed.data.cardId
+    const code = normalizeMemberCode(scanned)
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(scanned)
+    if (!isUuid) {
+      const stop = await guardCardCode(request, code)
+      if (stop) {
+        if (stop.retryAfterSec) reply.header('Retry-After', String(stop.retryAfterSec))
+        return reply.code(stop.status).send(stop.body)
+      }
+    }
+    const card = await db.query.loyaltyCards.findFirst({
+      where: (c, { eq, and }) => and(isUuid ? eq(c.id, scanned) : eq(c.memberCode, code ?? ''), eq(c.tenantId, tenantId)),
+    })
+    if (!card) return reply.code(404).send({ error: 'Tarjeta no encontrada' })
+    if (card.status === 'voided') return reply.code(409).send({ error: 'Tarjeta anulada.' })
+    if (card.status !== 'active') return reply.code(409).send({ error: 'Tarjeta bloqueada' })
+    const program = await db.query.loyaltyPrograms.findFirst({ where: (p, { eq }) => eq(p.id, card.programId) })
+    if (!program) return reply.code(409).send({ error: 'Programa inactivo' })
+    const now = new Date()
+    if (cardTypeOf(program.cardType) !== 'stamps') {
+      if (!program.active && !['gift', 'cashback'].includes(cardTypeOf(program.cardType))) return reply.code(409).send({ error: 'Programa inactivo' })
+      const spendOnly = !programTakesNew(program, loyaltyAddonsOf(request.tenant.config))
+      return moneyCardScanBody(db, card, program, { now, spendOnly, canSpend: parsed.data.via === 'qr' && !isUuid && !!code })
+    }
+    return {
+      card: scanCardView(card),
+      earned: 0,
+      lookupOnly: true,
+      reward: rewardView(card.points, program),
+      pointsToReward: pointsToReward(card.points, program.rewardThreshold),
+    }
+  })
+
+  // The panel asks this when the store's own config says Loyalty is off: should the Loyalty section open in read-only mode?
+  // True only for a store that HAD Loyalty (it has programs). A store that never had it gets false and sees no Loyalty at all.
+  app.get('/api/admin/loyalty/access', { preHandler: requireAnyPermission('loyalty.scan', 'loyalty.manage') }, async (request) => {
+    return { loyaltyReadOnly: await loyaltyReadOnlyOf(request.tenant) }
   })
 
   // ─── Redeem a prize: ONLY with the card's QR ──────────────────────────────
@@ -935,6 +990,8 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
       program = all.length === 1 ? all[0] : undefined
     }
     if (!program) return reply.code(409).send({ error: 'Especifica el programa de la campaña' })
+    // MO-2: no offers to a type of card the store no longer has (the worker checks again when it sends).
+    if (!cardTypeAllowed(program.cardType, loyaltyAddonsOf(request.tenant.config))) return reply.code(409).send({ error: CARD_TYPES_ADDON_REMOVED })
 
     // Target = active cards a notice can reach (an iPhone registered, or Android not ruled out). The worker counts
     // again when it starts sending (and, for a scheduled campaign, at its send time: this number is only a preview).

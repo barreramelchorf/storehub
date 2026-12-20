@@ -177,8 +177,8 @@ describe('usar y apagar: una tienda con Lealtad y clientes reales, luego sin Lea
       ['POST', '/api/admin/loyalty/campaigns', { name: 'C', message: 'hola' }],
       ['POST', `/api/admin/loyalty/cards/${cardId}/handoff`, {}],
       ['POST', `/api/admin/loyalty/cards/${cardId}/topup`, { amount: 10 }],
-      ['POST', `/api/admin/loyalty/cards/${cardId}/balance-adjust`, { amount: 10 }],
-      ['POST', `/api/admin/loyalty/cards/${cardId}/block`, {}],
+      ['POST', `/api/admin/loyalty/cards/${cardId}/balance-adjust`, { amount: '10', note: 'suma' }], // only a positive one is refused (L03)
+      ['POST', `/api/admin/loyalty/cards/${cardId}/void`, {}],
       ['POST', '/api/admin/pos/loyalty/scan', { code: memberCode }],
     ]
     for (const [m, path, body] of refused) {

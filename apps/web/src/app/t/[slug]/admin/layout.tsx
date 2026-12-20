@@ -94,10 +94,22 @@ export default function TenantAdminLayout({ children }: { children: React.ReactN
     { href: `${base}/settings`, label: 'Configuración', icon: '⚙️', permission: 'settings.manage' },
   ]
 
-  // Same rule for the menu and for the redirect below: permission (or an alternative one), POS and the section's module.
+  // A store whose Loyalty is off but that HAS loyalty data opens the section read-only. The server decides (it knows whether the
+  // store has programs); only asked when the store's config says Loyalty is off and the user could use the section.
   const posOn = storeProductsOf(tenantConfig?.config).pos
+  const canUseLoyalty = userPermissions.includes('loyalty.manage') || userPermissions.includes('loyalty.scan')
+  const loyaltyOffInConfig = !!tenantConfig && !storeProductsOf(tenantConfig.config).loyalty
+  const { data: loyaltyAccess, isLoading: loyaltyAccessLoading } = useQuery({
+    queryKey: ['loyalty-access'],
+    queryFn: () => api('/api/admin/loyalty/access', { token: token! }),
+    enabled: !!token && !mustChangePassword && loyaltyOffInConfig && canUseLoyalty,
+  })
+  const loyaltyReadOnly = loyaltyAccess?.loyaltyReadOnly === true
+  // The answer has not arrived: do not bounce someone who reloads /admin/loyalty (the menu keeps hiding the section meanwhile).
+  const loyaltyAccessPending = loyaltyOffInConfig && canUseLoyalty && loyaltyAccessLoading
+  // Same rule for the menu and for the redirect below: permission (or an alternative one), POS and the section's module.
   const canAccess = (n: { permission: string; alsoPermissions?: string[]; pos?: boolean; module?: string }) =>
-    canAccessNav(n, userPermissions, tenantConfig?.config, !!tenantConfig)
+    canAccessNav(n, userPermissions, tenantConfig?.config, !!tenantConfig, loyaltyReadOnly)
   const nav = allNav.filter(n => canAccess(n))
 
   // Redirect to first allowed section if user is on a page they can't access
@@ -109,6 +121,7 @@ export default function TenantAdminLayout({ children }: { children: React.ReactN
     if (!token || !hydrated || isLoginPage || isChangePasswordPage || isProfilePage) return
     if (userPermissions.length === 0) return // Token not parsed yet
     if (nav.length === 0) return // Safety: don't redirect if no nav items computed yet
+    if (loyaltyAccessPending && currentNavItem?.module === 'loyalty') return // wait for the server's answer on /admin/loyalty
 
     // /bulk (product import) is a POS page that is not in the menu.
     const onUnauthorizedPage = (isOnDashboard && !canAccess(allNav[0])) || (!posOn && pathname.startsWith(`${base}/bulk`)) ||
@@ -116,7 +129,7 @@ export default function TenantAdminLayout({ children }: { children: React.ReactN
     if (onUnauthorizedPage) {
       router.push(nav[0].href)
     }
-  }, [pathname, token, hydrated, posOn, tenantConfig])
+  }, [pathname, token, hydrated, posOn, tenantConfig, loyaltyAccessPending, loyaltyReadOnly])
 
   useEffect(() => {
     if (hydrated && !token && !isLoginPage) router.push(`${base}/login`)
@@ -229,7 +242,7 @@ export default function TenantAdminLayout({ children }: { children: React.ReactN
       <aside className={`fixed md:sticky md:top-0 top-0 left-0 h-full md:h-screen w-60 bg-[var(--color-secondary)] text-white p-5 flex flex-col z-50 transition-transform md:translate-x-0 ${menuOpen ? 'translate-x-0' : '-translate-x-full'}`}>
         <h2 className="text-lg font-bold mb-8 tracking-tight">{tenantName}</h2>
         <nav className="flex-1 space-y-1">
-          {nav.filter((n: any) => !n.module || tenantConfig?.config?.modules?.[n.module] === true).map(n => (
+          {nav.filter((n: any) => !n.module || !!tenantConfig).map(n => (
             <Link key={n.href} href={n.href}
               className={`flex items-center gap-3 py-2.5 px-3 rounded-lg text-sm transition-colors ${(pathname === n.href || pathname === n.href.replace('/admin', `/t/${slug}/admin`)) ? 'bg-white/10 text-white' : 'text-white/60 hover:text-white hover:bg-white/5'}`}>
               <span>{n.icon}</span>{n.label}

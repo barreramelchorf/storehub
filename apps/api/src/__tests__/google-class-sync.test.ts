@@ -12,7 +12,10 @@ const programData = { programName: 'Café gratis', businessName: 'Xalli', brandi
 vi.mock('../lib/loyalty/pass-builder.js', () => ({
   loadProgramPassData: vi.fn(async (id: string) => (id === 'missing' ? null : programData)),
 }))
-vi.mock('@storehub/db', () => ({ db: {} }))
+// The store's Loyalty switch is stubbed here (its real SQL and TypeScript rule are tested in store-loyalty.test.ts and the e2e).
+let storeHasLoyalty = true
+vi.mock('../lib/loyalty/store-loyalty.js', () => ({ storeHasLoyalty: async () => storeHasLoyalty }))
+vi.mock('@storehub/db', () => ({ db: { query: { loyaltyPrograms: { findFirst: async () => ({ tenantId: 't1' }) } } } }))
 const LOGO = 'https://storehub.test/api/public/storage/loyalty-assets/0123456789abcdef0123456789abcdef.png'
 vi.mock('../lib/loyalty/wallet-assets.js', () => ({ googleFallbackLogoUrl: async () => LOGO, googleHeroUrl: async () => null }))
 
@@ -47,7 +50,7 @@ beforeAll(async () => {
   const { privateKey: k } = await generateKeyPair('RS256', { extractable: true })
   privateKey = await exportPKCS8(k)
 })
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => { vi.unstubAllGlobals(); storeHasLoyalty = true })
 
 const desired = () => buildClassPayload(programData as any, 'ISS', 'p1', { logoUri: LOGO })
 const approvedInSync = () => ({ ...desired(), reviewStatus: 'APPROVED' })
@@ -87,6 +90,13 @@ describe('syncGoogleClass', () => {
   it('programa inexistente: no llama a Google', async () => {
     fakeGoogle(null)
     expect(await syncGoogleClass('missing')).toEqual({ status: 'skipped', reason: 'programa no encontrado' })
+  })
+
+  it('una tienda sin Lealtad no crea ni cambia la clase en Google (MO-3)', async () => {
+    fakeGoogle(null)
+    storeHasLoyalty = false
+    expect(await syncGoogleClass('p1')).toEqual({ status: 'skipped', reason: 'la tienda no tiene Lealtad' })
+    expect(calls, 'ni siquiera se le pregunta a Google').toEqual([])
     expect(calls).toHaveLength(0)
   })
   it('syncGoogleClassSafely nunca lanza aunque Google rechace el PATCH', async () => {

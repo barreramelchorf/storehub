@@ -25,6 +25,7 @@ import {
   cardTypeOf, formatMoney, formatPercentBp, MAX_MONEY_BALANCE_CENTS, couponConfigOf, formatShortDate, discountConfigOf, discountText, validityExpiry,
   loyaltyDiscountIssueSchema, balanceExpiryMonthsOf, balanceExpiryAt, type CardType,
   loyaltyAddonsOf, programTakesNew, cardTypeAllowed, CARD_TYPES_ADDON_REMOVED, CASHBACK_SPEND_ONLY,
+  storeProductsOf, LOYALTY_NOT_CONTRACTED, LOYALTY_NOT_CONTRACTED_CODE,
 } from '@storehub/schemas'
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission } from '../middleware/permissions.js'
@@ -39,6 +40,9 @@ import { previewExpiry, applyExpiry, cancelExpiry, previewCancelExpiry, listAppl
 // The operation zeroed an expired balance (expireIfDue) and committed it, even if it then refused: the pass is re-issued
 // so the phone shows $0 (expiredId, set inside the transaction).
 type Out = { status: number; body: Record<string, unknown>; cardId?: string; amountCents?: number; kind?: 'earned' | 'redeemed' | 'none'; duplicate?: boolean }
+
+/** The store has Loyalty on right now (`request.tenant` is read fresh on every request). */
+const loyaltyOn = (request: { tenant: { config: unknown } }) => storeProductsOf(request.tenant.config).loyalty
 
 const isPgCode = (e: any, code: string) => e?.code === code || e?.cause?.code === code
 
@@ -134,7 +138,12 @@ export async function loyaltyBalanceRoutes(app: FastifyInstance) {
       return reply.code(stop.status).send(stop.body)
     }
     if (op === 'coupon') return useCoupon(request, reply, tenantId, code, requestId)
-    if (op === 'discount') return useDiscountCard(request, reply, tenantId, code, requestId, parsed.data.amount)
+    // D-1 (MO-2): with Loyalty off `operate` only spends what the customer already has. A discount card is not a balance: each
+    // use is a new benefit, so it stays closed (as does a cashback purchase that would earn, below).
+    if (op === 'discount') {
+      if (!loyaltyOn(request)) return reply.code(403).send({ error: LOYALTY_NOT_CONTRACTED, code: LOYALTY_NOT_CONTRACTED_CODE })
+      return useDiscountCard(request, reply, tenantId, code, requestId, parsed.data.amount)
+    }
     const cents = parseMoneyToCents(parsed.data.amount)
     if (cents === null || cents <= 0) return reply.code(400).send({ error: amountProblem(cents, 0) ?? 'Monto inválido' })
     const useCents = parsed.data.useBalance === undefined || parsed.data.useBalance === '' ? 0 : parseMoneyToCents(parsed.data.useBalance)
@@ -206,7 +215,9 @@ export async function loyaltyBalanceRoutes(app: FastifyInstance) {
         }
         const computed = cashbackOutcome(cfg, cents, useCents)
         // D11 (deactivated) and D14 (types add-on removed): no new cashback; the balance can still be used.
-        const earns = programTakesNew(g.program, loyaltyAddonsOf(request.tenant.config))
+        // MO-2: with Loyalty off nothing is earned either (loyaltyAddonsOf already answers "no add-ons" then; the explicit check keeps
+        // the rule readable and independent of it).
+        const earns = loyaltyOn(request) && programTakesNew(g.program, loyaltyAddonsOf(request.tenant.config))
         const outcome = earns ? computed : { ...computed, earnedCents: 0 }
         if (!earns && useCents === 0) return { status: 409, body: { error: CASHBACK_SPEND_ONLY } }
         if (useCents === 0 && outcome.earnedCents === 0) {
@@ -292,6 +303,7 @@ export async function loyaltyBalanceRoutes(app: FastifyInstance) {
     const r = await applyExpiry({
       tenantId: request.tenant.id, programId: id, userId: request.user.id, ymd: b.date, underResponsibility: b.underResponsibility === true,
       confirmWord: typeof b.confirmWord === 'string' ? b.confirmWord : undefined, businessName: businessName(request),
+      addons: loyaltyAddonsOf(request.tenant.config),
     })
     return reply.code(r.status).send(r.body)
   })
@@ -608,6 +620,8 @@ export async function loyaltyBalanceRoutes(app: FastifyInstance) {
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.errors[0]?.message ?? 'Datos inválidos' })
     const delta = parseSignedMoneyToCents(parsed.data.amount)
     if (delta === null || delta === 0) return reply.code(400).send({ error: 'Escribe un monto válido distinto de cero (por ejemplo 50 o -50)' })
+    // MO-2 / D-1: with Loyalty off, taking money OFF a card (a correction) stays possible; adding money does not.
+    if (delta > 0 && !loyaltyOn(request)) return reply.code(403).send({ error: LOYALTY_NOT_CONTRACTED, code: LOYALTY_NOT_CONTRACTED_CODE })
 
     let expiredId: string | undefined
     const out: Out = await db.transaction(async (tx) => {
@@ -617,6 +631,9 @@ export async function loyaltyBalanceRoutes(app: FastifyInstance) {
       if (expiredCents > 0) expiredId = card.id
       const g = await moneyProgramFor(tx, card, ['gift', 'cashback'], { allowInactiveProgram: true })
       if (!g.program) return { status: 409, body: { error: g.error } }
+      // MO-2: without the card-types add-on no money is added to a gift or cashback card (it is what top-ups and sales already
+      // refuse); taking money off is still allowed.
+      if (delta > 0 && !cardTypeAllowed(g.program.cardType, loyaltyAddonsOf(request.tenant.config))) return { status: 409, body: { error: CARD_TYPES_ADDON_REMOVED } }
       // D12: no positive correction on a card whose date passed (it would hand out money that already expired). Gift
       // cards get money back with a reload (which renews the date); cashback cards with their next purchase.
       if (delta > 0 && card.expiresAt && card.expiresAt.getTime() < Date.now()) {

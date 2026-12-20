@@ -302,6 +302,11 @@ export async function syncGoogleClass(programId: string): Promise<ClassSyncResul
   const { loadProgramPassData } = await import('./pass-builder.js')
   const data = await loadProgramPassData(programId)
   if (!data) return { status: 'skipped', reason: 'programa no encontrado' }
+  // MO-3: a store without Loyalty must not create or change a class in Google Wallet (a program saved by hand, a logo change).
+  const { db } = await import('@storehub/db')
+  const owner = await db.query.loyaltyPrograms.findFirst({ where: (p, { eq }) => eq(p.id, programId), columns: { tenantId: true } })
+  const { storeHasLoyalty } = await import('./store-loyalty.js')
+  if (!owner || !(await storeHasLoyalty(owner.tenantId))) return { status: 'skipped', reason: 'la tienda no tiene Lealtad' }
   const token = await getAccessToken()
   if (!token) throw new Error('Google Wallet: no se pudo obtener access token (revisar service account)')
 

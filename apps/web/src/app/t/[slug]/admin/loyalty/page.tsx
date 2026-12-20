@@ -33,8 +33,16 @@ export default function LoyaltyAdminPage() {
   const slug = params.slug as string
   const token = getAuthStore(slug)(s => s.token)
   const [tab, setTab] = useState<Tab>('scanner')
+  // A store whose Loyalty is off but that HAS loyalty data (it had programs) opens this screen read-only (batch L03). The server
+  // says which case it is; a store that never had Loyalty gets nothing here (the layout also sends it back to the dashboard).
+  const { data: tenantInfo } = useQuery({ queryKey: ['tenant-config'], queryFn: () => api('/api/public/info', { token: token! }), enabled: !!token })
+  const loyaltyOn = storeProductsOf(tenantInfo?.config).loyalty
+  const { data: access } = useQuery({
+    queryKey: ['loyalty-access'], queryFn: () => api('/api/admin/loyalty/access', { token: token! }), enabled: !!token && !!tenantInfo && !loyaltyOn,
+  })
+  const readOnly = !loyaltyOn && access?.loyaltyReadOnly === true
 
-  if (!token) return null
+  if (!token || !tenantInfo || (!loyaltyOn && !readOnly)) return null
 
   // Cashiers only have loyalty.scan: the scanner (add a visit, find by name or phone) and the Cards tab reduced to the
   // search and "Entregar tarjeta"; the card list, campaigns and program settings need loyalty.manage (admin/manager).
@@ -52,31 +60,40 @@ export default function LoyaltyAdminPage() {
     { key: 'program', label: 'Programa', icon: '⚙️' },
   ]
   // Cashiers get the scanner and a Cards tab with only the search and "Entregar tarjeta" (the server enforces it too).
-  const tabs = canManage ? allTabs : allTabs.filter(t => t.key === 'scanner' || t.key === 'cards')
-  const current: Tab = canManage ? tab : (tab === 'cards' ? 'cards' : 'scanner')
+  // Read-only: the scanner and the card list (administrators); nothing to create or edit, so no campaigns and no program settings,
+  // and a cashier has nothing to deliver, so only the scanner.
+  const tabs = readOnly
+    ? allTabs.filter(t => t.key === 'scanner' || (canManage && t.key === 'cards'))
+    : canManage ? allTabs : allTabs.filter(t => t.key === 'scanner' || t.key === 'cards')
+  const current: Tab = readOnly ? (canManage && tab === 'cards' ? 'cards' : 'scanner') : canManage ? tab : (tab === 'cards' ? 'cards' : 'scanner')
 
   return (
     // The title and the tabs have ONE width on every tab (they used to jump from 3xl to 5xl on "Programa"); each tab keeps its
     // own reading width below them. On a phone the container is narrower than both, so nothing changes there.
     <div className="max-w-5xl" data-testid="loyalty-page">
       <PageHeader title="Lealtad" subtitle="Programa de tarjetas en Apple Wallet y Google Wallet." />
+      {readOnly && (
+        <p className="mb-4 bg-amber-50 text-amber-800 rounded-lg px-3 py-2 text-sm" role="status" data-testid="loyalty-readonly-banner">
+          Lealtad está desactivada en esta tienda: solo puedes cobrar saldos y premios que tus clientes ya tienen.
+        </p>
+      )}
       <div className="mb-6">
         <Tabs label="Sección de lealtad" value={current} onChange={setTab} items={tabs} />
       </div>
 
       {/* Every tab uses the same width as the title and the tabs above (Fernando, 2026-12-19: narrower cards looked inconsistent). */}
       <div data-testid="loyalty-tab-content">
-        {current === 'scanner' && <ScannerTab token={token} />}
-        {current === 'cards' && (canManage ? <CardsTab token={token} /> : <CashierCardsTab token={token} />)}
-        {canManage && current === 'campaigns' && <CampaignsTab token={token} />}
-        {canManage && current === 'program' && <ProgramTab token={token} />}
+        {current === 'scanner' && <ScannerTab token={token} readOnly={readOnly} />}
+        {current === 'cards' && (canManage ? <CardsTab token={token} readOnly={readOnly} /> : <CashierCardsTab token={token} />)}
+        {!readOnly && canManage && current === 'campaigns' && <CampaignsTab token={token} />}
+        {!readOnly && canManage && current === 'program' && <ProgramTab token={token} />}
       </div>
     </div>
   )
 }
 
 // ─── Scanner tab ─────────────────────────────────────────────────────────────
-function ScannerTab({ token }: { token: string }) {
+function ScannerTab({ token, readOnly = false }: { token: string; readOnly?: boolean }) {
   const [scanning, setScanning] = useState(false)
   const [result, setResult] = useState<any>(null)
   const [error, setError] = useState<string | null>(null)
@@ -98,7 +115,9 @@ function ScannerTab({ token }: { token: string }) {
     setRedeemRequestId(null)
     setRedeemed(null)
     try {
-      const res = await api('/api/admin/loyalty/scan', {
+      // Read-only (Loyalty off): the lookup shows the card and adds nothing, so the cashier can charge a balance, use a coupon or
+      // redeem a prize the customer already has.
+      const res = await api(readOnly ? '/api/admin/loyalty/lookup' : '/api/admin/loyalty/scan', {
         method: 'POST', token, body: JSON.stringify({ cardId, via, action }),
       })
       setResult(res)
@@ -160,7 +179,7 @@ function ScannerTab({ token }: { token: string }) {
           ) : (
             <button onClick={() => handleScan(m.id, 'phone')} disabled={busy || disabled}
               className="text-sm bg-green-600 text-white rounded-lg px-3 py-1.5 hover:bg-green-700 disabled:opacity-50">
-              {isMoneyType(m.program?.cardType) ? 'Ver saldo' : m.program?.cardType === 'coupon' ? 'Ver cupón' : m.program?.cardType === 'discount' ? 'Ver descuento' : 'Registrar visita'}
+              {isMoneyType(m.program?.cardType) ? 'Ver saldo' : m.program?.cardType === 'coupon' ? 'Ver cupón' : m.program?.cardType === 'discount' ? 'Ver descuento' : readOnly ? 'Ver tarjeta' : 'Registrar visita'}
             </button>
           )} />
       </div>
@@ -169,10 +188,16 @@ function ScannerTab({ token }: { token: string }) {
       {error && <p className="text-sm text-red-600 bg-red-50 rounded-lg px-3 py-2">{error}</p>}
 
       {result?.needsInput && result.cardType === 'gift' && (
-        <GiftScanPanel key={result.card.id} token={token} result={result} scannedCode={scannedCode}
+        <GiftScanPanel key={result.card.id} token={token} result={result} scannedCode={scannedCode} hideSpendOnlyNote={readOnly}
           onUpdated={(card) => setResult((prev: any) => ({ ...prev, card: { ...prev.card, ...card } }))} />
       )}
-      {result?.needsInput && result.cardType === 'discount' && (
+      {readOnly && result?.needsInput && result.cardType === 'discount' && (
+        <div className="bg-white rounded-xl border border-gray-100 p-5 text-center">
+          <h3 className="font-bold text-gray-800">{result.card.customerName}</h3>
+          <p className="text-sm text-gray-500 mt-1">Esta tarjeta es de descuento y ahora no se puede usar.</p>
+        </div>
+      )}
+      {!readOnly && result?.needsInput && result.cardType === 'discount' && (
         <DiscountScanPanel key={result.card.id} token={token} result={result} scannedCode={scannedCode}
           onUpdated={(card) => setResult((prev: any) => ({ ...prev, card: { ...prev.card, ...card }, recent: null }))} />
       )}
@@ -181,10 +206,33 @@ function ScannerTab({ token }: { token: string }) {
           onUpdated={(card) => setResult((prev: any) => ({ ...prev, card: { ...prev.card, ...card } }))} />
       )}
       {result?.needsInput && result.cardType === 'cashback' && (
-        <CashbackScanPanel key={result.card.id} token={token} result={result} scannedCode={scannedCode}
+        <CashbackScanPanel key={result.card.id} token={token} result={result} scannedCode={scannedCode} hideSpendOnlyNote={readOnly}
           onUpdated={(card) => setResult((prev: any) => ({ ...prev, card: { ...prev.card, ...card }, recent: null }))} />
       )}
-      {result && !result.needsInput && (
+      {result?.lookupOnly && (
+        <div className="bg-white rounded-xl border border-gray-100 p-5 text-center" data-testid="lookup-result">
+          <h3 className="font-bold text-gray-800">{result.card.customerName}</h3>
+          <p className="text-2xl font-bold text-gray-900 mt-3">{result.card.points} pts</p>
+          {redeemed && (
+            <p className="mt-3 bg-green-50 text-green-800 rounded-lg px-3 py-2 text-sm font-medium" role="status">
+              🎁 Premio entregado: {redeemed}
+            </p>
+          )}
+          {result.reward?.available > 0 ? (
+            <RedeemBox
+              reward={result.reward}
+              customerName={result.card.customerName}
+              scannedCode={scannedCode}
+              confirming={!!redeemRequestId}
+              redeeming={redeeming}
+              onStart={() => { setError(null); setRedeemRequestId(crypto.randomUUID()) }}
+              onCancel={() => setRedeemRequestId(null)}
+              onConfirm={confirmRedeem}
+            />
+          ) : !redeemed && <p className="text-gray-400 text-sm mt-2">No tiene premios para canjear.</p>}
+        </div>
+      )}
+      {result && !result.needsInput && !result.lookupOnly && (
         <div className="bg-white rounded-xl border border-gray-100 p-5 text-center">
           <div className="text-3xl mb-2">{result.needsChoice ? '🎁' : result.alreadyScannedToday ? '🕐' : '✅'}</div>
           <h3 className="font-bold text-gray-800">{result.card.customerName}</h3>
@@ -356,8 +404,8 @@ function formatDateTime(iso: string | null | undefined): string {
 }
 
 /** Customer detail: card data, installed-pass info, movement history (paginated) and the card actions. */
-function CardDetail({ token, cardId, onClose, onHandOff, onVoid, onBlock, onUnblock, onMoney }: {
-  token: string; cardId: string; onClose: () => void
+function CardDetail({ token, cardId, readOnly = false, onClose, onHandOff, onVoid, onBlock, onUnblock, onMoney }: {
+  token: string; cardId: string; readOnly?: boolean; onClose: () => void
   onHandOff: (c: any) => void; onVoid: (c: any) => void; onBlock: (c: any) => void; onUnblock: (c: any) => void
   onMoney: (a: BalanceAction) => void
 }) {
@@ -377,7 +425,8 @@ function CardDetail({ token, cardId, onClose, onHandOff, onVoid, onBlock, onUnbl
   const canTopUp = card?.program?.cardType === 'gift' && card?.program?.active !== false && cardTypeAllowed('gift', addons)
   const coupon = card?.program?.cardType === 'coupon'
   const discount = card?.program?.cardType === 'discount'
-  const canCorrect = money && (card?.status === 'active' || card?.status === 'blocked')
+  // Read-only (Loyalty off): nothing that adds or changes value is offered; blocking and unblocking stay (they protect the customer).
+  const canCorrect = !readOnly && money && (card?.status === 'active' || card?.status === 'blocked')
   const reversed = new Set<string>((tx?.items ?? []).filter((t: any) => t.reversesTxId).map((t: any) => t.reversesTxId))
   const Row = ({ label, children }: { label: string; children: React.ReactNode }) => (
     <div className="flex justify-between gap-4 py-1.5 text-sm border-b border-gray-50 last:border-0">
@@ -453,7 +502,7 @@ function CardDetail({ token, cardId, onClose, onHandOff, onVoid, onBlock, onUnbl
             </dl>
 
             <div className="mt-4 flex flex-wrap gap-2">
-              {money && active && (
+              {!readOnly && money && active && (
                 <>
                   {canTopUp && <button onClick={() => onMoney({ kind: 'topup', card })} className="text-sm text-white bg-green-700 hover:bg-green-800 transition-colors rounded-lg px-3 min-h-[40px]">Recargar</button>}
                   <button onClick={() => onMoney({ kind: 'adjust', card })} className="text-sm text-gray-700 hover:bg-gray-50 transition-colors border border-gray-200 rounded-lg px-3 min-h-[40px]">Ajustar saldo</button>
@@ -461,6 +510,7 @@ function CardDetail({ token, cardId, onClose, onHandOff, onVoid, onBlock, onUnbl
               )}
               {active && (
                 <>
+                  {!readOnly && <>
                   {/* Same rule as the server (cardDeliveryProblem): a used/expired coupon or an expired discount is not delivered again. */}
                   {(() => {
                     const problem = cardDeliveryProblem(card, card.program?.cardType, { timeZone: TZ })
@@ -469,6 +519,7 @@ function CardDetail({ token, cardId, onClose, onHandOff, onVoid, onBlock, onUnbl
                       : <button onClick={() => onHandOff(card)} className="text-sm text-white bg-gray-900 hover:bg-gray-800 transition-colors rounded-lg px-3 py-1.5">Entregar tarjeta</button>
                   })()}
                   <button onClick={() => onVoid(card)} className="text-sm text-gray-500 hover:text-red-500 transition-colors border border-gray-200 rounded-lg px-3 py-1.5">Anular</button>
+                  </>}
                   <button onClick={() => onBlock(card)} className="text-sm text-gray-500 hover:text-amber-600 transition-colors border border-gray-200 rounded-lg px-3 py-1.5">Bloquear</button>
                 </>
               )}
@@ -491,7 +542,7 @@ function CardDetail({ token, cardId, onClose, onHandOff, onVoid, onBlock, onUnbl
                       <th className="py-1.5 pr-3 font-medium text-right">{discount ? 'Ahorro' : 'Saldo'}</th>
                       <th className="py-1.5 pr-3 font-medium">Hecho por</th>
                       <th className="py-1.5 font-medium">Nota</th>
-                      {(canCorrect || coupon) && <th className="py-1.5 pl-3 font-medium"><span className="sr-only">Acciones</span></th>}
+                      {(canCorrect || (coupon && !readOnly)) && <th className="py-1.5 pl-3 font-medium"><span className="sr-only">Acciones</span></th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -523,7 +574,7 @@ function CardDetail({ token, cardId, onClose, onHandOff, onVoid, onBlock, onUnbl
                           )}
                           <td className="py-1.5 pr-3 text-gray-700">{t.performedByName ?? 'Sistema'}</td>
                           <td className="py-1.5 text-gray-500">{t.note || '—'}</td>
-                          {coupon && (
+                          {coupon && !readOnly && (
                             <td className="py-1.5 pl-3 text-right">
                               {t.type === 'coupon_use' && !reversed.has(t.id) && (card.status === 'active' || card.status === 'blocked') && (
                                 <button onClick={() => onMoney({ kind: 'reverse', card, tx: { id: t.id, type: t.type, amountCents: 0 } })}
@@ -592,7 +643,7 @@ function CashierCardsTab({ token }: { token: string }) {
   )
 }
 
-function CardsTab({ token }: { token: string }) {
+function CardsTab({ token, readOnly = false }: { token: string; readOnly?: boolean }) {
   const qc = useQueryClient()
   // Live search in the list: the server is asked 300 ms after the last key (not on every key); the previous list stays
   // on screen meanwhile. React Query keys the answers by text, so a late answer never replaces a newer one.
@@ -617,8 +668,8 @@ function CardsTab({ token }: { token: string }) {
   const { data: tenantInfo } = useQuery({ queryKey: ['tenant-config'], queryFn: () => api('/api/public/info', { token }) })
   const addons = loyaltyAddonsOf(tenantInfo?.config)
   // D14: without the types add-on nothing new is sold or handed out.
-  const giftPrograms = (programs ?? []).filter((p: any) => p.cardType === 'gift' && p.active && addons.cardTypes)
-  const discountPrograms = (programs ?? []).filter((p: any) => p.cardType === 'discount' && p.active && addons.cardTypes)
+  const giftPrograms = readOnly ? [] : (programs ?? []).filter((p: any) => p.cardType === 'gift' && p.active && addons.cardTypes)
+  const discountPrograms = readOnly ? [] : (programs ?? []).filter((p: any) => p.cardType === 'discount' && p.active && addons.cardTypes)
   const [issuingDiscount, setIssuingDiscount] = useState(false)
   // A card with money cannot be voided with a plain confirmation: the administrator says what happens to the balance.
   const askVoid = (c: any) => ((c.balanceCents ?? 0) > 0 ? setToVoidWithBalance(c) : setToVoid(c))
@@ -735,6 +786,7 @@ function CardsTab({ token }: { token: string }) {
               <div className="flex flex-col gap-1" onClick={(e) => e.stopPropagation()}>
                 {!voided && !blocked && (
                   <>
+                    {!readOnly && <>
                     {cardDeliveryProblem(c, c.program?.cardType, { timeZone: TZ })
                       ? <span className="text-xs text-gray-500 text-center" data-testid="handoff-blocked" title={cardDeliveryProblem(c, c.program?.cardType, { timeZone: TZ })?.staff}>{cardDeliveryProblem(c, c.program?.cardType, { timeZone: TZ })?.short}</span>
                       : <button
@@ -749,6 +801,7 @@ function CardsTab({ token }: { token: string }) {
                       className="text-xs text-gray-400 hover:text-red-500 transition-colors border border-gray-200 rounded-lg px-2.5 py-1">
                       Anular
                     </button>
+                    </>}
                     <button
                       onClick={() => setToBlock(c)}
                       title="Bloquear cliente: invalida el pase y no podrá volver a registrarse"
@@ -773,7 +826,7 @@ function CardsTab({ token }: { token: string }) {
 
       {detailId && (
         <CardDetail
-          token={token} cardId={detailId} onClose={() => setDetailId(null)}
+          token={token} cardId={detailId} readOnly={readOnly} onClose={() => setDetailId(null)}
           onHandOff={setToHandOff} onVoid={askVoid} onBlock={setToBlock} onUnblock={setToUnblock} onMoney={setMoneyAction}
         />
       )}
@@ -824,6 +877,7 @@ function CardsTab({ token }: { token: string }) {
         title="Desbloquear cliente"
         message={unblockCard.isError
           ? (unblockCard.error as Error).message
+          : readOnly ? `¿Desbloquear a ${toUnblock?.customerName}? Su tarjeta volverá a estar activa.`
           : `¿Desbloquear a ${toUnblock?.customerName}? Su tarjeta volverá a estar activa y podrá acumular puntos otra vez.`}
         confirmLabel="Desbloquear"
         danger={false}

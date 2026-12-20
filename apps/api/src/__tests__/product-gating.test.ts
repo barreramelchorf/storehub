@@ -58,7 +58,16 @@ describe('clasificación de todas las rutas registradas (PV-1)', () => {
     const registered = new Set(byClass.get('loyalty')!.map(label))
     for (const k of LOYALTY_OFF_ALLOWED) expect(registered.has(k), `entrada sin ruta: ${k}`).toBe(true)
     const writes = [...LOYALTY_OFF_ALLOWED].filter((k) => !k.startsWith('GET '))
-    expect(writes.sort()).toEqual(['POST /api/admin/loyalty/operate', 'POST /api/admin/loyalty/redeem'])
+    // Spending what exists, blocking/unblocking a card (protects the customer) and a balance correction that the handler limits to
+    // taking money off. Void, revert, top-up, sell, scan, point adjust, campaigns and programs are NOT here.
+    expect(writes.sort()).toEqual([
+      'POST /api/admin/loyalty/cards/:id/balance-adjust', 'POST /api/admin/loyalty/cards/:id/block', 'POST /api/admin/loyalty/cards/:id/unblock',
+      'POST /api/admin/loyalty/lookup', 'POST /api/admin/loyalty/operate', 'POST /api/admin/loyalty/redeem',
+    ])
+    for (const closed of ['POST /api/admin/loyalty/cards/:id/void', 'POST /api/admin/loyalty/movements/:id/reverse', 'POST /api/admin/loyalty/cards/:id/topup',
+      'POST /api/admin/loyalty/cards/:id/adjust', 'POST /api/admin/loyalty/scan', 'DELETE /api/admin/loyalty/cards/:id']) {
+      expect(LOYALTY_OFF_ALLOWED.has(closed), `${closed} debe seguir cerrada sin Lealtad`).toBe(false)
+    }
   })
 })
 

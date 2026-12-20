@@ -22,6 +22,7 @@ import { and, asc, eq, gt, inArray, sql } from 'drizzle-orm'
 import { getRateConfig } from './config.js'
 import { reachableSql } from './install-state-sql.js'
 import { sendCardUpdate } from './push-dispatcher.js'
+import { programSendRefusal, storeHasLoyalty } from './store-loyalty.js'
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
@@ -88,6 +89,18 @@ export async function processCampaign(campaignId: string, opts: { shouldStop?: (
   // scheduled / cancelled: not claimed by the tick (or cancelled): a stray job must not send them.
   if (!campaign || campaign.status === 'sent' || campaign.status === 'failed' || campaign.status === 'scheduled' || campaign.status === 'cancelled') return 'done'
 
+  // MO-3: a store without Loyalty (turned off after the campaign was queued) sends nothing, and neither does one that lost the
+  // card-types add-on for this program. The campaign is closed with the reason the panel shows, not left waiting.
+  const program = await db.query.loyaltyPrograms.findFirst({ where: (p, { eq }) => eq(p.id, campaign.programId), columns: { cardType: true } })
+  const stopReason = async () => program ? programSendRefusal(campaign.tenantId, program) : 'loyalty_off' as const
+  const cancelFor = async (reason: 'loyalty_off' | 'addon_removed') => {
+    await db.update(loyaltyCampaigns).set({ status: 'cancelled', cancelledAt: new Date(), cancelReason: reason })
+      .where(and(eq(loyaltyCampaigns.id, campaignId), inArray(loyaltyCampaigns.status, ['pending', 'sending'])))
+    return 'done' as const
+  }
+  const refusedAtStart = await stopReason()
+  if (refusedAtStart) return cancelFor(refusedAtStart)
+
   if (campaign.status === 'pending') {
     await saveRenderedOffers(campaign)
     const { reachable } = await countReachable(campaign.programId)
@@ -99,6 +112,8 @@ export async function processCampaign(campaignId: string, opts: { shouldStop?: (
   let sent = campaign.status === 'sending' ? campaign.sentCount : 0
   for (;;) {
     if (opts.shouldStop?.()) return 'stopped'
+    const refused = await stopReason() // switched off while it was going out: the rest is not sent
+    if (refused) return cancelFor(refused)
     const batch = await reachableBatch(campaign.programId, cursor, pushRateMax)
     if (batch.length === 0) break
     // Each card gets the text saved for it; a card created after the send started has none yet: render it now.
@@ -126,6 +141,10 @@ export async function failCampaign(campaignId: string): Promise<void> {
 /** Re-issue every reachable active card of a program (look changed). Same pacing as campaigns; no notification. */
 export async function refreshProgramCards(programId: string, opts: { shouldStop?: () => boolean } = {}): Promise<RunResult> {
   const { pushRateMax, pushRateMs } = getRateConfig()
+  // MO-3: no re-issue for a store without Loyalty (the look of a program changed, or the store logo, and then Loyalty was turned
+  // off before the worker got to it). Decision D-2 (passes already on phones) is separate and untouched.
+  const program = await db.query.loyaltyPrograms.findFirst({ where: (p, { eq }) => eq(p.id, programId), columns: { tenantId: true } })
+  if (!program || !(await storeHasLoyalty(program.tenantId))) return 'done'
   let cursor: string | null = null
   for (;;) {
     if (opts.shouldStop?.()) return 'stopped'

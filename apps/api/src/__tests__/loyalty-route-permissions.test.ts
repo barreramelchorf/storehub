@@ -15,6 +15,8 @@ const WITH_LOYALTY = { modules: { pos: true, loyalty: true } }
 /** The only /api/admin/loyalty routes a cashier (loyalty.scan, no loyalty.manage) may call. */
 const ALLOWED_FOR_SCAN = new Set([
   'POST /api/admin/loyalty/scan',
+  'POST /api/admin/loyalty/lookup',   // read-only scanner (Loyalty off): shows the card, adds nothing
+  'GET /api/admin/loyalty/access',    // whether the panel opens read-only
   'POST /api/admin/loyalty/redeem',
   'POST /api/admin/loyalty/operate',
   'GET /api/admin/loyalty/cards/by-phone',

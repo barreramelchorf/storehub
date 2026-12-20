@@ -21,6 +21,7 @@
  */
 import { db } from '@storehub/db'
 import { sql } from 'drizzle-orm'
+import { loyaltyOnSql, cardTypesOnSql } from './store-loyalty.js'
 import { CAMPAIGN_MAX_LATE_MINUTES, CAMPAIGN_MIN_GAP_MINUTES, wallClockOf, type CampaignCancelReason } from '@storehub/schemas'
 
 /** The store's time zone (the same one the notices use). */
@@ -39,12 +40,16 @@ export async function runCampaignsTick(opts: { enqueue: (campaignId: string) => 
   const now = opts.now ?? new Date()
   const log: Log = opts.log ?? (() => {})
   const at = utc(now)
+  // The shared rules (store-loyalty.ts): Loyalty on (the same reading as the routes), and a non-stamps program needs the types add-on.
+  const loyaltyOff = sql`(not ${loyaltyOnSql(sql`t.config`)} or coalesce((t.config->>'demo')::boolean, false))`
+  const typeRemoved = sql`(p.card_type in ('gift', 'cashback', 'coupon', 'discount') and not ${cardTypesOnSql(sql`t.config`)})`
   const result: CampaignsTickResult = { cancelled: [], queued: [] }
 
   // 1. Due campaigns that must not go out. One statement: the reason is the first rule that applies.
   const cancelled = (await db.execute(sql`
     update loyalty_campaigns c set status = 'cancelled', cancelled_at = ${at}, cancel_reason = case
-        when coalesce(t.config->'modules'->>'loyalty', 'false') <> 'true' or coalesce((t.config->>'demo')::boolean, false) then 'loyalty_off'
+        when ${loyaltyOff} then 'loyalty_off'
+        when ${typeRemoved} then 'addon_removed'
         when not p.active then 'program_inactive'
         when c.expires_at is not null and c.expires_at <= ${at} then 'expired'
         when c.scheduled_at < ${at} - make_interval(mins => ${CAMPAIGN_MAX_LATE_MINUTES}) then 'late'
@@ -52,7 +57,7 @@ export async function runCampaignsTick(opts: { enqueue: (campaignId: string) => 
       from loyalty_programs p, tenants t
      where p.id = c.program_id and t.id = c.tenant_id
        and c.status = 'scheduled' and c.scheduled_at <= ${at}
-       and (coalesce(t.config->'modules'->>'loyalty', 'false') <> 'true' or coalesce((t.config->>'demo')::boolean, false)
+       and (${loyaltyOff} or ${typeRemoved}
          or not p.active
          or (c.expires_at is not null and c.expires_at <= ${at})
          or c.scheduled_at < ${at} - make_interval(mins => ${CAMPAIGN_MAX_LATE_MINUTES})
