@@ -62,7 +62,8 @@ export default function LoyaltyAdminPage() {
         <Tabs label="Sección de lealtad" value={current} onChange={setTab} items={tabs} />
       </div>
 
-      <div className={current === 'program' ? '' : 'max-w-3xl'} data-testid="loyalty-tab-content">
+      {/* Every tab uses the same width as the title and the tabs above (Fernando, 2026-12-19: narrower cards looked inconsistent). */}
+      <div data-testid="loyalty-tab-content">
         {current === 'scanner' && <ScannerTab token={token} />}
         {current === 'cards' && (canManage ? <CardsTab token={token} /> : <CashierCardsTab token={token} />)}
         {canManage && current === 'campaigns' && <CampaignsTab token={token} />}

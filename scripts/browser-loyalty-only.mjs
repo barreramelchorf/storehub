@@ -424,7 +424,7 @@ try {
     const body = await text(admin)
     for (const bad of ['almacenista', 'cajero_almacenista']) assert(!body.includes(bad), `Usuarios ofrece el rol ${bad}`)
   })
-  await step('Lealtad a 1280 px: el título y las pestañas no cambian de lugar ni de ancho al pasar por las 4 pestañas', async () => {
+  await step('Lealtad a 1280 px: el título, las pestañas y el contenido tienen el mismo ancho en las 4 pestañas', async () => {
     await admin.goto(`${WEB}/t/${slug}/admin/loyalty`, { waitUntil: 'networkidle2' })
     const measure = () => admin.evaluate(() => {
       const r = (el) => { const b = el.getBoundingClientRect(); return { left: Math.round(b.left), width: Math.round(b.width) } }
@@ -445,8 +445,8 @@ try {
     for (const [tab, m] of Object.entries(seen)) {
       for (const k of ['page', 'title', 'tabs']) assert(m[k].left === ref[k].left && m[k].width === ref[k].width, `${tab}: ${k} mide ${JSON.stringify(m[k])} y en Escáner ${JSON.stringify(ref[k])}`)
     }
-    for (const tab of ['Escáner', 'Tarjetas', 'Campañas']) assert(seen[tab].content.width <= 768, `${tab}: el contenido pasa de 768 px (${seen[tab].content.width})`)
-    assert(seen['Programa'].content.width > 768, `Programa debería usar el ancho completo (${seen['Programa'].content.width})`)
+    // The content of every tab is as wide as the tabs bar (same width on the 4 tabs).
+    for (const [tab, m] of Object.entries(seen)) assert(m.content.width === m.tabs.width, `${tab}: el contenido mide ${m.content.width} px y las pestañas ${m.tabs.width}`)
   })
   await step('inicio de sesión con el USUARIO (en mayúsculas) y con contraseña mala muestra el mensaje en español', async () => {
     const p = await newPage(browser)
