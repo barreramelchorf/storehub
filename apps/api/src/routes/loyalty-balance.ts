@@ -447,6 +447,12 @@ export async function loyaltyBalanceRoutes(app: FastifyInstance) {
         )),
         columns: { id: true, status: true },
       })
+      if (dup) {
+        // A retry of the same delivery (double tap, network retry) can land here when the first request committed between
+        // the requestId check above and this lookup: answer it as a replay, not as "already has a card".
+        const same = await earlier(tenantId, requestId)
+        if (same?.cardId === dup.id) return reply.send({ card: scanCardView((await db.query.loyaltyCards.findFirst({ where: (c, { eq, and }) => and(eq(c.id, dup.id), eq(c.tenantId, tenantId)) }))!), replay: true })
+      }
       if (dup) return reply.code(409).send({ error: dup.status === 'blocked' ? 'Este cliente está bloqueado en este programa.' : 'Ese correo o celular ya tiene una tarjeta en este programa. Búscala en Tarjetas y usa «Entregar tarjeta».', existingCardId: dup.id })
     }
     for (let attempt = 0; ; attempt++) {

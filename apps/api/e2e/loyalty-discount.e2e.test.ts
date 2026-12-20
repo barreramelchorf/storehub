@@ -67,7 +67,8 @@ describe('registro público y entrega por el negocio', () => {
   it('vigencia en días: la fecha queda en la tarjeta; con fecha fija pasada se cierra el registro', async () => {
     expect((await setRules(dsId, 'Descuento E2E', { validity: { mode: 'days', days: 90 } })).status).toBe(200)
     const { id } = await enroll()
-    const days = (new Date((await card(id)).expires_at).getTime() - Date.now()) / 86_400_000
+    // expires_at is a timestamp without time zone holding UTC: parse it as UTC (like landing-demo.e2e), not as local time.
+    const days = (new Date((await card(id)).expires_at + 'Z').getTime() - Date.now()) / 86_400_000
     expect(days).toBeGreaterThan(89)
     expect(days).toBeLessThan(91.1)
     expect((await setRules(dsId, 'Descuento E2E', { validity: { mode: 'until', until: '2020-01-31' } })).status).toBe(200)
