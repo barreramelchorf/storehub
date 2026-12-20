@@ -4,6 +4,9 @@
  * The pass carries the coordinates of the STORE and the phone decides when to suggest it (Apple `locations` +
  * `relevantText`, Google `merchantLocations`). StoreHub never receives the customer's position.
  *
+ * Text: the default says the customer is near the business and invites them in. The business name is allowed in the text
+ * ({negocio}: it is not private; the customer's own name is, because a lock screen is public).
+ *
  * Where it lives (no migration): `loyalty_programs.notifications.nearby = { enabled, message, location }`.
  *  - `enabled` and `message` are edited from the program form (the web sends them).
  *  - `location` is set ONLY by PUT /api/admin/loyalty/location (the API copies it to every program of the store and keeps
@@ -79,34 +82,48 @@ export function resolveNearby(raw: unknown): NearbySettings {
 }
 
 /**
- * Variables an owner may use in the text, per card type. No customer name (it would be readable on a locked screen), no
- * money amounts (the balance can change without a re-issue and a lock screen is public), no store name (Apple: the
- * pass already shows it).
+ * Variables an owner may use in the text, per card type. No customer name (it would be readable on a locked screen) and no
+ * money amounts (the balance can change without a re-issue and a lock screen is public). The business name is fine.
  */
 export const NEARBY_VARIABLES: Record<CardType, Array<{ key: string; help: string }>> = {
   stamps: [
+    { key: '{negocio}', help: 'nombre de tu negocio' },
     { key: '{faltan}', help: 'ej. "2 sellos"' },
     { key: '{progreso}', help: 'ej. "3 de 10 sellos"' },
     { key: '{premio}', help: 'el premio del programa' },
   ],
   coupon: [
+    { key: '{negocio}', help: 'nombre de tu negocio' },
     { key: '{cupon}', help: 'lo que da el cupón' },
     { key: '{usos}', help: 'usos que le quedan' },
     { key: '{vence}', help: 'fecha de vencimiento' },
   ],
   discount: [
+    { key: '{negocio}', help: 'nombre de tu negocio' },
     { key: '{descuento}', help: 'ej. "10 % de descuento"' },
     { key: '{vence}', help: 'fecha de vencimiento' },
   ],
-  cashback: [],
+  cashback: [
+    { key: '{negocio}', help: 'nombre de tu negocio' },
+  ],
   gift: [],
 }
 
-/** Problem with the text of a program of this type (variables that are not allowed), or null. Empty text is fine (default). */
-export function nearbyMessageProblem(message: string, cardType?: string | null): string | null {
+/**
+ * Problem with the text of a program of this type (variables that are not allowed, or, when `example` is given, a text that
+ * does not fit in NEARBY_MESSAGE_MAX once filled in with the real business name and card data), or null. Empty text is fine.
+ */
+export function nearbyMessageProblem(message: string, cardType?: string | null, example?: NotificationContext): string | null {
   const allowed = new Set(NEARBY_VARIABLES[cardTypeOf(cardType)].map((v) => v.key))
-  for (const m of message.matchAll(/\{(\w+)\}/g)) {
-    if (!allowed.has(m[0])) return allowed.size === 0 ? `Este tipo de tarjeta no admite variables como ${m[0]} en este aviso.` : `La variable ${m[0]} no se puede usar aquí. Puedes usar: ${[...allowed].join(' ')}.`
+  const vars = [...message.matchAll(/\{(\w+)\}/g)].map((m) => m[0])
+  for (const v of vars) {
+    if (!allowed.has(v)) return allowed.size === 0 ? `Este tipo de tarjeta no admite variables como ${v} en este aviso.` : `La variable ${v} no se puede usar aquí. Puedes usar: ${[...allowed].join(' ')}.`
+  }
+  if (example && vars.length > 0) {
+    const len = renderNotification(message, example).length
+    if (len > NEARBY_MESSAGE_MAX) {
+      return `Ya con los datos de tu tarjeta${vars.includes('{negocio}') ? ' y el nombre de tu negocio' : ''}, el texto mide ${len} caracteres y el máximo es ${NEARBY_MESSAGE_MAX}. Acórtalo.`
+    }
   }
   return null
 }
@@ -151,22 +168,49 @@ export function nearbyEligible(s: NearbyCardState): boolean {
  */
 export const NEARBY_PRIVACY_NOTE = 'Si tienes activada la ubicación para Wallet, tu teléfono puede mostrarte esta tarjeta cuando estés cerca de nuestro local. Esa decisión la toma tu teléfono: nosotros no recibimos ni guardamos tu ubicación. Puedes desactivarlo en los ajustes de tu teléfono.'
 
-/** Default text per card: says nothing that is not true for this card right now. */
-export function defaultNearbyText(s: Pick<NearbyCardState, 'cardType' | 'points' | 'rewardThreshold'>): string {
-  switch (cardTypeOf(s.cardType)) {
-    case 'discount': return 'Tu descuento aplica aquí'
-    case 'coupon': return 'Tienes un cupón disponible'
-    case 'cashback': return 'Aquí acumulas y usas tu saldo'
-    case 'gift': return ''
+/** Name as it will be written in the text: single spaces, and null when empty or when it would break the {braces} checks. */
+function cleanBusinessName(name: string | null | undefined): string | null {
+  const n = (name ?? '').replace(/\s+/g, ' ').trim()
+  return n && !/[{}]/.test(n) ? n : null
+}
+
+/**
+ * Default text per card: tells the customer they are near the business and invites them in, and says nothing that is not
+ * true for this card right now. Always at most NEARBY_MESSAGE_MAX characters once filled in: with the business name when it
+ * fits ("Estás cerca de Café Luna. ¡Pasa por tu sello!"), otherwise without it ("Estás muy cerca. ¡Pasa por tu sello!").
+ * A word is never cut. Length is counted in UTF-16 units, the same way the limit is validated (an emoji counts 2: safe side).
+ */
+export function defaultNearbyText(s: Pick<NearbyCardState, 'cardType' | 'points' | 'rewardThreshold'> & { businessName?: string | null; discountText?: string | null }): string {
+  const type = cardTypeOf(s.cardType)
+  if (type === 'gift') return ''
+  const name = cleanBusinessName(s.businessName)
+  const leads = [...(name ? [`Estás cerca de ${name}.`] : []), 'Estás muy cerca.']
+  // Each tail is tried with every lead before the next (shorter) tail, so a long discount text degrades to "descuento".
+  let tails: string[]
+  switch (type) {
+    case 'discount': {
+      const d = (s.discountText ?? '').replace(/\s+/g, ' ').trim()
+      tails = [...(d && !/[{}]/.test(d) ? [`Tu ${d} te espera`] : []), 'Tu descuento te espera']
+      break
+    }
+    case 'coupon': tails = ['Tu cupón sigue vigente']; break
+    case 'cashback': tails = ['Tienes saldo para usar']; break
     default: {
       const state = stampState(s.points, s.rewardThreshold)
-      const unit = state.mode === 'stamps' ? 'sello' : 'punto'
       const progress = rewardProgress(s.points, s.rewardThreshold)
-      if (progress && progress.prizes > 0) return 'Tienes un premio por canjear'
-      if (progress && progress.threshold - progress.current === 1) return `Te falta 1 ${unit} para tu premio`
-      return `Aquí sumas ${unit}s en tu tarjeta`
+      const unit = state.mode === 'stamps' ? 'sello' : 'punto'
+      if (progress && progress.prizes > 0) tails = ['¡Pasa por tu premio!']
+      else if (progress && progress.threshold - progress.current === 1) tails = [`¡Te falta 1 ${unit}!`]
+      else tails = [state.mode === 'stamps' ? '¡Pasa por tu sello!' : '¡Pasa a sumar puntos!']
     }
   }
+  for (const tail of tails) {
+    for (const lead of leads) {
+      const text = `${lead} ${tail}`
+      if (text.length <= NEARBY_MESSAGE_MAX) return text
+    }
+  }
+  return `Estás muy cerca. ${tails[tails.length - 1]}`
 }
 
 /**
@@ -185,7 +229,7 @@ export function nearbyText(message: string, ctx: NotificationContext, s: Pick<Ne
       if (out && out.length <= NEARBY_MESSAGE_MAX && !/[{}]/.test(out)) return out
     }
   }
-  return defaultNearbyText(s)
+  return defaultNearbyText({ ...s, businessName: ctx.businessName, discountText: ctx.discountText })
 }
 
 export interface NearbyPassLocation { latitude: number; longitude: number; text: string }

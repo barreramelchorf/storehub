@@ -1366,17 +1366,30 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
     : dsMode === 'days' && (!Number.isInteger(dsDaysN) || dsDaysN < 1 || dsDaysN > 3650) ? 'Los días de vigencia van de 1 a 3650.'
     : dsMode === 'until' && !/^\d{4}-\d{2}-\d{2}$/.test(dsUntil) ? 'Elige la fecha en que termina.'
     : null
-  const nearbyProblem = program && current.nearby.enabled && current.nearby.message.trim() ? nearbyMessageProblem(current.nearby.message.trim(), cardType) : null
-  const giftInvalid = !!nearbyProblem || !!discountProblem || money && (maxOperationCents === null || maxOperationCents < 100)
-    || (cashback && (percentBp === null || percentBp < 1 || percentBp > 10000 || minPurchaseCents === null))
-    || !!couponProblem
-
   // Store branding (for color inheritance in the preview). Same query key as the
   // admin layout, so it is normally already cached.
   const { data: info } = useQuery({
     queryKey: ['tenant-config'],
     queryFn: () => api('/api/public/info', { token }),
   })
+  const thr = current.rewardThreshold === '' ? 0 : Number(current.rewardThreshold) || 0
+  // Example card of "Cerca del local". The pass writes the store name (tenants.name), so the preview does too.
+  const nearbyExample = {
+    customerName: 'Ana López',
+    businessName: info?.name || info?.config?.meta?.title || 'Tu negocio',
+    points: Math.max(0, Math.min(thr || 3, 3)),
+    rewardThreshold: thr || null,
+    rewardDescription: current.rewardDescription || null,
+    cardType, balanceCents: 25000,
+    discountText: discountText({ percentBp: dsBp ?? 1000, conditions: dsConditions.trim() }),
+    couponDescription: cpDescription.trim() || 'Tu cupón', usesLeft: Math.max(1, cpUsesN || 1),
+    expiresText: couponType ? (cpMode === 'none' ? null : '31 dic 2026') : discountType ? (dsMode === 'none' ? null : '31 dic 2026') : null,
+  }
+  const nearbyProblem = program && current.nearby.enabled && current.nearby.message.trim() ? nearbyMessageProblem(current.nearby.message.trim(), cardType, nearbyExample) : null
+  const giftInvalid = !!nearbyProblem || !!discountProblem || money && (maxOperationCents === null || maxOperationCents < 100)
+    || (cashback && (percentBp === null || percentBp < 1 || percentBp > 10000 || minPurchaseCents === null))
+    || !!couponProblem
+
   const posOn = storeProductsOf(info?.config).pos
   // D14: a new program only offers the types the store can create now (add-ons and the programs it already has).
   const { data: allPrograms } = useQuery({ queryKey: ['loyalty-programs'], queryFn: () => api('/api/admin/loyalty/programs', { token }), enabled: !program })
@@ -1445,7 +1458,6 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
     },
   })
 
-  const thr = current.rewardThreshold === '' ? 0 : Number(current.rewardThreshold) || 0
   const showStamps = thr >= 1 && thr <= MAX_STAMPS
   const brand = (patch: Record<string, string | undefined>) => set({ branding: { ...current.branding, ...patch } })
   const input = 'w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gray-400'
@@ -1741,17 +1753,7 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
             cardType={cardType}
             value={current.nearby}
             onChange={(nearby) => set({ nearby })}
-            example={{
-              customerName: 'Ana López',
-              businessName: info?.config?.meta?.title || info?.name || 'Tu negocio',
-              points: Math.max(0, Math.min(thr || 3, 3)),
-              rewardThreshold: thr || null,
-              rewardDescription: current.rewardDescription || null,
-              cardType, balanceCents: 25000,
-              discountText: discountText({ percentBp: dsBp ?? 1000, conditions: dsConditions.trim() }),
-              couponDescription: cpDescription.trim() || 'Tu cupón', usesLeft: Math.max(1, cpUsesN || 1),
-              expiresText: couponType ? (cpMode === 'none' ? null : '31 dic 2026') : discountType ? (dsMode === 'none' ? null : '31 dic 2026') : null,
-            }}
+            example={nearbyExample}
           />
         )}
 

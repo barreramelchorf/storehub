@@ -13,7 +13,7 @@ import { api } from '@/lib/api'
 import { useConfirmDialog } from '@/components/ConfirmDialog'
 import { inputClass, primaryBtn, secondaryBtn } from './MoneyCardUi'
 import {
-  NEARBY_MESSAGE_MAX, NEARBY_VARIABLES, NEARBY_PRIVACY_NOTE, nearbyLocationProblem, parseCoordinate, nearbyText, defaultNearbyText, nearbyMessageProblem, cardTypeOf,
+  NEARBY_MESSAGE_MAX, nearbyLocationProblem, parseCoordinate, nearbyText, defaultNearbyText, nearbyMessageProblem, cardTypeOf,
   type CardType, type NotificationContext, type NearbyLocation,
 } from '@storehub/schemas'
 
@@ -69,7 +69,7 @@ function LocationBlock({ token }: { token: string }) {
     mutationFn: () => api('/api/admin/loyalty/location', { method: 'PUT', token, body: JSON.stringify({ lat: latN, lng: lngN, confirmed: true }) }),
     onSuccess: (res: { reissuedPrograms: number }) => {
       setSaved(res.reissuedPrograms > 0
-        ? 'Ubicación guardada. Las tarjetas ya instaladas se actualizarán solas en unos minutos, sin avisar al cliente.'
+        ? 'Ubicación guardada. Las tarjetas instaladas se actualizan solas.'
         : 'Ubicación guardada.')
       setLat(''); setLng(''); setAccuracy(null)
       qc.invalidateQueries({ queryKey: ['loyalty-location'] })
@@ -81,7 +81,7 @@ function LocationBlock({ token }: { token: string }) {
     if (!valid) return
     const ok = await ask({
       title: '¿Este punto es tu local?',
-      message: `Latitud ${latN}, longitud ${lngN}. Las tarjetas de tus clientes usarán este punto para mostrarse cuando estén cerca. Antes de confirmar, ábrelo en el mapa y revisa que sea tu local.`,
+      message: `Latitud ${latN}, longitud ${lngN}. Ábrelo en el mapa y revisa que sea tu local antes de confirmar.`,
       confirmLabel: 'Sí, es mi local',
     })
     if (ok) save.mutate()
@@ -97,11 +97,11 @@ function LocationBlock({ token }: { token: string }) {
           <a href={mapUrl(current.lat, current.lng)} target="_blank" rel="noopener noreferrer" className="underline">Ver en el mapa</a>
         </p>
       ) : (
-        <p className="text-xs text-gray-500" data-testid="nearby-none">Todavía no marcas tu local. Sin este punto no se puede encender el aviso.</p>
+        <p className="text-xs text-gray-500" data-testid="nearby-none">Todavía no marcas tu local.</p>
       )}
       {data?.addressChanged && (
         <p className="text-xs text-amber-700 bg-amber-50 rounded-lg px-3 py-2" data-testid="nearby-address-changed">
-          Cambiaste la dirección de tu tienda después de marcar el punto. Confirma que el punto sigue en tu local; el aviso no se apaga solo.
+          Cambiaste la dirección de tu tienda después de marcar el punto. Confirma que sigue en tu local.
         </p>
       )}
 
@@ -110,7 +110,6 @@ function LocationBlock({ token }: { token: string }) {
           {locating ? 'Buscando tu ubicación…' : 'Estoy en mi local'}
         </button>
       </div>
-      <p className="text-xs text-gray-400">Usa este botón desde el celular o la computadora estando dentro de tu local. También puedes escribir las coordenadas.</p>
       {geoError && <p className="text-xs text-red-600" role="alert">{geoError}</p>}
 
       <div className="grid grid-cols-2 gap-3">
@@ -122,7 +121,7 @@ function LocationBlock({ token }: { token: string }) {
         </label>
       </div>
       {accuracy !== null && accuracy > 100 && (
-        <p className="text-xs text-amber-700 bg-amber-50 rounded-lg px-3 py-2">La precisión de este equipo es de unos {accuracy} m. Si estás en una computadora, mejor hazlo desde tu celular o revisa el punto en el mapa.</p>
+        <p className="text-xs text-amber-700 bg-amber-50 rounded-lg px-3 py-2">La precisión de este equipo es de unos {accuracy} m. Revisa el punto en el mapa o hazlo desde tu celular.</p>
       )}
       {problem && <p className="text-xs text-red-600" role="alert" data-testid="nearby-problem">{problem}</p>}
       {valid && (
@@ -152,16 +151,18 @@ export function NearbySection({ token, cardType, value, onChange, example }: {
   const type = cardTypeOf(cardType)
   const { data } = useQuery<{ location: NearbyLocation | null }>({ queryKey: ['loyalty-location'], queryFn: () => api('/api/admin/loyalty/location', { token }) })
   const hasLocation = !!data?.location
-  const variables = NEARBY_VARIABLES[type]
-  const messageProblem = value.message.trim() ? nearbyMessageProblem(value.message.trim(), type) : null
+  const messageProblem = value.message.trim() ? nearbyMessageProblem(value.message.trim(), type, example) : null
   const sample = { cardType: type, points: example.points, rewardThreshold: example.rewardThreshold }
+  const typed = value.message.trim() !== ''
   const preview = nearbyText(value.message, example, { ...sample, hasExpiry: !!example.expiresText })
+  // Empty field = automatic text: shown as the placeholder, as it would be written for this program and business.
+  const automatic = defaultNearbyText({ ...sample, businessName: example.businessName, discountText: example.discountText })
 
   if (type === 'gift') {
     return (
       <section className="bg-white rounded-xl border border-gray-100 p-5 space-y-2" data-testid="nearby-section">
         <h4 className="text-xs font-semibold uppercase tracking-wide text-gray-400">Cerca del local</h4>
-        <p className="text-xs text-gray-500">Las tarjetas de regalo no usan este aviso: son de un solo uso y su saldo cambia sin avisar al teléfono.</p>
+        <p className="text-xs text-gray-500">Las tarjetas de regalo no usan este aviso.</p>
       </section>
     )
   }
@@ -169,10 +170,7 @@ export function NearbySection({ token, cardType, value, onChange, example }: {
     <section className="bg-white rounded-xl border border-gray-100 p-5 space-y-4" data-testid="nearby-section">
       <div>
         <h4 className="text-xs font-semibold uppercase tracking-wide text-gray-400">Cerca del local</h4>
-        <p className="text-xs text-gray-400 mt-1">
-          El celular de tu cliente puede sugerirle esta tarjeta en la pantalla de bloqueo cuando está cerca de tu local. La decide el celular: nosotros
-          no recibimos su ubicación ni sabemos cuántas veces se mostró.
-        </p>
+        <p className="text-xs text-gray-400 mt-1">Aparece en la pantalla del celular de tu cliente cuando está cerca de tu local.</p>
       </div>
       <LocationBlock token={token} />
 
@@ -182,31 +180,20 @@ export function NearbySection({ token, cardType, value, onChange, example }: {
             onChange={(e) => onChange({ ...value, enabled: e.target.checked })} data-testid="nearby-toggle" />
           <span>
             <span className="text-sm font-medium text-gray-700">Mostrar la tarjeta cuando esté cerca de mi local</span>
-            <span className="block text-xs text-gray-400">
-              {hasLocation ? 'Se aplica con el botón Guardar del programa. Solo la ven quienes dieron permiso de ubicación a Wallet.' : 'Primero guarda la ubicación de tu local.'}
-            </span>
+            {!hasLocation && <span className="block text-xs text-gray-400">Primero guarda la ubicación de tu local.</span>}
           </span>
         </label>
         {value.enabled && (
           <div className="pl-6 space-y-2">
-            <label className="block text-xs text-gray-500">Texto (solo iPhone; en Android lo pone Google)
+            <label className="block text-xs text-gray-500">Texto del aviso (solo iPhone)
               <textarea rows={2} maxLength={NEARBY_MESSAGE_MAX} value={value.message} onChange={(e) => onChange({ ...value, message: e.target.value })}
-                placeholder={defaultNearbyText(sample)} aria-label="Texto del aviso cerca del local" className={`${inputClass} mt-1 py-2`} data-testid="nearby-message" />
+                placeholder={automatic} aria-label="Texto del aviso cerca del local" className={`${inputClass} mt-1 py-2`} data-testid="nearby-message" />
             </label>
             <div className="flex items-start justify-between gap-3 text-xs text-gray-400">
-              <span>Ejemplo: <span className="text-gray-600" data-testid="nearby-preview">{preview}</span></span>
+              <span>{typed && <>Ejemplo: <span className="text-gray-600" data-testid="nearby-preview">{preview}</span></>}</span>
               <span className="shrink-0">{value.message.length}/{NEARBY_MESSAGE_MAX}</span>
             </div>
             {messageProblem && <p className="text-xs text-red-600" role="alert" data-testid="nearby-message-problem">{messageProblem}</p>}
-            <p className="text-xs text-gray-400">
-              {variables.length > 0
-                ? <>Puedes usar{' '}{variables.map((v, i) => <span key={v.key} title={v.help}><code className="text-gray-600">{v.key}</code>{i < variables.length - 1 ? ', ' : '.'}</span>)}</>
-                : 'Este tipo de tarjeta no usa variables. Déjalo vacío para usar el texto de siempre.'}
-              {' '}No pongas el nombre de tu negocio ni instrucciones: el pase ya lo muestra. Vacío = texto automático según la tarjeta.
-            </p>
-            <p className="text-xs text-gray-400" data-testid="nearby-panel-privacy">
-              Tus clientes verán esto al registrarse: «{NEARBY_PRIVACY_NOTE}»
-            </p>
           </div>
         )}
       </div>

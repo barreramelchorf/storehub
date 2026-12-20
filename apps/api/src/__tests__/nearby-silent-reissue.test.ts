@@ -54,7 +54,7 @@ describe('encender "Cerca del local" no cambia ningún campo que avise (Apple)',
     const on = await passJson(make({ nearby: { enabled: true, message: '', location: LOC } }))
     expect(off.pass.locations).toBeUndefined()
     expect(withoutLocations(off.pass)).toEqual(never.pass) // apagado = exactamente como antes de esta función
-    expect(on.pass.locations).toEqual([{ latitude: 19.4326, longitude: -99.1332, relevantText: 'Aquí sumas sellos en tu tarjeta' }])
+    expect(on.pass.locations).toEqual([{ latitude: 19.4326, longitude: -99.1332, relevantText: 'Estás cerca de Café. ¡Pasa por tu sello!' }])
     expect(withoutLocations(on.pass)).toEqual(withoutLocations(off.pass))
     // el valor de cada campo que avisa es el mismo: iOS no tiene nada que anunciar
     expect(notifying(on.pass)).toEqual(notifying(off.pass))
@@ -73,11 +73,11 @@ describe('encender "Cerca del local" no cambia ningún campo que avise (Apple)',
   it('una tarjeta que deja de ser elegible pierde `locations` y nada más', async () => {
     const coupon = { type: 'coupon', typeConfig: { description: '2x1', uses: 2, validity: { mode: 'none' } }, nearby: { enabled: true, message: '', location: LOC } }
     const ok = await passJson(make({ ...coupon, card: { usesLeft: 1 } }))
-    expect(ok.pass.locations?.[0].relevantText).toBe('Tienes un cupón disponible')
+    expect(ok.pass.locations?.[0].relevantText).toBe('Estás cerca de Café. Tu cupón sigue vigente')
     const used = await passJson(make({ ...coupon, card: { usesLeft: 0 } }))
     expect(used.pass.locations).toBeUndefined()
     const cb = { type: 'cashback', typeConfig: { percentBp: 500 }, nearby: { enabled: true, message: '', location: LOC } }
-    expect((await passJson(make({ ...cb, card: { balanceCents: 900 } }))).pass.locations?.[0].relevantText).toBe('Aquí acumulas y usas tu saldo')
+    expect((await passJson(make({ ...cb, card: { balanceCents: 900 } }))).pass.locations?.[0].relevantText).toBe('Estás cerca de Café. Tienes saldo para usar')
     expect((await passJson(make({ ...cb, card: { balanceCents: 0 } }))).pass.locations).toBeUndefined()
     const gift = await passJson(make({ type: 'gift', typeConfig: {}, nearby: { enabled: true, message: '', location: LOC }, card: { balanceCents: 90000 } }))
     expect(gift.pass.locations).toBeUndefined()
