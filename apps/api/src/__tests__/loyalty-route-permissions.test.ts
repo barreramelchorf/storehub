@@ -1,24 +1,16 @@
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest'
-import fs from 'node:fs'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
-import Fastify, { type FastifyInstance } from 'fastify'
+import { startHarness, label, type HarnessRoute } from './helpers/route-harness'
 
-// Spec loyalty-search §3.5, case 16. Built from the REAL routes: every module in routes/ is registered in a Fastify instance
-// that records each route with `onRoute`, and every /api/admin/loyalty/* route is then called with `app.inject` as a user
-// with only loyalty.scan (a cashier), as a user with no permission, and as an administrator. A route registered in any other
-// way than the usual `app.get('/path', ...)` is still seen. Only the login is replaced (the real one reads the database);
-// the permission checks (`requirePermission`) are the real ones. After the route's own checks a last hook answers 204, so
-// the handlers never run: 204 = "every permission check let this user through", 403 "Forbidden" = one of them refused.
-process.env.DATABASE_URL ??= 'postgres://nobody:nobody@127.0.0.1:1/none'
-process.env.JWT_SECRET ??= 'test-secret'
+// Spec loyalty-search §3.5, case 16. Built from the REAL API (`buildApp()`): every /api/admin/loyalty/* route is called with
+// `app.inject` as a user with only loyalty.scan (a cashier), as a user with no permission, and as an administrator, ALL in a
+// store that HAS Loyalty (config.modules.loyalty === true). The same test used to run with a store without modules and expect
+// the administrator to pass everywhere: that fixed the MO-1 hole as correct. What a store WITHOUT Loyalty gets is in
+// product-gating.test.ts. Only the login and the tenant lookup are replaced (helpers/route-harness.ts); the product gate and
+// the permission checks are the real ones, and the handlers never run (a last hook answers 204).
+vi.mock('../middleware/auth.js', async () => (await import('./helpers/route-harness')).authMock)
+vi.mock('../middleware/tenant.js', async () => (await import('./helpers/route-harness')).tenantMock)
 
-vi.mock('../middleware/auth.js', () => ({
-  authenticate: async (request: any) => {
-    request.tenant = { id: '00000000-0000-4000-8000-000000000001', slug: 'x', config: {} }
-    request.user = { id: '00000000-0000-4000-8000-000000000002', tenantId: request.tenant.id, email: 'x@loyalty-test.invalid', permissions: JSON.parse(String(request.headers['x-test-permissions'] ?? '[]')) }
-  },
-}))
+const WITH_LOYALTY = { modules: { pos: true, loyalty: true } }
 
 /** The only /api/admin/loyalty routes a cashier (loyalty.scan, no loyalty.manage) may call. */
 const ALLOWED_FOR_SCAN = new Set([
@@ -31,47 +23,14 @@ const ALLOWED_FOR_SCAN = new Set([
   'GET /api/admin/loyalty/cards/:id/handoff/:handoffId',
 ])
 
-interface Found { method: string; url: string }
-const found: Found[] = []
-const apps: FastifyInstance[] = []
-const UUID = '00000000-0000-4000-8000-0000000000aa'
-
+let harness: Awaited<ReturnType<typeof startHarness>>
+let found: HarnessRoute[] = []
 beforeAll(async () => {
-  const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'routes')
-  const seen = new Set<string>()
-  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.ts')).sort()) {
-    const mod = await import(/* @vite-ignore */ `../routes/${f}`)
-    for (const [name, fn] of Object.entries(mod)) {
-      if (typeof fn !== 'function' || !/Routes$/.test(name)) continue
-      const app = Fastify({ logger: false })
-      app.addHook('onRoute', (r) => {
-        const passed = async (_req: any, reply: any) => reply.code(204).send()
-        r.preHandler = ([] as any[]).concat(r.preHandler ?? [], passed)
-        for (const method of ([] as string[]).concat(r.method as any)) {
-          if (method === 'HEAD' || method === 'OPTIONS') continue
-          if (!r.url.startsWith('/api/admin/loyalty')) continue
-          const key = `${method} ${r.url}`
-          if (!seen.has(key)) { seen.add(key); found.push({ method, url: r.url }) }
-        }
-      })
-      await app.register(fn as any)
-      await app.ready()
-      apps.push(app)
-    }
-  }
+  harness = await startHarness()
+  found = harness.routes.filter((r) => r.url.startsWith('/api/admin/loyalty'))
 }, 60_000)
-afterAll(async () => { await Promise.all(apps.map((a) => a.close())) })
-
-async function call(route: Found, permissions: string[]) {
-  const url = route.url.replace(/:\w+/g, UUID)
-  for (const app of apps) {
-    if (!app.hasRoute({ method: route.method as any, url: route.url })) continue
-    const res = await app.inject({ method: route.method as any, url, headers: { 'x-test-permissions': JSON.stringify(permissions), 'content-type': 'application/json' }, payload: route.method === 'GET' ? undefined : '{}' })
-    return { status: res.statusCode, error: (() => { try { return res.json()?.error } catch { return undefined } })() }
-  }
-  throw new Error(`route not found: ${route.method} ${route.url}`)
-}
-const label = (r: Found) => `${r.method} ${r.url}`
+afterAll(async () => { await harness?.close() })
+const call = (route: HarnessRoute, permissions: string[]) => harness.call(route, { permissions, config: WITH_LOYALTY })
 
 describe('permisos de las rutas de lealtad (rutas reales)', () => {
   it('encuentra las rutas de verdad (no queda vacía) y las de cada archivo', () => {

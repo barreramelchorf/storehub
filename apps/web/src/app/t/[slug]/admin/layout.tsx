@@ -8,6 +8,7 @@ import { setAuthCallbacks } from '@/lib/api'
 import { api } from '@/lib/api'
 import Link from 'next/link'
 import { storeProductsOf } from '@storehub/schemas'
+import { canAccessNav } from '@/lib/admin-nav'
 
 export default function TenantAdminLayout({ children }: { children: React.ReactNode }) {
   const params = useParams()
@@ -84,10 +85,10 @@ export default function TenantAdminLayout({ children }: { children: React.ReactN
     { href: `${base}/settings`, label: 'Configuración', icon: '⚙️', permission: 'settings.manage' },
   ]
 
-  // Same rule for the menu and for the redirect below: the item's permission or any alternative one.
+  // Same rule for the menu and for the redirect below: permission (or an alternative one), POS and the section's module.
   const posOn = storeProductsOf(tenantConfig?.config).pos
-  const canAccess = (n: { permission: string; alsoPermissions?: string[]; pos?: boolean }) =>
-    (posOn || !n.pos) && (userPermissions.includes(n.permission) || (n.alsoPermissions ?? []).some(p => userPermissions.includes(p)))
+  const canAccess = (n: { permission: string; alsoPermissions?: string[]; pos?: boolean; module?: string }) =>
+    canAccessNav(n, userPermissions, tenantConfig?.config, !!tenantConfig)
   const nav = allNav.filter(n => canAccess(n))
 
   // Redirect to first allowed section if user is on a page they can't access
@@ -106,7 +107,7 @@ export default function TenantAdminLayout({ children }: { children: React.ReactN
     if (onUnauthorizedPage) {
       router.push(nav[0].href)
     }
-  }, [pathname, token, hydrated, posOn])
+  }, [pathname, token, hydrated, posOn, tenantConfig])
 
   useEffect(() => {
     if (hydrated && !token && !isLoginPage) router.push(`${base}/login`)

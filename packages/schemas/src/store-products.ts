@@ -14,6 +14,10 @@ export function storeProductsOf(tenantConfig: unknown): StoreProducts {
 export const POS_NOT_CONTRACTED = 'Esta tienda no tiene contratado el punto de venta.'
 export const POS_NOT_CONTRACTED_CODE = 'pos_not_contracted'
 
+/** Shown by the API when a store without Loyalty (never contracted, or turned off) calls a Loyalty route. */
+export const LOYALTY_NOT_CONTRACTED = 'Esta tienda no tiene Lealtad contratada.'
+export const LOYALTY_NOT_CONTRACTED_CODE = 'loyalty_not_contracted'
+
 /** Permissions of the default roles. Loyalty-only stores get no sales, inventory, analytics, cash or documents (PDF) permissions. */
 export const ROLE_PERMISSIONS = {
   pos: {
