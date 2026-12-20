@@ -22,4 +22,17 @@ describe('computePosTotal (total compartido del POS)', () => {
     expect(computePosTotal(33.33, 0, 3.333, 1.005)).toBe(31)
     expect(computePosTotal(19.99, 0, 0, 2.01)).toBe(22)
   })
+
+  it('el descuento manual nunca deja el total bajo cero (igual que el servidor)', () => {
+    expect(computePosTotal(100, 5000, 0, 0)).toBe(0)
+    // el tope se calcula después de las ofertas
+    expect(computePosTotal(100, 90, 20, 0)).toBe(0)
+    // la propina se suma aparte del tope
+    expect(computePosTotal(100, 500, 0, 10)).toBe(10)
+  })
+
+  it('ignora un descuento negativo o no numérico', () => {
+    expect(computePosTotal(100, -50, 0, 0)).toBe(100)
+    expect(computePosTotal(100, Number.NaN, 0, 0)).toBe(100)
+  })
 })

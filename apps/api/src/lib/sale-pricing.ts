@@ -10,6 +10,7 @@
  *    to the product (or its category);
  *  - with honorOverrides (admin sales), a client price that differs from the
  *    server price requires the sales.override_price permission and a reason;
+ *  - the manual (typed) discount is decided by resolveManualDiscount, at the bottom of this file;
  *  - without honorOverrides (Point register-sale), the server price always
  *    wins and overrides are not applicable;
  *  - with lenient (Point register-sale), the payment was already collected by
@@ -180,3 +181,43 @@ export async function applyActiveCampaigns(args: {
     return { campaignDiscount: 0, appliedCampaigns: [] }
   }
 }
+
+export type ManualDiscountOutcome =
+  | 'none' // nothing requested (0, missing, or less than one cent)
+  | 'applied' // honored as requested
+  | 'clamped' // honored, but cut down so the total of the items never goes below zero
+  | 'denied' // requested by a user without sales.discount: nothing is applied
+  | 'invalid' // negative, NaN, Infinity or not a number: nothing is applied
+
+export interface ManualDiscountResult {
+  /** Money taken off the sale, in pesos with two decimals. Always 0 <= amount <= maxAmount. */
+  amount: number
+  /** What the browser asked for, as a number (NaN when it was not one). For the audit log. */
+  requested: number
+  outcome: ManualDiscountOutcome
+}
+
+/**
+ * Manual (cashier-typed) discount: the ONE place that decides how much of it is honored (SEC-024, owner decision D-3).
+ * Pure on purpose, so POST /api/admin/sales and Point's register-sale share it. The caller decides what to do with the
+ * outcome: the counter sale answers 403 on 'denied'; Point, where the money was already collected, registers the
+ * sale anyway with amount 0 and audits it.
+ *  - without sales.discount (allowed = false) nothing is honored;
+ *  - the amount is never negative and never above `maxAmount`, which the caller computes AFTER campaigns and loyalty
+ *    prizes (items total - campaign discount - prize discount), so the sale total can never go below zero;
+ *  - cents are compared as integers, so 0.1 + 0.2 style float noise cannot push the total below zero.
+ */
+export function resolveManualDiscount(args: { requested: unknown; maxAmount: number; allowed: boolean }): ManualDiscountResult {
+  const requested = typeof args.requested === 'number' ? args.requested : Number(args.requested ?? 0)
+  if (!Number.isFinite(requested) || requested < 0) {
+    return { amount: 0, requested, outcome: 'invalid' }
+  }
+  const requestedCents = Math.round(requested * 100)
+  if (requestedCents === 0) return { amount: 0, requested, outcome: 'none' }
+  if (!args.allowed) return { amount: 0, requested, outcome: 'denied' }
+  const maxCents = Math.max(Math.round((Number.isFinite(args.maxAmount) ? args.maxAmount : 0) * 100), 0)
+  const cents = Math.min(requestedCents, maxCents)
+  return { amount: cents / 100, requested, outcome: cents < requestedCents ? 'clamped' : 'applied' }
+}
+
+export const MANUAL_DISCOUNT_DENIED = 'No tienes permiso para aplicar descuentos. Pídele a un encargado que lo haga.'

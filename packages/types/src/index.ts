@@ -26,6 +26,7 @@ export type Permission =
   | 'sales.view'
   | 'sales.delete'
   | 'sales.override_price'
+  | 'sales.discount'
   | 'sales.backdate'
   | 'inventory.view'
   | 'inventory.manage'

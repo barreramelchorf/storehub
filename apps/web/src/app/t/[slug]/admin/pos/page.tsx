@@ -76,10 +76,14 @@ export default function POSPage() {
     } catch { return [] }
   })()
   const canManageCashier = permissions.includes('users.manage')
+  // Manual discount needs sales.discount (the server enforces it; this only hides the control).
+  const canDiscount = permissions.includes('sales.discount')
 
   const [search, setSearch] = useState('')
   const [mobileCartOpen, setMobileCartOpen] = useState(false)
-  const [discount, setDiscount] = useState(0)
+  // Without the permission the discount is always 0, whatever is saved in the browser or in a comanda.
+  const [discountValue, setDiscount] = useState(0)
+  const discount = canDiscount ? discountValue : 0
   const [tip, setTip] = useState(0)
   const [paymentMethod, setPaymentMethod] = useState('cash')
   const [paidWith, setPaidWith] = useState('')
@@ -704,7 +708,7 @@ export default function POSPage() {
                 actions={[
                   ...((tenantConfig?.config?.payments?.pointEnabled || mockEnabled) ? [{ key: 'bill' as const, onClick: printBill, disabled: printingBill }] : []),
                   { key: 'note' as const, onClick: () => setNotesModalOpen(true), active: !!notes },
-                  { key: 'discount' as const, onClick: openDiscount, active: discount > 0 },
+                  ...(canDiscount ? [{ key: 'discount' as const, onClick: openDiscount, active: discount > 0 }] : []),
                   { key: 'date' as const, onClick: () => setDateModalOpen(true), active: saleDateTouched && saleDate !== businessToday() },
                   ...(multicomandaEnabled && itemCount > 1 && !splitMode ? [{ key: 'split' as const, onClick: enterSplitMode }] : []),
                   { key: 'clear' as const, onClick: () => {

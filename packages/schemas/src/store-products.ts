@@ -17,8 +17,8 @@ export const POS_NOT_CONTRACTED_CODE = 'pos_not_contracted'
 /** Permissions of the default roles. Loyalty-only stores get no sales, inventory, analytics, cash or documents (PDF) permissions. */
 export const ROLE_PERMISSIONS = {
   pos: {
-    administrador: ['sales.create','sales.view','sales.delete','sales.override_price','sales.backdate','inventory.view','inventory.manage','inventory.restock','analytics.view','audit.view','settings.manage','users.manage','documents.manage','cash.view','loyalty.scan','loyalty.manage'],
-    gerente: ['sales.create','sales.view','sales.delete','sales.override_price','sales.backdate','inventory.view','inventory.manage','inventory.restock','analytics.view','audit.view','documents.manage','cash.view','loyalty.scan','loyalty.manage'],
+    administrador: ['sales.create','sales.view','sales.delete','sales.override_price','sales.discount','sales.backdate','inventory.view','inventory.manage','inventory.restock','analytics.view','audit.view','settings.manage','users.manage','documents.manage','cash.view','loyalty.scan','loyalty.manage'],
+    gerente: ['sales.create','sales.view','sales.delete','sales.override_price','sales.discount','sales.backdate','inventory.view','inventory.manage','inventory.restock','analytics.view','audit.view','documents.manage','cash.view','loyalty.scan','loyalty.manage'],
     cajero: ['sales.create','sales.delete','loyalty.scan'],
     almacenista: ['inventory.view','inventory.restock'],
     cajero_almacenista: ['sales.create','sales.delete','inventory.view','inventory.restock','loyalty.scan'],

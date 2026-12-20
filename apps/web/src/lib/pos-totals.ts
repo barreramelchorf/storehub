@@ -9,5 +9,9 @@
  * amount_mismatch.
  */
 export function computePosTotal(subtotal: number, discount: number, campaignDiscount: number, tip: number): number {
-  return Math.round((subtotal - discount - campaignDiscount + tip) * 100) / 100
+  // Same cap as the server (resolveManualDiscount): the manual discount never takes the total below zero, so what the
+  // screen shows is what the server records. Compared in cents to avoid float noise.
+  const maxCents = Math.max(Math.round((subtotal - campaignDiscount) * 100), 0)
+  const discountCents = Math.min(Math.max(Math.round((Number.isFinite(discount) ? discount : 0) * 100), 0), maxCents)
+  return Math.round((subtotal - campaignDiscount + tip) * 100 - discountCents) / 100
 }

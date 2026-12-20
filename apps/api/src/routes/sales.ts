@@ -4,7 +4,7 @@ import { eq, and, sql } from 'drizzle-orm'
 import { saleSchema, saleEditSchema } from '@storehub/schemas'
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission, requireAnyPermission } from '../middleware/permissions.js'
-import { priceSaleItems, applyActiveCampaigns } from '../lib/sale-pricing.js'
+import { priceSaleItems, applyActiveCampaigns, resolveManualDiscount, MANUAL_DISCOUNT_DENIED } from '../lib/sale-pricing.js'
 import { parseSaleCards, applyRewardUnits, isLateScan, verifyScanReceipt } from '../lib/loyalty/pos-logic.js'
 import { stepTimer, warnIfSlowSteps } from '../lib/slow-log.js'
 import { linkSaleCards, reverseSaleCards, stampPendingSaleCards, rejectPendingSaleCards, saleCards, cardWithoutPrize, attachCardLater, pendingAttachRequests, decideAttachRequest } from '../lib/loyalty/pos.js'
@@ -67,7 +67,7 @@ export async function saleRoutes(app: FastifyInstance) {
     const body = saleSchema.safeParse(request.body)
     if (!body.success) return reply.code(400).send({ error: 'Revisa los datos de la venta.' })
 
-    const { items, paymentMethod, discount, tip, notes, saleDate, onBehalfOfUserId, clientRequestId } = body.data
+    const { items, paymentMethod, discount: requestedDiscount, tip, notes, saleDate, onBehalfOfUserId, clientRequestId } = body.data
     const tenantId = request.tenant.id
 
     // Same checkout sent twice (retry, double click): answer with the sale already registered.
@@ -167,6 +167,18 @@ export async function saleRoutes(app: FastifyInstance) {
     })
 
     timer.mark('campañas')
+    // Manual discount (SEC-024): needs sales.discount (read from the DB role on every request) and is capped AFTER
+    // campaigns and prizes, so the total can never go below zero. Nothing has been written yet: a refusal is clean.
+    const itemsTotal = Math.round(total * 100) / 100
+    const manual = resolveManualDiscount({
+      requested: requestedDiscount,
+      maxAmount: itemsTotal - campaignDiscount - rewardDiscount,
+      allowed: request.user.permissions.includes('sales.discount'),
+    })
+    if (manual.outcome === 'denied') return reply.code(403).send({ error: MANUAL_DISCOUNT_DENIED })
+    if (manual.outcome === 'invalid') return reply.code(400).send({ error: 'El descuento no es válido.' })
+    const discount = manual.amount
+
     total = Math.round((total - discount - campaignDiscount - rewardDiscount + tip) * 100) / 100
 
     const totalDiscount = Math.round((discount + campaignDiscount + rewardDiscount) * 100) / 100
@@ -199,6 +211,17 @@ export async function saleRoutes(app: FastifyInstance) {
       for (const item of items) {
         await db.update(products).set({ stock: sql`${products.stock} - ${item.quantity}` }).where(eq(products.id, item.productId))
       }
+    }
+
+    // Every manual discount leaves a trace: who applied it, what was asked and what was honored.
+    if (discount > 0) {
+      await db.insert(auditLog).values({
+        tenantId, userId: request.user.id, eventType: 'manual_discount', entityType: 'sale', entityId: sale.id,
+        payload: {
+          requested: manual.requested, applied: discount, clamped: manual.outcome === 'clamped',
+          itemsTotal, campaignDiscount, rewardDiscount, appliedBy: request.user.id, saleUserId: userId,
+        },
+      })
     }
 
     for (const item of saleItemValues) {

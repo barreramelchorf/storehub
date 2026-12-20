@@ -101,7 +101,8 @@ export const saleItemSchema = z.object({
 export const saleSchema = z.object({
   items: z.array(saleItemSchema).min(1),
   paymentMethod: z.enum(['cash', 'card', 'transfer', 'other']),
-  discount: z.number().min(0).default(0),
+  // Manual discount: needs sales.discount; the server caps it so the total never goes below zero (resolveManualDiscount).
+  discount: z.number().finite().min(0).default(0),
   tip: z.number().min(0).default(0),
   notes: z.string().max(500).nullable().optional(),
   saleDate: z.string().datetime().optional(), // para ventas backdated

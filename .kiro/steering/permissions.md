@@ -4,12 +4,15 @@
 
 | Rol | Permisos |
 |-----|----------|
-| **administrador** | `sales.create`, `sales.view`, `sales.delete`, `sales.override_price`, `sales.backdate`, `inventory.view`, `inventory.manage`, `inventory.restock`, `analytics.view`, `audit.view`, `settings.manage`, `users.manage`, `documents.manage`, `cash.view`, `loyalty.scan`, `loyalty.manage` |
-| **gerente** | `sales.create`, `sales.view`, `sales.delete`, `sales.override_price`, `sales.backdate`, `inventory.view`, `inventory.manage`, `inventory.restock`, `analytics.view`, `audit.view`, `documents.manage`, `cash.view`, `loyalty.scan`, `loyalty.manage` |
+| **administrador** | `sales.create`, `sales.view`, `sales.delete`, `sales.override_price`, `sales.discount`, `sales.backdate`, `inventory.view`, `inventory.manage`, `inventory.restock`, `analytics.view`, `audit.view`, `settings.manage`, `users.manage`, `documents.manage`, `cash.view`, `loyalty.scan`, `loyalty.manage` |
+| **gerente** | `sales.create`, `sales.view`, `sales.delete`, `sales.override_price`, `sales.discount`, `sales.backdate`, `inventory.view`, `inventory.manage`, `inventory.restock`, `analytics.view`, `audit.view`, `documents.manage`, `cash.view`, `loyalty.scan`, `loyalty.manage` |
 | **cajero** | `sales.create`, `sales.delete`, `loyalty.scan` |
 | **almacenista** | `inventory.view`, `inventory.restock` |
 | **cajero_almacenista** | `sales.create`, `sales.delete`, `inventory.view`, `inventory.restock`, `loyalty.scan` |
 
+`sales.discount` = poner un descuento manual en una venta (migración 0049: la reciben los roles que ya tenían `sales.override_price`; los cajeros no).
+Sin él, un descuento mayor a 0 en `POST /api/admin/sales` responde 403. Con él, el descuento se limita a lo que queda después de campañas y premios
+(el total nunca es negativo) y se audita (`manual_discount`).
 `loyalty.scan` = escáner de lealtad (sumar visita, buscar por nombre o celular) y, en la pestaña Tarjetas, solo el buscador
 y "Entregar tarjeta" de sellos, cupón y descuento (regalo y cashback solo admin/gerente: 403 en el servidor);
 `loyalty.manage` = lista de tarjetas, bloquear/anular/ajustar/recargar/vender, campañas y programa.
