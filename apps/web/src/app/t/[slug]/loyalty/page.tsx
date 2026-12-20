@@ -68,7 +68,7 @@ export default async function LoyaltyEnrollPage({ params, searchParams }: { para
             <p className="text-sm text-gray-500 mt-2">Si ya tienes tu cupón, sigue en tu Wallet. Pregunta en el negocio por otras promociones.</p>
           </div>
         ) : (
-          <LoyaltyEnrollClient slug={params.slug} programId={program.programId} cardType={program.cardType} walletPendingMs={walletPendingMs()} />
+          <LoyaltyEnrollClient slug={params.slug} programId={program.programId} cardType={program.cardType} walletPendingMs={walletPendingMs()} nearbyEnabled={program.nearbyEnabled === true} />
         )}
       </div>
     </main>

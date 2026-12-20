@@ -1,7 +1,7 @@
 'use client'
 import { useState } from 'react'
 import { api } from '@/lib/api'
-import { normalizeMxPhone, publicCardCopy } from '@storehub/schemas'
+import { normalizeMxPhone, publicCardCopy, NEARBY_PRIVACY_NOTE } from '@storehub/schemas'
 import { WalletButtons } from '@/components/WalletButtons'
 
 interface EnrollResult {
@@ -10,7 +10,7 @@ interface EnrollResult {
   googleUrl: string | null
 }
 
-export function LoyaltyEnrollClient({ slug, programId, cardType, walletPendingMs }: { slug: string; programId?: string; cardType?: string; walletPendingMs?: number }) {
+export function LoyaltyEnrollClient({ slug, programId, cardType, walletPendingMs, nearbyEnabled }: { slug: string; programId?: string; cardType?: string; walletPendingMs?: number; nearbyEnabled?: boolean }) {
   const copy = publicCardCopy(cardType)
   const [customerName, setCustomerName] = useState('')
   const [customerEmail, setCustomerEmail] = useState('')
@@ -248,6 +248,8 @@ export function LoyaltyEnrollClient({ slug, programId, cardType, walletPendingMs
       </div>
 
       <p className="text-xs text-gray-400">El correo es necesario para recuperar tu tarjeta si cambias de teléfono.</p>
+      {/* Only while the store has "Cerca del local" on. PENDING LEGAL REVIEW (see NEARBY_PRIVACY_NOTE). */}
+      {nearbyEnabled && <p className="text-xs text-gray-400" data-testid="nearby-privacy-note">{NEARBY_PRIVACY_NOTE}</p>}
 
       {error && <p className="text-sm text-red-600 bg-red-50 rounded-lg px-3 py-2">{error}</p>}
       {!canSubmit && !submitting && (

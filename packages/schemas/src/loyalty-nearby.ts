@@ -136,6 +136,13 @@ export function nearbyEligible(s: NearbyCardState): boolean {
   }
 }
 
+/**
+ * One line of transparency for the customer, shown on the enrollment page only while the store has the feature on, and as
+ * help in the panel. PENDING LEGAL REVIEW (Fernando's adviser) before turning the feature on in production: do not change
+ * the meaning (the phone decides, StoreHub receives no location) without that review. Spec §10.
+ */
+export const NEARBY_PRIVACY_NOTE = 'Si tienes activada la ubicación para Wallet, tu teléfono puede mostrarte esta tarjeta cuando estés cerca de nuestro local. Esa decisión la toma tu teléfono: nosotros no recibimos ni guardamos tu ubicación. Puedes desactivarlo en los ajustes de tu teléfono.'
+
 /** Default text per card: says nothing that is not true for this card right now. */
 export function defaultNearbyText(s: Pick<NearbyCardState, 'cardType' | 'points' | 'rewardThreshold'>): string {
   switch (cardTypeOf(s.cardType)) {

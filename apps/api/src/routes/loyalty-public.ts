@@ -11,7 +11,7 @@ import crypto from 'node:crypto'
 import { db, loyaltyCards, loyaltyPrograms, loyaltyRecoveryTokens, loyaltyTransactions } from '@storehub/db'
 import { eq, and, gt, desc, isNull, ne, sql } from 'drizzle-orm'
 import { loyaltyAddonsOf, cardTypeAllowed, type LoyaltyAddons, loyaltyEnrollSchema, loyaltyRecoverRequestSchema, loyaltyRecoverCompleteSchema, missingCardData, allowsPublicEnrollment, cardTypeOf, cashbackConfigOf, formatPercentBp, couponConfigOf, couponExpiry, couponClosedReason, couponState, formatShortDate,
-  discountConfigOf, discountText, discountExpired, validityExpiry, validityEnded, cardDeliveryProblem } from '@storehub/schemas'
+  discountConfigOf, discountText, discountExpired, validityExpiry, validityEnded, cardDeliveryProblem, resolveNearby } from '@storehub/schemas'
 import { ENROLL_IP_LIMIT, RECOVER_IP_LIMIT } from '../lib/rate-limits.js'
 import { duplicateAction, welcomePointsFor, shouldSendRecovery } from '../lib/loyalty/enroll-logic.js'
 import { buildApplePass } from '../lib/loyalty/apple-pass.js'
@@ -173,6 +173,8 @@ export async function loyaltyPublicRoutes(app: FastifyInstance) {
         : cardTypeOf(program.cardType) === 'discount' && validityEnded(discountConfigOf(program.typeConfig).validity, new Date(), TZ) ? 'Esta promoción ya terminó.' : null,
       rewardDescription: program.rewardDescription,
       rewardThreshold: program.rewardThreshold,
+      // "Cerca del local" is on for this program: the page shows the one-line transparency note (NEARBY_PRIVACY_NOTE).
+      nearbyEnabled: resolveNearby(program.notifications).enabled,
       branding: {
         bgColor: pb.bgColor ?? tb.primaryColor,
         fgColor: pb.fgColor,

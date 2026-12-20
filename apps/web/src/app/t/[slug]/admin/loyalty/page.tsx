@@ -13,11 +13,13 @@ import { HandoffModal } from './HandoffModal'
 import { CardSearch, programUsable, balanceHidden, type CardSearchResult } from './CardSearch'
 import { CouponScanPanel, DiscountScanPanel, IssueDiscountCardModal } from './CouponUi'
 import { ExpiryApplySection, EXPIRY_LEGAL_WARNING } from './ExpiryUi'
+import { NearbySection } from './NearbyUi'
 import { useConfirmDialog } from '@/components/ConfirmDialog'
 import { GiftScanPanel, CashbackScanPanel, SellGiftCardModal, BalanceActionModal, VoidWithBalanceModal, cashNotice, cashbackNotice, type BalanceAction } from './MoneyCardUi'
 import { formatMoney, parseMoneyToCents, parsePercentToBp, formatPercentBp, cashbackConfigOf, giftConfigOf, couponConfigOf, couponState, cardDeliveryProblem, handoffNeedsManager, formatShortDate, COUPON_STATE_LABELS, discountConfigOf, discountText, discountExpired, isMoneyType, cardTypeOf, CARD_TYPE_LABELS, IMPLEMENTED_CARD_TYPES, defaultNotificationsFor, notificationVariablesFor, type CardType, loyaltyAddonsOf, storeProductsOf, cardTypeAllowed, programCreationProblem, type LoyaltyAddons } from '@storehub/schemas'
 import { normalizeMxPhone, normalizeMemberCode, MAX_STAMPS, DEFAULT_STAMP_COLORS, STAMP_ICONS, DEFAULT_STAMP_ICON, getStampIcon,
   resolveNotifications, resolveNoticeSendHour, DEFAULT_NOTICE_SEND_HOUR, renderNotification, NOTIFICATION_VARIABLES, NOTIFICATION_MESSAGE_MAX,
+  resolveNearby, nearbyMessageProblem,
   type LoyaltyNotifications, type NotificationContext } from '@storehub/schemas'
 import { PageHeader } from '@/components/admin/PageHeader'
 import { Tabs } from '@/components/admin/Tabs'
@@ -1337,8 +1339,9 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
     branding: program.branding ?? {},
     notifications: resolveNotifications(program.notifications, cardTypeOf(program.cardType)),
     sendHour: resolveNoticeSendHour(program.notifications),
+    nearby: (({ enabled, message }) => ({ enabled, message }))(resolveNearby(program.notifications)),
   } : { name: '', active: true, pointsPerVisit: 1, welcomePoints: 1, maxScansPerDay: 1, rewardThreshold: '', rewardDescription: '', branding: {},
-    notifications: resolveNotifications({}), sendHour: DEFAULT_NOTICE_SEND_HOUR })
+    notifications: resolveNotifications({}), sendHour: DEFAULT_NOTICE_SEND_HOUR, nearby: { enabled: false, message: '' } })
   const set = (patch: any) => setCurrent({ ...current, ...patch })
   const pickType = (t: CardType) => { setNewType(t); set({ notifications: resolveNotifications({}, t) }) }
   const maxOperationCents = parseMoneyToCents(maxOperation)
@@ -1359,7 +1362,8 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
     : dsMode === 'days' && (!Number.isInteger(dsDaysN) || dsDaysN < 1 || dsDaysN > 3650) ? 'Los días de vigencia van de 1 a 3650.'
     : dsMode === 'until' && !/^\d{4}-\d{2}-\d{2}$/.test(dsUntil) ? 'Elige la fecha en que termina.'
     : null
-  const giftInvalid = !!discountProblem || money && (maxOperationCents === null || maxOperationCents < 100)
+  const nearbyProblem = program && current.nearby.enabled && current.nearby.message.trim() ? nearbyMessageProblem(current.nearby.message.trim(), cardType) : null
+  const giftInvalid = !!nearbyProblem || !!discountProblem || money && (maxOperationCents === null || maxOperationCents < 100)
     || (cashback && (percentBp === null || percentBp < 1 || percentBp > 10000 || minPurchaseCents === null))
     || !!couponProblem
 
@@ -1411,7 +1415,8 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
           rewardThreshold: current.rewardThreshold === '' ? null : Number(current.rewardThreshold),
           rewardDescription: current.rewardDescription === '' ? null : current.rewardDescription,
           branding: current.branding ?? {},
-          notifications: { ...current.notifications, sendHour: current.sendHour },
+          // "Cerca del local": only existing programs send it (the point is store-wide and the server keeps it).
+          notifications: { ...current.notifications, sendHour: current.sendHour, ...(program ? { nearby: { enabled: current.nearby.enabled, message: current.nearby.message.trim() } } : {}) },
           cardType,
           ...(gift ? { typeConfig: { maxOperationCents: maxOperationCents ?? 500000, allowTopUp, expiresMonths: expMonthsN } } : {}),
           ...(cashback ? { typeConfig: { percentBp: percentBp ?? 500, minPurchaseCents: minPurchaseCents ?? 0, maxOperationCents: maxOperationCents ?? 200000, expiresMonths: expMonthsN } } : {}),
@@ -1725,6 +1730,26 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
             expiresText: couponType ? (cpMode === 'none' ? null : '31 dic 2026') : discountType ? (dsMode === 'none' ? null : '31 dic 2026') : money ? '31 dic 2026' : null,
           }}
         />
+
+        {program && (
+          <NearbySection
+            token={token}
+            cardType={cardType}
+            value={current.nearby}
+            onChange={(nearby) => set({ nearby })}
+            example={{
+              customerName: 'Ana López',
+              businessName: info?.config?.meta?.title || info?.name || 'Tu negocio',
+              points: Math.max(0, Math.min(thr || 3, 3)),
+              rewardThreshold: thr || null,
+              rewardDescription: current.rewardDescription || null,
+              cardType, balanceCents: 25000,
+              discountText: discountText({ percentBp: dsBp ?? 1000, conditions: dsConditions.trim() }),
+              couponDescription: cpDescription.trim() || 'Tu cupón', usesLeft: Math.max(1, cpUsesN || 1),
+              expiresText: couponType ? (cpMode === 'none' ? null : '31 dic 2026') : discountType ? (dsMode === 'none' ? null : '31 dic 2026') : null,
+            }}
+          />
+        )}
 
         {program && money && <ExpiryApplySection token={token} programId={program.id} />}
 
