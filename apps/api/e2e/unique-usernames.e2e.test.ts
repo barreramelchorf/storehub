@@ -131,13 +131,13 @@ describe('login por usuario o por correo', () => {
   })
   afterAll(async () => { if (userId) await sql`delete from users where id = ${userId}` })
 
-  it('entra con el usuario escrito con cualquier mayúscula y con el correo', async () => {
+  it('entra con el usuario escrito con otras mayúsculas', async () => {
     for (const u of [username.toUpperCase()]) {
       const r = await login(a.slug, { username: u, password: PASSWORD })
       expect(r.status, u).toBe(200)
       expect(r.body.accessToken).toBeTruthy()
     }
-    expect((await login(a.slug, { email, password: PASSWORD })).status).toBe(200)
+    // Login with the email: every store of global-setup.ts already does it.
   })
 
   it('el correo se compara EXACTO (como hasta hoy): con otras mayúsculas no entra', async () => {
@@ -164,11 +164,12 @@ describe('alta desde plataforma con usuario del administrador', () => {
     return { slug, r }
   }
 
-  it('sin adminUsername el usuario es "admin"; entra con el usuario (cualquier mayúscula) y con el correo', async () => {
+  it('sin adminUsername el usuario es "admin"', async () => {
     const { slug, r } = await mk('d', {})
     expect(r.status).toBe(201)
     expect(r.body.admin).toMatchObject({ email: `own@${slug}.invalid`, username: 'admin' })
-    expect((await login(slug, { username: 'ADMIN', password: PASSWORD })).status).toBe(200)
+    // Login with "ADMIN" on a store created from the panel: scripts/browser-loyalty-only.mjs (login budget, see top).
+    expect((await sql`select username from users where tenant_id = ${r.body.tenant.id}`)[0].username).toBe('admin')
     // Logging in with the email is what every e2e store setup already does (global-setup.ts); not repeated: login budget.
   })
 
