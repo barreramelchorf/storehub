@@ -10,6 +10,9 @@
 //
 // The script starts a small proxy (/api/* -> API, the rest -> web) so the browser talks to one origin, like the ingress.
 // It creates its own store (slug e2e-lonly-*, users @e2e-lonly.invalid, customer @loyalty-test.invalid) and deletes it at the end.
+// Also checks: Documentos (PDF) is a POS feature (no menu entry, hand-typed route goes back to Lealtad), the panel's "Usuario del
+// administrador" field (login with the user in any case and with the email), and that the Lealtad title and tabs keep ONE width
+// and position on every tab at 1280 px.
 // Refuses to run against anything but localhost. Output: one line per check, screenshots in SHOTS_DIR, exit code 1 on any failure.
 import { createRequire } from 'node:module'
 import { writeFileSync, mkdirSync } from 'node:fs'
@@ -82,7 +85,11 @@ async function clickText(p, label, sel = 'button,a,label') {
 async function typeInto(p, sel, value, idx = 0) {
   const els = await p.$$(sel)
   assert(els[idx], `No existe ${sel}[${idx}]`)
-  await els[idx].click({ clickCount: 3 }); await els[idx].press('Backspace'); await els[idx].type(value, { delay: 5 })
+  await els[idx].click({ clickCount: 3 }); await els[idx].press('Backspace')
+  // Triple click does not select the text of a password field: empty it key by key (real key events, so React sees them).
+  const left = await els[idx].evaluate((el) => el.value.length)
+  for (let i = 0; i < left; i++) await els[idx].press('Backspace')
+  await els[idx].type(value, { delay: 5 })
 }
 const pathOf = (p) => new URL(p.url()).pathname
 async function waitPath(p, re, timeout = 15000) {
@@ -148,7 +155,7 @@ function startProxy() {
 }
 const launch = (extra = []) => puppeteer.launch({ executablePath: CHROME, headless: 'new', args: ['--no-sandbox', ...extra] })
 
-const POS_MENU = ['Dashboard', 'Punto de Venta', 'Ventas', 'Caja', 'Inventario', 'Campañas', 'Analytics', 'Aprobaciones']
+const POS_MENU = ['Documentos', 'Dashboard', 'Punto de Venta', 'Ventas', 'Caja', 'Inventario', 'Campañas', 'Analytics', 'Aprobaciones']
 const srv = await startProxy()
 let browser = null, cameraBrowser = null
 let tenantId = '', tenantIdB = ''
@@ -188,12 +195,17 @@ try {
     await inputs[0].type('Cafe Solo Lealtad')
     await inputs[1].type(slug)
     await inputs[2].type(adminEmail)
-    await inputs[3].type(TEMP_PASSWORD)
+    // "Usuario del administrador": comes filled with `admin`.
+    assert(await panel.$eval('[data-testid="admin-username"]', (e) => e.value) === 'admin', 'El usuario del administrador no viene en "admin"')
+    await inputs[4].type(TEMP_PASSWORD)
     await clickText(panel, 'Lealtad (Wallet)', 'label')
     await shot(panel, '01-panel-alta-solo-lealtad')
     await clickText(panel, 'Crear tenant')
     await panel.waitForSelector('[data-testid="tenant-created"]', { timeout: 15000 })
     await waitText(panel, 'Tienda creada (Solo Lealtad)')
+    const banner = await panel.$eval('[data-testid="tenant-created"]', (e) => e.textContent)
+    assert(banner.includes(adminEmail) && /usuario\s*admin/.test(banner), `El aviso verde debe decir el correo y el usuario: "${banner}"`)
+    assert(psql(`select username from users where tenant_id = (select id from tenants where slug = '${slug}')`) === 'admin', 'El administrador no quedó con usuario admin')
     // The banner shows before the list refetch ends: wait for the new row instead of reading it right away.
     await panel.waitForSelector(`[data-testid="products-${slug}"]`, { timeout: 10000 })
     const cell = await panel.$eval(`[data-testid="products-${slug}"]`, (e) => e.textContent.trim())
@@ -263,14 +275,14 @@ try {
     await login(admin, adminEmail, NEW_PASSWORD)
     await waitPath(admin, /\/admin\/loyalty$/)
   })
-  await step('el menú solo trae Lealtad, Documentos, Usuarios, Auditoría y Configuración', async () => {
+  await step('el menú solo trae Lealtad, Usuarios, Auditoría y Configuración (sin Documentos: es de POS)', async () => {
     const labels = await menuLabels(admin, false)
-    assert(JSON.stringify(labels) === JSON.stringify(['Lealtad', 'Documentos', 'Usuarios', 'Auditoría', 'Configuración']), `Menú: ${JSON.stringify(labels)}`)
+    assert(JSON.stringify(labels) === JSON.stringify(['Lealtad', 'Usuarios', 'Auditoría', 'Configuración']), `Menú: ${JSON.stringify(labels)}`)
     for (const bad of POS_MENU) assert(!labels.includes(bad), `El menú muestra ${bad}`)
   })
   await step('las rutas de POS escritas a mano regresan a Lealtad', async () => {
     phase = 'ruta-a-mano' // a POS page typed by hand starts its own queries before the layout redirects: the API's 403 is expected here
-    for (const r of ['', '/pos', '/sales', '/cash', '/inventory', '/campaigns', '/analytics', '/approvals', '/bulk']) {
+    for (const r of ['', '/pos', '/sales', '/cash', '/inventory', '/campaigns', '/analytics', '/approvals', '/bulk', '/documents']) {
       await admin.goto(`${WEB}/t/${slug}/admin${r}`, { waitUntil: 'networkidle2' })
       await waitPath(admin, /\/admin\/loyalty$/, 10000).catch(() => { throw new Error(`/admin${r} no regresó a Lealtad (está en ${pathOf(admin)})`) })
     }
@@ -412,8 +424,46 @@ try {
     const body = await text(admin)
     for (const bad of ['almacenista', 'cajero_almacenista']) assert(!body.includes(bad), `Usuarios ofrece el rol ${bad}`)
   })
+  await step('Lealtad a 1280 px: el título y las pestañas no cambian de lugar ni de ancho al pasar por las 4 pestañas', async () => {
+    await admin.goto(`${WEB}/t/${slug}/admin/loyalty`, { waitUntil: 'networkidle2' })
+    const measure = () => admin.evaluate(() => {
+      const r = (el) => { const b = el.getBoundingClientRect(); return { left: Math.round(b.left), width: Math.round(b.width) } }
+      return {
+        page: r(document.querySelector('[data-testid="loyalty-page"]')),
+        title: r(document.querySelector('[data-testid="loyalty-page"] h1').parentElement.parentElement),
+        tabs: r(document.querySelector('[role="tablist"]')),
+        content: r(document.querySelector('[data-testid="loyalty-tab-content"]')),
+      }
+    })
+    const seen = {}
+    for (const tab of ['Escáner', 'Tarjetas', 'Campañas', 'Programa']) {
+      await clickText(admin, tab, '[role="tab"]'); await sleep(900)
+      seen[tab] = await measure()
+    }
+    console.log('      medidas (px):', JSON.stringify(seen))
+    const ref = seen['Escáner']
+    for (const [tab, m] of Object.entries(seen)) {
+      for (const k of ['page', 'title', 'tabs']) assert(m[k].left === ref[k].left && m[k].width === ref[k].width, `${tab}: ${k} mide ${JSON.stringify(m[k])} y en Escáner ${JSON.stringify(ref[k])}`)
+    }
+    for (const tab of ['Escáner', 'Tarjetas', 'Campañas']) assert(seen[tab].content.width <= 768, `${tab}: el contenido pasa de 768 px (${seen[tab].content.width})`)
+    assert(seen['Programa'].content.width > 768, `Programa debería usar el ancho completo (${seen['Programa'].content.width})`)
+  })
+  await step('inicio de sesión con el USUARIO (en mayúsculas) y con contraseña mala muestra el mensaje en español', async () => {
+    const p = await newPage(browser)
+    activePage = p
+    await p.goto(`${WEB}/t/${slug}/admin/login`, { waitUntil: 'networkidle2' })
+    await typeInto(p, 'input[type="text"]', 'ADMIN')
+    await typeInto(p, 'input[type="password"]', 'clave-incorrecta-123')
+    await clickText(p, 'Entrar')
+    await waitText(p, 'Usuario o contraseña incorrectos')
+    await typeInto(p, 'input[type="password"]', NEW_PASSWORD)
+    await clickText(p, 'Entrar')
+    await waitPath(p, /\/admin\/loyalty$/)
+    await p.close()
+    activePage = admin
+  })
   await step('recargar cada sección con la sesión abierta no deja "Cargando..."', async () => {
-    for (const r of ['/loyalty', '/documents', '/users', '/audit', '/settings', '/profile']) {
+    for (const r of ['/loyalty', '/users', '/audit', '/settings', '/profile']) {
       await admin.goto(`${WEB}/t/${slug}/admin${r}`, { waitUntil: 'networkidle2' })
       await sleep(1200)
       assert(!/Cargando\.\.\./.test(await text(admin)), `${r} se quedó en "Cargando..."`)
@@ -424,7 +474,7 @@ try {
   // Photos: every menu entry (and every Lealtad tab) at 390 px and on desktop; no sideways overflow at 360 and 390.
   const pagesToShoot = [
     ['lealtad-escaner', '/loyalty', null], ['lealtad-tarjetas', '/loyalty', 'Tarjetas'], ['lealtad-campanas', '/loyalty', 'Campañas'], ['lealtad-programa', '/loyalty', 'Programa'],
-    ['documentos', '/documents', null], ['usuarios', '/users', null], ['auditoria', '/audit', null], ['configuracion', '/settings', null], ['perfil', '/profile', null],
+    ['usuarios', '/users', null], ['auditoria', '/audit', null], ['configuracion', '/settings', null], ['perfil', '/profile', null],
   ]
   for (const [width, mobile, tag] of [[390, true, 'm390'], [360, true, 'm360'], [1280, false, 'desktop']]) {
     const ctx = await newPage(browser, { mobile, width })

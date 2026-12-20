@@ -54,16 +54,20 @@ export default function LoyaltyAdminPage() {
   const current: Tab = canManage ? tab : (tab === 'cards' ? 'cards' : 'scanner')
 
   return (
-    <div className={current === 'program' ? 'max-w-5xl' : 'max-w-3xl'}>
+    // The title and the tabs have ONE width on every tab (they used to jump from 3xl to 5xl on "Programa"); each tab keeps its
+    // own reading width below them. On a phone the container is narrower than both, so nothing changes there.
+    <div className="max-w-5xl" data-testid="loyalty-page">
       <PageHeader title="Lealtad" subtitle="Programa de tarjetas en Apple Wallet y Google Wallet." />
       <div className="mb-6">
         <Tabs label="Sección de lealtad" value={current} onChange={setTab} items={tabs} />
       </div>
 
-      {current === 'scanner' && <ScannerTab token={token} />}
-      {current === 'cards' && (canManage ? <CardsTab token={token} /> : <CashierCardsTab token={token} />)}
-      {canManage && current === 'campaigns' && <CampaignsTab token={token} />}
-      {canManage && current === 'program' && <ProgramTab token={token} />}
+      <div className={current === 'program' ? '' : 'max-w-3xl'} data-testid="loyalty-tab-content">
+        {current === 'scanner' && <ScannerTab token={token} />}
+        {current === 'cards' && (canManage ? <CardsTab token={token} /> : <CashierCardsTab token={token} />)}
+        {canManage && current === 'campaigns' && <CampaignsTab token={token} />}
+        {canManage && current === 'program' && <ProgramTab token={token} />}
+      </div>
     </div>
   )
 }
