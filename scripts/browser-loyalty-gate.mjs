@@ -80,6 +80,8 @@ async function makeStore(tag, products) {
   const r = await api('POST', '/api/platform/tenants', { platform: true, body: { name: `Gate ${tag}`, slug, adminEmail, adminPassword: PASSWORD, products } })
   assert(r.status === 201, `crear ${tag}: ${r.status}`)
   tenants.push(r.body.tenant.id)
+  // New store admins must change their password first (server-enforced since SE-3): clear it before using the admin.
+  psql(`update users set must_change_password = false where tenant_id = '${r.body.tenant.id}'`)
   const l = await api('POST', '/api/auth/login', { slug, body: { email: adminEmail, password: PASSWORD } })
   const roles = await api('GET', '/api/admin/roles', { slug, token: l.body.accessToken })
   const cashierRole = roles.body.find((x) => x.name === 'cajero')

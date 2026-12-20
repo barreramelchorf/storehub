@@ -161,6 +161,8 @@ try {
   assert(t.status === 201 || t.status === 200, `crear tienda: ${t.status} ${JSON.stringify(t.body)}`)
   tenantId = t.body.tenant.id
   psql(`update tenants set config = jsonb_set(coalesce(config, '{}'), '{modules,cashSessions}', 'true'::jsonb, true) where id = '${tenantId}'`)
+  // New store admins must change their password first (server-enforced since SE-3): clear it before using the admin.
+  psql(`update users set must_change_password = false where tenant_id = '${tenantId}'`)
   adminToken = (await api('POST', '/api/auth/login', { body: { email: adminEmail, password: PASSWORD } })).body.accessToken
   const roles = (await api('GET', '/api/admin/roles', { token: adminToken })).body
   for (const [email, role] of [[cashierEmail, 'cajero'], [managerEmail, 'gerente']]) {
