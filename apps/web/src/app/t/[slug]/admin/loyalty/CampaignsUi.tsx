@@ -5,7 +5,7 @@ import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/lib/api'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
-import { renderNotification, NOTIFICATION_VARIABLES, zonedWallClockToUtc, wallClockOf, scheduleProblem, campaignChangeable } from '@storehub/schemas'
+import { renderNotification, NOTIFICATION_VARIABLES, zonedWallClockToUtc, wallClockOf, scheduleProblem, campaignChangeable, CAMPAIGN_MAX_DAYS_AHEAD } from '@storehub/schemas'
 
 const TZ = process.env.NEXT_PUBLIC_TIMEZONE ?? 'America/Mexico_City'
 
@@ -46,6 +46,9 @@ export function CampaignsTab({ token }: { token: string }) {
   const [mode, setMode] = useState<'now' | 'later'>('now')
   const [date, setDate] = useState('')
   const [time, setTime] = useState('')
+  // Quick pick the owner chose (shown as selected). Kept as state, not derived from date/time: "En 1 hora" moves with
+  // the clock, so comparing values would unmark it a minute later. Any manual change of date or time clears it.
+  const [quickPick, setQuickPick] = useState<string | null>(null)
   const [editing, setEditing] = useState<Campaign | null>(null)
   const [toCancel, setToCancel] = useState<Campaign | null>(null)
   // Why the last edit/cancel did not go through (e.g. the campaign had already started). Shown above the lists, so it stays after the row is gone.
@@ -90,8 +93,29 @@ export function CampaignsTab({ token }: { token: string }) {
     ? (scheduledAt ? scheduleProblem(scheduledAt, new Date())?.message ?? null : 'Elige una fecha y una hora válidas.')
     : null
   const today = wallClockOf(new Date(), TZ).date
+  const lastDay = wallClockOf(new Date(Date.now() + CAMPAIGN_MAX_DAYS_AHEAD * 86_400_000), TZ).date
+  // Quick picks, on the store's clock. "En 1 hora" is rounded up to the next 5 minutes.
+  const quickPicks = () => {
+    const soon = wallClockOf(new Date(Math.ceil((Date.now() + 3_600_000) / 300_000) * 300_000), TZ)
+    const tomorrow = wallClockOf(new Date(Date.now() + 86_400_000), TZ).date
+    return [
+      { label: 'En 1 hora', date: soon.date, time: soon.time },
+      { label: 'Mañana 9:00', date: tomorrow, time: '09:00' },
+      { label: 'Mañana 13:00', date: tomorrow, time: '13:00' },
+    ]
+  }
 
-  const reset = () => { setMessage(''); setEditing(null); setDate(''); setTime(''); setMode('now') }
+  // "Programar" starts filled with the store's clock + 10 min, rounded up to the next 5 (so 10 to 15 min ahead, past the
+  // 5 min minimum). Date and time come from the same instant, so 23:55 becomes tomorrow 00:05. Computed on the click,
+  // not on page load, and only when empty: switching to "Enviar ahora" and back keeps what the owner chose.
+  const startScheduling = () => {
+    setMode('later')
+    if (date || time) return
+    const soon = wallClockOf(new Date(Math.ceil((Date.now() + 600_000) / 300_000) * 300_000), TZ)
+    setDate(soon.date); setTime(soon.time)
+  }
+
+  const reset = () => { setMessage(''); setEditing(null); setDate(''); setTime(''); setQuickPick(null); setMode('now') }
 
   const save = useMutation({
     mutationFn: () => editing
@@ -110,7 +134,7 @@ export function CampaignsTab({ token }: { token: string }) {
 
   const startEdit = (c: Campaign) => {
     const w = wallClockOf(toDate(c.scheduledAt!), TZ)
-    setEditing(c); setMessage(c.message); setDate(w.date); setTime(w.time); setMode('later'); setActionError(null)
+    setEditing(c); setMessage(c.message); setDate(w.date); setTime(w.time); setQuickPick(null); setMode('later'); setActionError(null)
     save.reset()
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
@@ -159,21 +183,28 @@ export function CampaignsTab({ token }: { token: string }) {
         {!editing && (
           <div className="grid grid-cols-2 gap-2 mt-3" role="group" aria-label="Cuándo enviar">
             {([['now', 'Enviar ahora'], ['later', 'Programar']] as const).map(([k, label]) => (
-              <button key={k} type="button" onClick={() => setMode(k)} data-testid={`campaign-mode-${k}`} aria-pressed={mode === k}
+              <button key={k} type="button" onClick={() => (k === 'later' ? startScheduling() : setMode(k))} data-testid={`campaign-mode-${k}`} aria-pressed={mode === k}
                 className={`min-h-[44px] rounded-lg border text-sm font-medium ${mode === k ? 'bg-gray-900 text-white border-gray-900' : 'border-gray-300 text-gray-700'}`}>{label}</button>
             ))}
           </div>
         )}
         {scheduling && (
           <div className="mt-3">
+            <div className="grid grid-cols-3 gap-2 mb-2" role="group" aria-label="Horarios rápidos">
+              {quickPicks().map((q) => (
+                <button key={q.label} type="button" data-testid="campaign-quick" aria-pressed={quickPick === q.label}
+                  onClick={() => { setDate(q.date); setTime(q.time); setQuickPick(q.label) }}
+                  className={`min-h-[44px] rounded-lg border px-1 whitespace-nowrap text-xs sm:text-sm font-medium ${quickPick === q.label ? 'bg-gray-900 text-white border-gray-900' : 'border-gray-300 text-gray-700 hover:bg-gray-50'}`}>{q.label}</button>
+              ))}
+            </div>
             <div className="grid grid-cols-2 gap-2">
               <label className="block text-xs text-gray-500">Fecha
-                <input type="date" value={date} min={today} onChange={(e) => setDate(e.target.value)} data-testid="campaign-date"
-                  className="mt-1 w-full min-h-[44px] border border-gray-300 rounded-lg px-3 py-2 text-sm text-gray-800 focus:outline-none focus:ring-2 focus:ring-gray-400" />
+                <input type="date" value={date} min={today} max={lastDay} onChange={(e) => { setDate(e.target.value); setQuickPick(null) }} data-testid="campaign-date"
+                  className="mt-1 w-full min-h-[44px] border border-gray-300 rounded-lg px-3 py-2 text-sm text-gray-800 bg-white focus:outline-none focus:ring-2 focus:ring-gray-400" />
               </label>
               <label className="block text-xs text-gray-500">Hora
-                <input type="time" value={time} onChange={(e) => setTime(e.target.value)} data-testid="campaign-time"
-                  className="mt-1 w-full min-h-[44px] border border-gray-300 rounded-lg px-3 py-2 text-sm text-gray-800 focus:outline-none focus:ring-2 focus:ring-gray-400" />
+                <input type="time" step={300} value={time} onChange={(e) => { setTime(e.target.value); setQuickPick(null) }} data-testid="campaign-time"
+                  className="mt-1 w-full min-h-[44px] border border-gray-300 rounded-lg px-3 py-2 text-sm text-gray-800 bg-white focus:outline-none focus:ring-2 focus:ring-gray-400" />
               </label>
             </div>
             {dateProblem && <p className="text-xs mt-1 text-red-600" data-testid="campaign-date-help">{dateProblem}</p>}

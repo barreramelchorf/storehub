@@ -52,7 +52,7 @@ export function DatePicker({ value, onChange, className }: DatePickerProps) {
           className="fixed inset-0 z-[60] bg-black/40 flex items-center justify-center p-4"
           onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false) }}
         >
-          <div className="bg-white rounded-xl shadow-xl border border-[var(--color-border)] p-4">
+          <div className="relative bg-white rounded-xl shadow-xl border border-[var(--color-border)] p-4">
             <DayPicker
               mode="single"
               selected={selected}
