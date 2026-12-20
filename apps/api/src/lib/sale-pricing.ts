@@ -4,6 +4,8 @@
  * Used by POST /api/admin/sales (SEC-021) and by the Point register-sale flow
  * (SEC-005). Product and modifier prices always come from the database, never
  * from the browser:
+ *  - every line quantity is an integer from 1 to MAX_LINE_QUANTITY and the sale has at most MAX_SALE_UNITS units
+ *    (checkSaleQuantities, run first by priceSaleItems so no caller can skip it);
  *  - repeated modifier entries are merged into one with summed quantity,
  *    each entry and each merged total limited to 1..10;
  *  - every modifier option must be active, belong to the tenant and be linked
@@ -21,6 +23,7 @@
  */
 
 import { db } from '@storehub/db'
+import { MAX_LINE_QUANTITY, MAX_SALE_UNITS } from '@storehub/schemas'
 import { loadActiveCampaigns } from './campaign-loader.js'
 import { calculateCampaigns } from './campaigns.js'
 
@@ -46,6 +49,47 @@ export type PricingResult =
   | { ok: true; items: PricedSaleItem[] }
   | { ok: false; status: number; error: string }
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+export const INVALID_QUANTITIES_ERROR = `Revisa las cantidades: deben ser números enteros de 1 a ${MAX_LINE_QUANTITY}, con un máximo de ${MAX_SALE_UNITS} piezas por venta.`
+
+/**
+ * Shape and quantity check of a cart BEFORE any database work: one place, shared by both sale paths.
+ * Rejects non-integer, zero, negative, string and over-limit quantities (negative ones used to raise stock, fractional
+ * ones left a sale without lines, 300 million ones took the API down), malformed ids (a non-UUID id would be a 500
+ * from Postgres) and extras whose merged quantity is above 10. Pure: no I/O, so Point can call it to tell an
+ * invalid cart apart from a forged one before deciding how to answer a PAID order.
+ */
+export function checkSaleQuantities(items: unknown): { ok: true } | { ok: false; error: string } {
+  const invalid = { ok: false as const, error: INVALID_QUANTITIES_ERROR }
+  if (!Array.isArray(items) || items.length === 0) return invalid
+  let units = 0
+  for (const item of items) {
+    if (!item || typeof item !== 'object') return invalid
+    const { productId, quantity, modifiers } = item as { productId?: unknown; quantity?: unknown; modifiers?: unknown }
+    if (typeof productId !== 'string' || !UUID_PATTERN.test(productId)) return invalid
+    if (typeof quantity !== 'number' || !Number.isInteger(quantity) || quantity < 1 || quantity > MAX_LINE_QUANTITY) return invalid
+    units += quantity
+    if (units > MAX_SALE_UNITS) return invalid
+    if (modifiers === undefined || modifiers === null) continue
+    if (!Array.isArray(modifiers)) return invalid
+    const merged = new Map<string, number>()
+    for (const m of modifiers) {
+      if (!m || typeof m !== 'object') return invalid
+      const { id, quantity: q } = m as { id?: unknown; quantity?: unknown }
+      if (typeof id !== 'string' || !UUID_PATTERN.test(id)) return invalid
+      const qty = q === undefined ? 1 : q // a missing extra quantity counts as 1 (carts saved before repeatable extras)
+      const extraName = typeof (m as any).name === 'string' && (m as any).name ? (m as any).name : id
+      const badExtra = { ok: false as const, error: `Cantidad no válida para el extra «${extraName}».` }
+      if (typeof qty !== 'number' || !Number.isInteger(qty) || qty < 1 || qty > 10) return badExtra
+      const sum = (merged.get(id) ?? 0) + qty
+      if (sum > 10) return badExtra
+      merged.set(id, sum)
+    }
+  }
+  return { ok: true }
+}
+
 export async function priceSaleItems(args: {
   tenantId: string
   items: PricingInputItem[]
@@ -56,6 +100,9 @@ export async function priceSaleItems(args: {
 }): Promise<PricingResult> {
   const { tenantId, items, canOverridePrice, honorOverrides, lenient = false, log } = args
   const priced: PricedSaleItem[] = []
+
+  const shape = checkSaleQuantities(items)
+  if (!shape.ok) return { ok: false, status: 400, error: shape.error }
 
   for (const item of items) {
     const product = await db.query.products.findFirst({ where: (p, { eq, and }) => and(eq(p.id, item.productId), eq(p.tenantId, tenantId)) })

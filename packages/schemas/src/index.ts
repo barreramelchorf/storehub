@@ -87,10 +87,22 @@ export const productSchema = z.object({
   visible: z.boolean().default(true),
 })
 
+// Sale quantity limits, shared by POST /api/admin/sales and Point's register-sale (priceSaleItems enforces them
+// too, so no sale path can skip them). A line above 999 or a sale above 5000 units is a typo or an attack, never a
+// real sale; the old open-ended `positive()` let one request of 300 million units take the API down.
+export const MAX_LINE_QUANTITY = 999
+export const MAX_SALE_UNITS = 5000
+
+// Mercado Pago order ids ("ORD..." in the real API, "mock-..." in the simulator) are letters, digits, "_" and "-".
+// Anything else ("#", "?", "/", "..", spaces) would change which order Mercado Pago looks up (or leave the
+// /v1/orders/ path), so it is rejected instead of normalized.
+export const POINT_ORDER_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
+export const pointOrderIdSchema = z.string().regex(POINT_ORDER_ID_PATTERN)
+
 // Sale
 export const saleItemSchema = z.object({
   productId: z.string().uuid(),
-  quantity: z.number().int().positive(),
+  quantity: z.number().int().positive().max(MAX_LINE_QUANTITY),
   unitPrice: z.number().positive(),
   overrideReason: z.string().max(500).nullable().optional(),
   // quantity is optional for backward compatibility with carts saved before
@@ -99,7 +111,8 @@ export const saleItemSchema = z.object({
 })
 
 export const saleSchema = z.object({
-  items: z.array(saleItemSchema).min(1),
+  items: z.array(saleItemSchema).min(1)
+    .refine(items => items.reduce((sum, i) => sum + i.quantity, 0) <= MAX_SALE_UNITS, { message: `Una venta no puede pasar de ${MAX_SALE_UNITS} piezas` }),
   paymentMethod: z.enum(['cash', 'card', 'transfer', 'other']),
   // Manual discount: needs sales.discount; the server caps it so the total never goes below zero (resolveManualDiscount).
   discount: z.number().finite().min(0).default(0),

@@ -103,7 +103,7 @@ describe('precios calculados en el servidor (SEC-021)', () => {
   it('stock insuficiente se rechaza con el mensaje en español', async () => {
     const { a } = world()
     const r = await as(a, 'cashier').post('/api/admin/sales', {
-      items: [{ productId: a.plainProductId, quantity: 9999, unitPrice: 40 }], paymentMethod: 'cash',
+      items: [{ productId: a.plainProductId, quantity: 900, unitPrice: 40 }], paymentMethod: 'cash',
     })
     expect(r.status).toBe(400)
     expect(r.body.error).toMatch(/^No hay suficiente stock de «Galleta E2E»\. Quedan \d+\.$/)

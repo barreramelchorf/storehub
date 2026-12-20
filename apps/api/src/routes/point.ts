@@ -1,15 +1,63 @@
 import type { FastifyInstance } from 'fastify'
 import { db, sales, saleItems, products, cashSessions, auditLog } from '@storehub/db'
 import { eq, and, sql } from 'drizzle-orm'
+import type { FastifyReply } from 'fastify'
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission } from '../middleware/permissions.js'
 import crypto from 'crypto'
 import { pointMockEnabled, createMockOrder, getMockOrder, resolveMockOrder, cancelMockOrder } from '../lib/point-mock.js'
 import { verifyPointOrder } from '../lib/point-orders.js'
-import { priceSaleItems, applyActiveCampaigns } from '../lib/sale-pricing.js'
+import { priceSaleItems, applyActiveCampaigns, checkSaleQuantities } from '../lib/sale-pricing.js'
+import { POINT_ORDER_ID_PATTERN, MAX_LINE_QUANTITY } from '@storehub/schemas'
 import { parseSaleCards, applyRewardUnits } from '../lib/loyalty/pos-logic.js'
 import { linkSaleCards } from '../lib/loyalty/pos.js'
 import { stepTimer, warnIfSlowSteps } from '../lib/slow-log.js'
+
+const PAID_NOT_REGISTERED_ERROR = 'El cobro sí se hizo en la terminal. No vuelvas a cobrar: avísale al administrador para registrar la venta.'
+const INVALID_ORDER_ERROR = 'La orden de pago no es válida.'
+
+// A Point order id is only ever a letter/digit/"_"/"-" string of 1-64 characters (see POINT_ORDER_ID_PATTERN). It is
+// checked, never normalized: "ORD#a" and "ORD" are the same order for Mercado Pago but different strings for the
+// unique index, so "fixing" the first into the second would hide the problem instead of refusing it.
+function validPointOrderId(value: unknown): value is string {
+  return typeof value === 'string' && POINT_ORDER_ID_PATTERN.test(value)
+}
+
+// Same answers for every way a verification can fail, whether the cart was valid or not.
+function replyForFailedVerification(reply: FastifyReply, reason: string) {
+  switch (reason) {
+    case 'pending':
+      return reply.code(409).send({ error: 'El pago aún se está procesando. Espera unos segundos y vuelve a intentarlo.', code: 'POINT_ORDER_PENDING' })
+    case 'rejected':
+      return reply.code(400).send({ error: 'El pago fue cancelado o rechazado en la terminal.' })
+    case 'amount_mismatch':
+      return reply.code(400).send({ error: 'El monto cobrado no coincide con el total de la venta. Avísale al administrador.' })
+    case 'unavailable':
+      return reply.code(502).send({ error: 'No pudimos verificar el pago con Mercado Pago. Espera unos segundos y vuelve a intentarlo.' })
+    default:
+      return reply.code(400).send({ error: 'No encontramos la orden de pago en Mercado Pago. Si el cobro sí se realizó, avísale al administrador.' })
+  }
+}
+
+// What the admin needs to register by hand a sale whose cart could not be read: the order id, what was paid and the
+// lines as the browser sent them (ids and quantities only, truncated). One row per order: retries do not add more.
+async function auditPaidOrderNotRegistered(args: {
+  tenantId: string; userId: string; orderId: string; reason: string; detail?: string; paidAmount?: number; body: any
+}) {
+  const { tenantId, userId, orderId, reason, detail, paidAmount, body } = args
+  const already = await db.query.auditLog.findFirst({
+    where: (a, { eq, and }) => and(eq(a.tenantId, tenantId), eq(a.eventType, 'point_paid_not_registered'), eq(a.entityId, orderId)),
+  })
+  if (already) return
+  const lines = Array.isArray(body?.items) ? body.items.slice(0, 50).map((i: any) => ({
+    productId: String(i?.productId ?? '').slice(0, 40),
+    quantity: String(i?.quantity ?? '').slice(0, 20),
+  })) : []
+  await db.insert(auditLog).values({
+    tenantId, userId, eventType: 'point_paid_not_registered', entityType: 'point_order', entityId: orderId,
+    payload: { orderId, reason, detail, paidAmount, lines, clientTotal: String(body?.total ?? '').slice(0, 20), tip: String(body?.tip ?? '').slice(0, 20) },
+  })
+}
 
 export async function pointRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate)
@@ -73,6 +121,7 @@ export async function pointRoutes(app: FastifyInstance) {
   // Poll order status
   app.get('/api/admin/point/status/:orderId', { preHandler: requirePermission('sales.create') }, async (request, reply) => {
     const { orderId } = request.params as { orderId: string }
+    if (!validPointOrderId(orderId)) return reply.code(400).send({ error: INVALID_ORDER_ERROR })
 
     // Staging simulator
     if (pointMockEnabled()) {
@@ -86,7 +135,7 @@ export async function pointRoutes(app: FastifyInstance) {
     if (!accessToken) return reply.code(400).send({ error: 'MP not configured' })
 
     try {
-      const res = await fetch(`https://api.mercadopago.com/v1/orders/${orderId}`, {
+      const res = await fetch(`https://api.mercadopago.com/v1/orders/${encodeURIComponent(orderId)}`, {
         headers: { 'Authorization': `Bearer ${accessToken}` },
       })
       const data = await res.json()
@@ -106,6 +155,7 @@ export async function pointRoutes(app: FastifyInstance) {
   // Cancel a Point order
   app.post('/api/admin/point/cancel/:orderId', { preHandler: requirePermission('sales.create') }, async (request, reply) => {
     const { orderId } = request.params as { orderId: string }
+    if (!validPointOrderId(orderId)) return reply.code(400).send({ error: INVALID_ORDER_ERROR })
 
     // Staging simulator
     if (pointMockEnabled()) {
@@ -118,7 +168,7 @@ export async function pointRoutes(app: FastifyInstance) {
     if (!accessToken) return reply.code(400).send({ error: 'MP not configured' })
 
     try {
-      const res = await fetch(`https://api.mercadopago.com/v1/orders/${orderId}/cancel`, {
+      const res = await fetch(`https://api.mercadopago.com/v1/orders/${encodeURIComponent(orderId)}/cancel`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -137,6 +187,7 @@ export async function pointRoutes(app: FastifyInstance) {
   app.post('/api/admin/point/mock-resolve/:orderId', { preHandler: requirePermission('sales.create') }, async (request, reply) => {
     if (!pointMockEnabled()) return reply.code(404).send({ error: 'Not found' })
     const { orderId } = request.params as { orderId: string }
+    if (!validPointOrderId(orderId)) return reply.code(400).send({ error: INVALID_ORDER_ERROR })
     const { outcome } = request.body as { outcome: 'paid' | 'canceled' }
     if (outcome !== 'paid' && outcome !== 'canceled') return reply.code(400).send({ error: 'outcome must be paid or canceled' })
     const ok = resolveMockOrder(orderId, outcome)
@@ -157,12 +208,26 @@ export async function pointRoutes(app: FastifyInstance) {
   // Register sale after Point payment is confirmed (called from frontend after polling)
   app.post('/api/admin/point/register-sale', { preHandler: requirePermission('sales.create') }, async (request, reply) => {
     const timer = stepTimer() // per-step times, logged only when the registration is slow (> 1 s)
-    const { orderId, items, total, discount, tip, onBehalfOfUserId, loyaltyCards } = request.body as {
+    const rawBody = (request.body && typeof request.body === 'object' ? request.body : {}) as any
+    const { orderId, items, total, discount, onBehalfOfUserId, loyaltyCards } = rawBody as {
       orderId: string; items: Array<{ productId: string; name: string; quantity: number; price: number; modifiers?: any[] }>
-      total: number; discount?: number; tip?: number; onBehalfOfUserId?: string
+      total: number; discount?: number; onBehalfOfUserId?: string
       loyaltyCards?: Array<{ token: string; confirmLate?: boolean }>
     }
-    if (!orderId || !items?.length) return reply.code(400).send({ error: 'orderId and items required' })
+    // A tip that is not a finite number would make the expected total infinite and a paid order unregistrable.
+    const tip = Number.isFinite(Number(rawBody.tip)) ? Number(rawBody.tip) : 0
+
+    // SEC-005/DC-5: the order id must have the exact shape Mercado Pago uses. The browser got it from our own
+    // /charge answer, so a malformed one never comes from the POS: refuse it, and leave a trace in case money moved.
+    if (!validPointOrderId(orderId)) {
+      request.log.warn({ orderId: String(orderId).slice(0, 80) }, '[point] register-sale rejected: malformed orderId')
+      await db.insert(auditLog).values({
+        tenantId: request.tenant.id, userId: request.user.id, eventType: 'point_register_rejected', entityType: 'point_order',
+        entityId: 'invalid', payload: { reason: 'invalid_order_id', orderId: JSON.stringify(orderId ?? null)?.slice(0, 80) },
+      })
+      return reply.code(400).send({ error: PAID_NOT_REGISTERED_ERROR })
+    }
+    if (!Array.isArray(items) || !items.length) return reply.code(400).send({ error: 'orderId and items required' })
 
     // "Cashier on shift" attribution (admin/manager only)
     let effectiveUserId = request.user.id
@@ -190,6 +255,20 @@ export async function pointRoutes(app: FastifyInstance) {
 
     const tenantId = request.tenant.id
 
+    // DC-4: quantities and ids are checked before any pricing. A broken cart for an order that WAS paid must not be
+    // lost: confirm the payment with Mercado Pago (without an amount to compare, only "is it paid?") and leave an
+    // audit row so the admin can register the sale by hand. An unpaid, canceled or unknown order is refused as usual.
+    const shape = checkSaleQuantities(items)
+    if (!shape.ok) {
+      request.log.warn({ orderId, error: shape.error }, '[point] register-sale with an invalid cart')
+      const cfg = request.tenant.config as any
+      const paid = await verifyPointOrder({ orderId, accessToken: cfg?.payments?.pointAccessToken, terminalId: cfg?.payments?.pointTerminalId, expectedTotal: 0 })
+      if (!paid.ok) return replyForFailedVerification(reply, paid.reason)
+      await auditPaidOrderNotRegistered({ tenantId, userId: request.user.id, orderId, reason: 'invalid_quantities', detail: shape.error, paidAmount: paid.amount, body: rawBody })
+      request.log.error({ orderId, paidAmount: paid.amount }, '[point] PAID order with an invalid cart was NOT registered; admin must register it (audit row point_paid_not_registered)')
+      return reply.code(400).send({ error: PAID_NOT_REGISTERED_ERROR })
+    }
+
     // SEC-005: price the sale on the server — product and modifier prices come
     // from the DB, never from the browser. Lenient mode: the terminal charge is
     // final, so stock shortages and items changed mid-sale are registered (and
@@ -207,7 +286,7 @@ export async function pointRoutes(app: FastifyInstance) {
       request.log.warn({ orderId, status: priced.status, error: priced.error }, '[point] register-sale rejected by server-side pricing (payment already made)')
       // The cashier already collected the money: never invite a second charge
       // or a cart edit after a paid Point order.
-      return reply.code(priced.status).send({ error: 'El cobro sí se hizo en la terminal. No vuelvas a cobrar: avísale al administrador para registrar la venta.' })
+      return reply.code(priced.status).send({ error: PAID_NOT_REGISTERED_ERROR })
     }
 
     // Campaign discounts are computed on the server too; the POS computes the
@@ -240,7 +319,7 @@ export async function pointRoutes(app: FastifyInstance) {
       request.log.warn({ orderId, requestedDiscount, manualDiscount }, '[point] Manual discount clamped to a valid range')
     }
 
-    const posTip = Math.max(Number(tip ?? 0) || 0, 0)
+    const posTip = Math.max(tip, 0)
     const totalDiscount = Math.round((manualDiscount + campaignDiscount + rewardDiscount) * 100) / 100
     const expectedTotal = Math.round((itemsTotal - totalDiscount + posTip) * 100) / 100
 
@@ -266,18 +345,7 @@ export async function pointRoutes(app: FastifyInstance) {
       if (verification.reason !== 'pending') {
         request.log.warn({ orderId, reason: verification.reason }, '[point] register-sale rejected by order verification')
       }
-      switch (verification.reason) {
-        case 'pending':
-          return reply.code(409).send({ error: 'El pago aún se está procesando. Espera unos segundos y vuelve a intentarlo.', code: 'POINT_ORDER_PENDING' })
-        case 'rejected':
-          return reply.code(400).send({ error: 'El pago fue cancelado o rechazado en la terminal.' })
-        case 'amount_mismatch':
-          return reply.code(400).send({ error: 'El monto cobrado no coincide con el total de la venta. Avísale al administrador.' })
-        case 'unavailable':
-          return reply.code(502).send({ error: 'No pudimos verificar el pago con Mercado Pago. Espera unos segundos y vuelve a intentarlo.' })
-        default:
-          return reply.code(400).send({ error: 'No encontramos la orden de pago en Mercado Pago. Si el cobro sí se realizó, avísale al administrador.' })
-      }
+      return replyForFailedVerification(reply, verification.reason)
     }
 
     const tz = 'America/Mexico_City'
@@ -387,9 +455,21 @@ export async function pointRoutes(app: FastifyInstance) {
 
   // Print custom ticket on terminal (after payment, or a pre-payment bill/cuenta)
   app.post('/api/admin/point/print-ticket', { preHandler: requirePermission('sales.create') }, async (request, reply) => {
-    const { items, total, tenantName, discount, tip, paymentMethod, isBill } = request.body as {
+    const { items, total, tenantName, discount, tip, paymentMethod, isBill } = (request.body ?? {}) as {
       items: Array<{ name: string; quantity: number; price: number; modifiers?: Array<{ name: string; price: number; quantity?: number }> }>
       total: number; tenantName: string; discount?: number; tip?: number; paymentMethod?: string; isBill?: boolean
+    }
+
+    // The ticket text is built from these numbers (toFixed, quantity × price): refuse anything that is not one.
+    // No order id travels here, the ticket is printed from the cart the POS shows.
+    const validLines = Array.isArray(items) && items.length > 0 && items.every(i =>
+      i && typeof i === 'object' && Number.isInteger(i.quantity) && i.quantity >= 1 && i.quantity <= MAX_LINE_QUANTITY
+      && Number.isFinite(i.price) && (i.modifiers === undefined || i.modifiers === null || (Array.isArray(i.modifiers)
+        && i.modifiers.every(m => m && Number.isFinite(m.price) && (m.quantity === undefined || Number.isInteger(m.quantity)))))
+      && typeof i.name === 'string')
+    const validNumber = (n: unknown) => n === undefined || n === null || (typeof n === 'number' && Number.isFinite(n))
+    if (!validLines || !Number.isFinite(total) || typeof tenantName !== 'string' || !validNumber(discount) || !validNumber(tip)) {
+      return reply.code(400).send({ error: 'No se pudo imprimir: revisa los datos del ticket.' })
     }
 
     // Staging simulator — just log, don't call MP

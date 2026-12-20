@@ -425,36 +425,36 @@ describe('POST /api/admin/point/register-sale — precios del lado del servidor 
 
   it('cobra modificadores repetidos con precio de base de datos (×2)', async () => {
     mocks.findModifiers.mockResolvedValue([
-      { id: 'mod-1', name: 'Shot extra', price: '10.00', active: true, group: { active: true, tenantId: 'tenant-a', productLinks: [{ productId: PRODUCT_ID }], categoryLinks: [] } },
+      { id: '00000000-0000-4000-8000-0000000000a1', name: 'Shot extra', price: '10.00', active: true, group: { active: true, tenantId: 'tenant-a', productLinks: [{ productId: PRODUCT_ID }], categoryLinks: [] } },
     ])
     mocks.fetch.mockResolvedValue(mpPaidAmount('120.00'))
 
     const response = await postRegisterSale({
-      items: [{ productId: PRODUCT_ID, name: 'Latte', quantity: 1, price: 120, modifiers: [{ id: 'mod-1', name: 'Shot extra', price: 10, quantity: 2 }] }],
+      items: [{ productId: PRODUCT_ID, name: 'Latte', quantity: 1, price: 120, modifiers: [{ id: '00000000-0000-4000-8000-0000000000a1', name: 'Shot extra', price: 10, quantity: 2 }] }],
       total: 120,
     })
 
     expect(response.statusCode).toBe(200)
     expect(insertedItems()[0]).toMatchObject({ unitPrice: '120', originalPrice: '100', subtotal: '120' })
-    expect(insertedItems()[0].modifiers).toEqual([{ id: 'mod-1', name: 'Shot extra', price: 10, quantity: 2 }])
+    expect(insertedItems()[0].modifiers).toEqual([{ id: '00000000-0000-4000-8000-0000000000a1', name: 'Shot extra', price: 10, quantity: 2 }])
   })
 
   it('cobra con precio de BD un modificador desactivado o desligado durante la venta', async () => {
     // El cobro Point es final: la opción se desactivó y se desligó del producto
     // después de agregarla al carrito; igual se registra con el precio de la BD.
     mocks.findModifiers.mockResolvedValue([
-      { id: 'mod-1', name: 'Shot extra', price: '10.00', active: false, group: { active: true, tenantId: 'tenant-a', productLinks: [], categoryLinks: [] } },
+      { id: '00000000-0000-4000-8000-0000000000a1', name: 'Shot extra', price: '10.00', active: false, group: { active: true, tenantId: 'tenant-a', productLinks: [], categoryLinks: [] } },
     ])
     mocks.fetch.mockResolvedValue(mpPaidAmount('110.00'))
 
     const response = await postRegisterSale({
-      items: [{ productId: PRODUCT_ID, name: 'Latte', quantity: 1, price: 110, modifiers: [{ id: 'mod-1', name: 'Shot extra', price: 10 }] }],
+      items: [{ productId: PRODUCT_ID, name: 'Latte', quantity: 1, price: 110, modifiers: [{ id: '00000000-0000-4000-8000-0000000000a1', name: 'Shot extra', price: 10 }] }],
       total: 110,
     })
 
     expect(response.statusCode).toBe(200)
     expect(insertedItems()[0]).toMatchObject({ unitPrice: '110', originalPrice: '100', subtotal: '110' })
-    expect(insertedItems()[0].modifiers).toEqual([{ id: 'mod-1', name: 'Shot extra', price: 10, quantity: 1 }])
+    expect(insertedItems()[0].modifiers).toEqual([{ id: '00000000-0000-4000-8000-0000000000a1', name: 'Shot extra', price: 10, quantity: 1 }])
   })
 
   it('rechaza un modificador que no existe o es de otro tenant (falsificación) con el mensaje de cobro realizado', async () => {
@@ -462,7 +462,7 @@ describe('POST /api/admin/point/register-sale — precios del lado del servidor 
     mocks.fetch.mockResolvedValue(mpPaidAmount('110.00'))
 
     const response = await postRegisterSale({
-      items: [{ productId: PRODUCT_ID, name: 'Latte', quantity: 1, price: 110, modifiers: [{ id: 'mod-x', name: 'Shot extra', price: 10 }] }],
+      items: [{ productId: PRODUCT_ID, name: 'Latte', quantity: 1, price: 110, modifiers: [{ id: '00000000-0000-4000-8000-0000000000a2', name: 'Shot extra', price: 10 }] }],
       total: 110,
     })
 
@@ -474,12 +474,12 @@ describe('POST /api/admin/point/register-sale — precios del lado del servidor 
 
   it('rechaza un modificador de otro tenant con el mensaje de cobro realizado', async () => {
     mocks.findModifiers.mockResolvedValue([
-      { id: 'mod-1', name: 'Shot extra', price: '10.00', active: true, group: { active: true, tenantId: 'tenant-b', productLinks: [{ productId: PRODUCT_ID }], categoryLinks: [] } },
+      { id: '00000000-0000-4000-8000-0000000000a1', name: 'Shot extra', price: '10.00', active: true, group: { active: true, tenantId: 'tenant-b', productLinks: [{ productId: PRODUCT_ID }], categoryLinks: [] } },
     ])
     mocks.fetch.mockResolvedValue(mpPaidAmount('110.00'))
 
     const response = await postRegisterSale({
-      items: [{ productId: PRODUCT_ID, name: 'Latte', quantity: 1, price: 110, modifiers: [{ id: 'mod-1', name: 'Shot extra', price: 10 }] }],
+      items: [{ productId: PRODUCT_ID, name: 'Latte', quantity: 1, price: 110, modifiers: [{ id: '00000000-0000-4000-8000-0000000000a1', name: 'Shot extra', price: 10 }] }],
       total: 110,
     })
 

@@ -31,42 +31,49 @@ export interface CampaignResult {
 }
 
 /**
- * Expand cart lines into individual units (one entry per unit) for a given
- * set of eligible products, sorted by unit price descending.
+ * Group the eligible cart lines into runs of (unit price, units), most expensive first.
+ * Never builds one entry per unit: the cost depends on the number of lines, not on the quantities, so a huge
+ * quantity (a typo or an attack) cannot exhaust memory. Quantities that are not positive finite numbers count as 0.
  */
-function eligibleUnits(items: CampaignLine[], eligible: Set<string>): number[] {
-  const units: number[] = []
+function eligibleRuns(items: CampaignLine[], eligible: Set<string>): Array<{ price: number; count: number }> {
+  const runs: Array<{ price: number; count: number }> = []
   for (const item of items) {
     if (!eligible.has(item.productId)) continue
-    for (let i = 0; i < item.quantity; i++) units.push(item.unitPrice)
+    const count = Math.floor(Number(item.quantity))
+    if (!Number.isFinite(count) || count <= 0) continue
+    runs.push({ price: item.unitPrice, count })
   }
-  return units.sort((a, b) => b - a) // most expensive first
+  return runs.sort((a, b) => b.price - a.price) // most expensive first
+}
+
+/** Number of positions p in [0, n) whose place inside its group of `buy` is >= `pay` (the "free" places). */
+function freePlacesBefore(n: number, buy: number, pay: number): number {
+  return Math.floor(n / buy) * (buy - pay) + Math.max(0, (n % buy) - pay)
 }
 
 /**
  * Compute the discount for a single campaign against the cart.
  */
 function computeCampaignDiscount(campaign: ResolvedCampaign, items: CampaignLine[]): number {
-  const units = eligibleUnits(items, campaign.eligibleProductIds)
-  if (units.length === 0) return 0
+  const runs = eligibleRuns(items, campaign.eligibleProductIds)
+  const totalUnits = runs.reduce((s, r) => s + r.count, 0)
+  if (totalUnits === 0) return 0
 
   if (campaign.type === 'nxm') {
     const buy = Number(campaign.config?.buy)
     const pay = Number(campaign.config?.pay)
-    if (!buy || !pay || buy <= pay) return 0
+    if (!Number.isInteger(buy) || !Number.isInteger(pay) || !buy || !pay || buy <= pay) return 0
 
-    // Each group of `buy` units → the cheapest `(buy - pay)` are free.
-    // Units are sorted desc, so within each group the cheapest ones are at the end.
-    const freePerGroup = buy - pay
-    const groups = Math.floor(units.length / buy)
+    // Units sorted by price desc, in complete groups of `buy`: the cheapest `(buy - pay)` of each group are free,
+    // i.e. the units whose position inside the group is >= pay. Counted per run in closed form.
+    const covered = Math.floor(totalUnits / buy) * buy // units in complete groups; the rest pays full price
     let discount = 0
-    for (let g = 0; g < groups; g++) {
-      // The group occupies positions [g*buy, g*buy + buy). The cheapest
-      // `freePerGroup` within that group are the last ones (since sorted desc).
-      const groupEnd = g * buy + buy
-      for (let k = 0; k < freePerGroup; k++) {
-        discount += units[groupEnd - 1 - k]
-      }
+    let start = 0
+    for (const run of runs) {
+      const end = Math.min(start + run.count, covered)
+      if (end > start) discount += run.price * (freePlacesBefore(end, buy, pay) - freePlacesBefore(start, buy, pay))
+      start += run.count
+      if (start >= covered) break
     }
     return Math.round(discount * 100) / 100
   }
@@ -74,7 +81,7 @@ function computeCampaignDiscount(campaign: ResolvedCampaign, items: CampaignLine
   if (campaign.type === 'percentage') {
     const percent = Number(campaign.config?.percent)
     if (!percent) return 0
-    const eligibleTotal = units.reduce((s, u) => s + u, 0)
+    const eligibleTotal = runs.reduce((s, r) => s + r.price * r.count, 0)
     return Math.round(eligibleTotal * (percent / 100) * 100) / 100
   }
 

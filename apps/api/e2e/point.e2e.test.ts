@@ -242,3 +242,212 @@ describe('Point: el cobro es definitivo (precios tolerantes, SEC-005)', () => {
     expect(await salesCount()).toBe(count)
   })
 })
+
+// Batch L05 (DC-4, DC-5): quantities and order ids of register-sale / status / cancel / print-ticket.
+// Amount of the one-cookie test order
+const APPROX_PAID = 40
+const uuid0 = '00000000-0000-4000-8000-000000000000'
+
+async function health() {
+  const r = await fetch(`${process.env.E2E_API_URL ?? 'http://localhost:3001'}/health`).catch(() => null)
+  return r?.status
+}
+async function auditRows(eventType: string) {
+  const r = await as(world().a).get(`/api/admin/audit?eventType=${eventType}`)
+  expect(r.status).toBe(200)
+  return r.body as any[]
+}
+function registerLines(orderId: string, lines: unknown[], total = APPROX_PAID, extra: Record<string, unknown> = {}) {
+  return as(world().a, 'cashier').post('/api/admin/point/register-sale', { orderId, items: lines, total, ...extra })
+}
+const galleta = (quantity: unknown, extra: Record<string, unknown> = {}) => ({ productId: world().a.plainProductId, name: 'Galleta E2E', price: 40, quantity, ...extra })
+
+describe('Point: cantidades (DC-4)', () => {
+  const BAD: Array<[string, unknown]> = [['negativa', -1], ['cero', 0], ['fraccionaria', 0.5], ['texto', '2'], ['de 1e12', 1e12], ['de 300 millones', 300_000_000], ['nula', null]]
+
+  it.each(BAD)('orden SIN pagar con cantidad %s: se rechaza, sin venta, sin tocar el stock y sin auditoría', async (_n, q) => {
+    const orderId = await charge(APPROX_PAID) // queda "en proceso": no está pagada
+    const count = await salesCount()
+    const before = await stock(world().a.plainProductId)
+    const auditBefore = (await auditRows('point_paid_not_registered')).length
+    const r = await registerLines(orderId, [galleta(q)])
+    expect(r.status).toBe(409) // aún no paga: el POS no puede registrar nada
+    expect(await salesCount()).toBe(count)
+    expect(await stock(world().a.plainProductId)).toBe(before)
+    expect((await auditRows('point_paid_not_registered')).length).toBe(auditBefore)
+  })
+
+  it('orden cancelada con cantidad inválida: se rechaza como cancelada, sin auditoría', async () => {
+    const orderId = await charge(APPROX_PAID)
+    await resolve(orderId, 'canceled')
+    const r = await registerLines(orderId, [galleta(-3)])
+    expect(r.status).toBe(400)
+    expect(r.body.error).toBe('El pago fue cancelado o rechazado en la terminal.')
+    expect((await auditRows('point_paid_not_registered')).some((a: any) => a.entityId === orderId)).toBe(false)
+  })
+
+  it.each(BAD)('orden PAGADA con cantidad %s: no se pierde, responde «el cobro sí se hizo» y deja fila de auditoría', async (_n, q) => {
+    const orderId = await charge(APPROX_PAID)
+    await resolve(orderId, 'paid')
+    const count = await salesCount()
+    const before = await stock(world().a.plainProductId)
+    const r = await registerLines(orderId, [galleta(q)])
+    expect(r.status).toBe(400)
+    expect(r.body.error).toBe(PAID_ERROR)
+    expect(await salesCount()).toBe(count)
+    expect(await stock(world().a.plainProductId)).toBe(before) // una cantidad negativa no sube el inventario
+    const rows = (await auditRows('point_paid_not_registered')).filter((a: any) => a.entityId === orderId)
+    expect(rows).toHaveLength(1)
+    expect(rows[0].payload).toMatchObject({ orderId, reason: 'invalid_quantities', paidAmount: APPROX_PAID })
+    expect(rows[0].payload.lines).toHaveLength(1)
+
+    // El POS reintenta: sigue sin venta y no se llena la auditoría de filas repetidas.
+    const again = await registerLines(orderId, [galleta(q)])
+    expect(again.status).toBe(400)
+    expect((await auditRows('point_paid_not_registered')).filter((a: any) => a.entityId === orderId)).toHaveLength(1)
+  })
+
+  it('orden pagada con carrito inválido: el administrador puede registrar la venta después con la misma orden', async () => {
+    const orderId = await charge(APPROX_PAID)
+    await resolve(orderId, 'paid')
+    expect((await registerLines(orderId, [galleta(0.5)])).status).toBe(400)
+    const ok = await registerLines(orderId, [galleta(1)])
+    expect(ok.status).toBe(200)
+    expect(ok.body.ok).toBe(true)
+  })
+
+  it('renglón con id que no es UUID en una orden pagada: no es un 500, queda auditado', async () => {
+    const orderId = await charge(APPROX_PAID)
+    await resolve(orderId, 'paid')
+    const r = await registerLines(orderId, [{ productId: 'no-es-uuid', name: 'x', quantity: 1, price: 40 }])
+    expect(r.status).toBe(400)
+    expect(r.body.error).toBe(PAID_ERROR)
+    expect((await auditRows('point_paid_not_registered')).some((a: any) => a.entityId === orderId)).toBe(true)
+  })
+
+  it('cantidad enorme con una campaña activa: la API sigue viva, respuesta clara y sin venta', async () => {
+    const { a: store } = world()
+    const camp = await as(store).post('/api/admin/campaigns', {
+      name: 'Prueba 3x2 L05', type: 'nxm', config: { buy: 3, pay: 2 }, productIds: [store.plainProductId], categoryIds: [],
+    })
+    expect(camp.status).toBe(201)
+    try {
+      const orderId = await charge(APPROX_PAID)
+      await resolve(orderId, 'paid')
+      const count = await salesCount()
+      const r = await registerLines(orderId, [galleta(300_000_000)])
+      expect(r.status).toBe(400)
+      expect(r.body.error).toBe(PAID_ERROR)
+      expect(await health()).toBe(200)
+      expect(await salesCount()).toBe(count)
+      // También por el camino normal del POS
+      const sale = await as(store, 'cashier').post('/api/admin/sales', { items: [{ productId: store.plainProductId, quantity: 300_000_000, unitPrice: 40 }], paymentMethod: 'cash' })
+      expect(sale.status).toBe(400)
+      expect(await health()).toBe(200)
+    } finally {
+      await as(store).del(`/api/admin/campaigns/${camp.body.id}`)
+    }
+  })
+
+  it('con campaña 3x2 activa, una venta Point normal de 3 piezas sigue cobrando 2 (camino sin cambios)', async () => {
+    const { a: store } = world()
+    const camp = await as(store).post('/api/admin/campaigns', {
+      name: 'Prueba 3x2 L05b', type: 'nxm', config: { buy: 3, pay: 2 }, productIds: [store.plainProductId], categoryIds: [],
+    })
+    expect(camp.status).toBe(201)
+    try {
+      const orderId = await charge(80)
+      await resolve(orderId, 'paid')
+      const r = await registerLines(orderId, [galleta(3)], 80)
+      expect(r.status).toBe(200)
+      const s = await sale(r.body.saleId)
+      expect(Number(s.total)).toBe(80)
+      expect(Number(s.discount)).toBe(40)
+    } finally {
+      await as(store).del(`/api/admin/campaigns/${camp.body.id}`)
+    }
+  })
+
+  it('venta normal de POS con cantidad enorme o fraccionaria: 400 y sin venta', async () => {
+    const { a: store } = world()
+    const count = await salesCount()
+    for (const q of [-1, 0, 0.5, 1e12, '2', 1000]) {
+      const r = await as(store, 'cashier').post('/api/admin/sales', { items: [{ productId: store.plainProductId, quantity: q, unitPrice: 40 }], paymentMethod: 'cash' })
+      expect(r.status).toBe(400)
+    }
+    expect(await salesCount()).toBe(count)
+  })
+
+  it('extra con cantidad inválida en una orden pagada: auditado, sin venta', async () => {
+    const { a: store } = world()
+    const orderId = await charge(105)
+    await resolve(orderId, 'paid')
+    const r = await registerLines(orderId, [{ productId: store.productId, name: 'Café E2E', price: 105, quantity: 1, modifiers: [{ id: store.extraId, name: 'Shot extra', price: 5, quantity: 11 }] }], 105)
+    expect(r.status).toBe(400)
+    expect(r.body.error).toBe(PAID_ERROR)
+    expect((await auditRows('point_paid_not_registered')).some((a: any) => a.entityId === orderId)).toBe(true)
+  })
+
+  it('producto inexistente (falsificación) sigue rechazado como antes, sin fila de «pagada sin registrar»', async () => {
+    const orderId = await charge(APPROX_PAID)
+    await resolve(orderId, 'paid')
+    const r = await registerLines(orderId, [{ productId: uuid0, name: 'x', quantity: 1, price: 40 }])
+    expect(r.status).toBe(400)
+    expect(r.body.error).toBe(PAID_ERROR)
+    expect((await auditRows('point_paid_not_registered')).some((a: any) => a.entityId === orderId)).toBe(false)
+  })
+})
+
+describe('Point: orderId (DC-5)', () => {
+  const BAD_IDS: Array<[string, unknown]> = [
+    ['con #', 'mock-abc#a'], ['con ?', 'mock-abc?x=1'], ['con /', 'a/b'], ['con ..', '..'], ['con espacio', 'mock abc'],
+    ['con espacio al final', 'mock-abc '], ['con salto de línea', 'mock-abc\n'], ['de 65 caracteres', 'a'.repeat(65)], ['vacío', ''],
+    ['arreglo', ['mock-abc']], ['objeto', { id: 'mock-abc' }], ['número', 12345], ['con %23', 'mock-abc%23a'],
+  ]
+
+  it.each(BAD_IDS)('register-sale con orderId %s: 400, sin venta, y la orden pagada de verdad no se duplica', async (_n, bad) => {
+    const real = await charge(APPROX_PAID)
+    await resolve(real, 'paid')
+    const count = await salesCount()
+    const r = await registerLines(bad as any, [galleta(1)])
+    expect(r.status).toBe(400)
+    expect(r.body.error).toBe(PAID_ERROR)
+    expect(await salesCount()).toBe(count)
+  })
+
+  it('la orden pagada se registra una sola vez aunque se intente con variantes del id', async () => {
+    const real = await charge(APPROX_PAID)
+    await resolve(real, 'paid')
+    const count = await salesCount()
+    for (const variant of [`${real}#a`, `${real} `, `${real}/`, `${real}?`, `${real}%00`]) {
+      expect((await registerLines(variant, [galleta(1)])).status).toBe(400)
+    }
+    expect(await salesCount()).toBe(count)
+    const ok = await registerLines(real, [galleta(1)])
+    expect(ok.status).toBe(200)
+    expect(await salesCount()).toBe(count + 1)
+  })
+
+  it('status y cancel con ids raros: 400 y la orden queda intacta', async () => {
+    const real = await charge(APPROX_PAID)
+    const cashier = as(world().a, 'cashier')
+    for (const bad of ['a%23b', 'a%3Fb', 'a%2Fb', '..%2F..', 'a%20b', 'x'.repeat(65)]) {
+      expect((await cashier.get(`/api/admin/point/status/${bad}`)).status).toBe(400)
+      expect((await cashier.post(`/api/admin/point/cancel/${bad}`)).status).toBe(400)
+    }
+    const st = await cashier.get(`/api/admin/point/status/${real}`)
+    expect(st.status).toBe(200)
+    expect(st.body.status).toBe('processing')
+    expect((await cashier.post(`/api/admin/point/cancel/${real}`)).body.status).toBe('canceled')
+  })
+
+  it('print-ticket: cantidades o totales que no son números dan 400; uno normal sigue imprimiendo', async () => {
+    const cashier = as(world().a, 'cashier')
+    const ticket = (items: unknown, total: unknown = 40) => cashier.post('/api/admin/point/print-ticket', { items, total, tenantName: 'Tienda E2E', paymentMethod: 'card' })
+    expect((await ticket([{ name: 'Galleta', quantity: 1, price: 40 }])).status).toBe(200)
+    for (const items of [[{ name: 'x', quantity: -1, price: 40 }], [{ name: 'x', quantity: 0.5, price: 40 }], [{ name: 'x', quantity: 1e12, price: 40 }], [{ name: 'x', quantity: '1', price: 40 }], 'x', []]) {
+      expect((await ticket(items)).status).toBe(400)
+    }
+    expect((await ticket([{ name: 'x', quantity: 1, price: 40 }], 'mucho')).status).toBe(400)
+  })
+})
