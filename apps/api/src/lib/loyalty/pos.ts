@@ -15,7 +15,7 @@
  *    longer has the prize when the sale is saved (redeemed elsewhere seconds before), the sale keeps its discount (Point:
  *    the customer already paid) and an audit entry tells an admin to decide.
  */
-import { db, loyaltyCards, loyaltyTransactions, saleLoyaltyCards, auditLog } from '@storehub/db'
+import { db, loyaltyCards, loyaltyTransactions, saleLoyaltyCards, loyaltyPrizeProofs, auditLog } from '@storehub/db'
 import { and, asc, eq, gte, sql } from 'drizzle-orm'
 import { addStamp, dailyLimitReached, redeemPrize } from './movements.js'
 import { businessNoon, isLateScan, type ScanReceipt } from './pos-logic.js'
@@ -60,6 +60,35 @@ export async function cardWithoutPrize(tenantId: string, cardIds: string[]): Pro
     if (!card || card.status !== 'active' || !program?.active || threshold <= 0 || card.points < threshold) return card?.customerName ?? 'la tarjeta'
   }
   return null
+}
+
+export type PrizeClaim = { ok: true } | { ok: false; reason: 'no_prize' | 'proof_reused' }
+
+/**
+ * Point (the terminal already charged): may this scan receipt give a free product, and if so, take it for `claimedBy`.
+ *  - the SERVER decides whether the card has an earned prize (same rule as the normal checkout, cardWithoutPrize);
+ *  - the receipt is single-use: the claim is an insert on a unique index (card + signing time), so two sales racing for
+ *    the same receipt cannot both win, and no read-then-write is involved. A receipt already used by a saved sale
+ *    (any path) also counts as used. Claiming again with the same `claimedBy` (a retry of the same Point order) is ok.
+ * It never throws for business reasons: the caller registers the sale anyway and ignores the prize (decision D-4).
+ */
+export async function claimPrizeProof(o: { tenantId: string; cardId: string; scannedAtMs: number; claimedBy: string }): Promise<PrizeClaim> {
+  const mine = async () => {
+    const [row] = await db.select({ claimedBy: loyaltyPrizeProofs.claimedBy }).from(loyaltyPrizeProofs)
+      .where(and(eq(loyaltyPrizeProofs.cardId, o.cardId), eq(loyaltyPrizeProofs.scannedAtMs, o.scannedAtMs)))
+    return row?.claimedBy === o.claimedBy
+  }
+  if (await mine()) return { ok: true } // a retry of the same order
+  if (await cardWithoutPrize(o.tenantId, [o.cardId]) !== null) return { ok: false, reason: 'no_prize' }
+  const [usedBySale] = await db.select({ id: saleLoyaltyCards.id }).from(saleLoyaltyCards).where(and(
+    eq(saleLoyaltyCards.cardId, o.cardId), eq(saleLoyaltyCards.scannedAt, new Date(o.scannedAtMs)), sql`${saleLoyaltyCards.rewardProductId} IS NOT NULL`,
+  )).limit(1)
+  if (usedBySale) return { ok: false, reason: 'proof_reused' }
+  const [claimed] = await db.insert(loyaltyPrizeProofs).values({
+    tenantId: o.tenantId, cardId: o.cardId, scannedAtMs: o.scannedAtMs, claimedBy: o.claimedBy,
+  }).onConflictDoNothing().returning({ id: loyaltyPrizeProofs.id })
+  if (claimed) return { ok: true }
+  return (await mine()) ? { ok: true } : { ok: false, reason: 'proof_reused' }
 }
 
 /** Saved sale (as written) → the moment its stamp is recorded: now, or noon of the sale's day if backdated. */

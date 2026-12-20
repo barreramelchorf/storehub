@@ -71,14 +71,16 @@ describe('Point con el simulador', () => {
     expect(x.body.saleId).toBe(y.body.saleId)
   })
 
-  it('cobro de menos que el total: se rechaza y no se registra venta', async () => {
+  it('cobro de menos que el total: el cobro es definitivo, se registra al total del servidor y se audita (DC-9)', async () => {
     const orderId = await charge(CART_TOTAL - 50)
     await resolve(orderId, 'paid')
-    const count = await salesCount()
     const r = await register(orderId, CART_TOTAL)
-    expect(r.status).toBe(400)
-    expect(r.body.error).toBe('El monto cobrado no coincide con el total de la venta. Avísale al administrador.')
-    expect(await salesCount()).toBe(count)
+    expect(r.status).toBe(200)
+    const s = await sale(r.body.saleId)
+    expect(Number(s.total)).toBe(CART_TOTAL)
+    expect(Number(s.tip)).toBe(0)
+    const rows = (await as(world().a).get('/api/admin/audit?eventType=point_underpaid')).body as any[]
+    expect(rows.find((a) => a.entityId === r.body.saleId)?.payload).toMatchObject({ paid: CART_TOTAL - 50, shortfall: 50, registeredTotal: CART_TOTAL })
   })
 
   it('cobro de más (propina en la terminal): se registra lo cobrado y la diferencia va a propina', async () => {

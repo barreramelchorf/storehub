@@ -1,4 +1,4 @@
-import { pgTable, uuid, text, boolean, integer, numeric, jsonb, timestamp, date, pgEnum, unique, index, uniqueIndex, primaryKey } from 'drizzle-orm/pg-core'
+import { pgTable, uuid, text, boolean, integer, numeric, jsonb, timestamp, date, pgEnum, unique, index, uniqueIndex, primaryKey, bigint } from 'drizzle-orm/pg-core'
 import { relations, sql } from 'drizzle-orm'
 
 // Enums
@@ -432,6 +432,19 @@ export const saleLoyaltyCards = pgTable('sale_loyalty_cards', {
   unique('sale_loyalty_cards_sale_card_unique').on(t.saleId, t.cardId),
   index('sale_loyalty_cards_card_idx').on(t.cardId),
   index('sale_loyalty_cards_tenant_created_idx').on(t.tenantId, t.createdAt),
+])
+
+// One-use prize proofs (migration 0051): the first sale that claims a scan receipt (card + signing time) wins it.
+export const loyaltyPrizeProofs = pgTable('loyalty_prize_proofs', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id, { onDelete: 'cascade' }),
+  cardId: uuid('card_id').notNull().references(() => loyaltyCards.id, { onDelete: 'cascade' }),
+  scannedAtMs: bigint('scanned_at_ms', { mode: 'number' }).notNull(),
+  claimedBy: text('claimed_by').notNull(),
+  createdAt: timestamp('created_at').notNull().defaultNow(),
+}, (t) => [
+  uniqueIndex('loyalty_prize_proofs_card_scan_unique').on(t.cardId, t.scannedAtMs),
+  index('loyalty_prize_proofs_tenant_idx').on(t.tenantId),
 ])
 
 // Apple Pass Registrations (dispositivos para push, requerido por el web service de Apple)

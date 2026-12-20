@@ -184,14 +184,16 @@ describe('POST /api/admin/point/register-sale — verificación e idempotencia (
     expect(mocks.insert).not.toHaveBeenCalled()
   })
 
-  it('rechaza cuando el monto cobrado es MENOR que el total', async () => {
+  it('cobro MENOR que el total: el cobro es definitivo, se registra al total del servidor y se audita la diferencia', async () => {
     mocks.fetch.mockResolvedValue(mpPaidAmount('90.00'))
 
     const response = await postRegisterSale()
 
-    expect(response.statusCode).toBe(400)
-    expect(response.json()).toEqual({ error: 'El monto cobrado no coincide con el total de la venta. Avísale al administrador.' })
-    expect(mocks.insert).not.toHaveBeenCalled()
+    expect(response.statusCode).toBe(200)
+    expect(insertedSale()).toMatchObject({ total: '100', tip: '0', discount: '0' })
+    expect(insertedAudit('point_underpaid')).toMatchObject({
+      entityId: SALE_ID, payload: expect.objectContaining({ orderId: ORDER_ID, paid: 90, registeredTotal: 100, shortfall: 10, causes: [] }),
+    })
   })
 
   it('acepta cuando el monto cobrado es MAYOR y registra la diferencia como propina', async () => {
@@ -211,6 +213,7 @@ describe('POST /api/admin/point/register-sale — verificación e idempotencia (
 
     expect(response.statusCode).toBe(200)
     expect(insertedSale()).toMatchObject({ total: '100', tip: '0' })
+    expect(insertedAudit('point_underpaid')).toBeUndefined()
   })
 
   it('rechaza una orden que no existe en la cuenta del tenant (otro tenant o id falso)', async () => {
@@ -312,15 +315,16 @@ describe('POST /api/admin/point/register-sale — verificación e idempotencia (
       expect(insertedSale()).toMatchObject({ total: '110', tip: '10' })
     })
 
-    it('rechaza un monto mock menor al total', async () => {
+    it('un monto mock menor al total se registra al total del servidor y queda auditado', async () => {
       process.env.POINT_MOCK = 'true'
       const { orderId } = createMockOrder(90)
       resolveMockOrder(orderId, 'paid')
 
       const response = await postRegisterSale({ orderId }, {})
 
-      expect(response.statusCode).toBe(400)
-      expect(mocks.insert).not.toHaveBeenCalled()
+      expect(response.statusCode).toBe(200)
+      expect(insertedSale()).toMatchObject({ total: '100', tip: '0' })
+      expect(insertedAudit('point_underpaid')).toMatchObject({ payload: expect.objectContaining({ shortfall: 10 }) })
     })
   })
 })
@@ -394,15 +398,32 @@ describe('POST /api/admin/point/register-sale — precios del lado del servidor 
     expect(insertedItems()[0]).toMatchObject({ productId: PRODUCT_ID, unitPrice: '90', originalPrice: '90' })
   })
 
-  it('rechaza registrar productos por más valor de lo cobrado en la terminal', async () => {
-    // Intento de fraude: cobrar $10 y registrar un producto de $100.
+  it('cobrar $10 y registrar un producto de $100: se registra a $100 (el precio de la BD) y queda auditado el faltante', async () => {
     mocks.fetch.mockResolvedValue(mpPaidAmount('10.00'))
 
     const response = await postRegisterSale({ total: 10 })
 
-    expect(response.statusCode).toBe(400)
-    expect(response.json()).toEqual({ error: 'El monto cobrado no coincide con el total de la venta. Avísale al administrador.' })
-    expect(mocks.insert).not.toHaveBeenCalled()
+    expect(response.statusCode).toBe(200)
+    expect(insertedSale()).toMatchObject({ total: '100', tip: '0', discount: '0' })
+    expect(insertedAudit('point_underpaid')).toMatchObject({ payload: expect.objectContaining({ paid: 10, shortfall: 90, browserTotal: 10 }) })
+  })
+
+  it('el precio sube a mitad de la venta: el cobro de $100 se registra a $120 con el faltante auditado', async () => {
+    mocks.findProduct.mockResolvedValue(dbProduct({ price: '120.00' }))
+
+    const response = await postRegisterSale()
+
+    expect(response.statusCode).toBe(200)
+    expect(insertedSale()).toMatchObject({ total: '120', tip: '0' })
+    expect(insertedAudit('point_underpaid')).toMatchObject({ payload: expect.objectContaining({ shortfall: 20 }) })
+  })
+
+  it('una propina que el navegador dice pero que no se cobró no se registra como propina', async () => {
+    const response = await postRegisterSale({ tip: 30, total: 130 }) // cobrado: 100
+
+    expect(response.statusCode).toBe(200)
+    expect(insertedSale()).toMatchObject({ total: '100', tip: '0' })
+    expect(insertedAudit('point_underpaid')).toBeUndefined()
   })
 
   it('calcula el descuento de campaña en el servidor y lo audita', async () => {
@@ -489,29 +510,51 @@ describe('POST /api/admin/point/register-sale — precios del lado del servidor 
     expect(mocks.insert).not.toHaveBeenCalled()
   })
 
-  it('honra el descuento manual pero lo audita cuando el usuario no puede cambiar precios', async () => {
+  it('descuento manual SIN el permiso sales.discount: se ignora, se registra al total real y se audita', async () => {
     mocks.fetch.mockResolvedValue(mpPaidAmount('80.00'))
 
     const response = await postRegisterSale({ discount: 20, total: 80 })
 
     expect(response.statusCode).toBe(200)
-    expect(insertedSale()).toMatchObject({ total: '80', discount: '20' })
-    expect(insertedAudit('point_manual_discount')).toMatchObject({
-      entityType: 'sale',
-      entityId: SALE_ID,
-      payload: expect.objectContaining({ orderId: ORDER_ID, manualDiscount: 20, itemsTotal: 100 }),
+    expect(insertedSale()).toMatchObject({ total: '100', discount: '0', tip: '0' })
+    expect(insertedAudit('manual_discount')).toBeUndefined()
+    expect(insertedAudit('point_discount_ignored')).toMatchObject({
+      entityId: SALE_ID, payload: expect.objectContaining({ orderId: ORDER_ID, requested: 20, applied: 0, reason: 'user_without_sales_discount' }),
     })
+    expect(insertedAudit('point_underpaid')).toMatchObject({ payload: expect.objectContaining({ shortfall: 20, causes: ['discount_ignored'] }) })
   })
 
-  it('no audita el descuento manual de un usuario con permiso de cambiar precios', async () => {
-    mocks.userPermissions = ['sales.create', 'sales.override_price']
+  it('descuento manual con sales.discount: se respeta y se audita como manual_discount', async () => {
+    mocks.userPermissions = ['sales.create', 'sales.discount']
     mocks.fetch.mockResolvedValue(mpPaidAmount('80.00'))
 
     const response = await postRegisterSale({ discount: 20, total: 80 })
 
     expect(response.statusCode).toBe(200)
-    expect(insertedSale()).toMatchObject({ total: '80', discount: '20' })
-    expect(insertedAudit('point_manual_discount')).toBeUndefined()
+    expect(insertedSale()).toMatchObject({ total: '80', discount: '20', tip: '0' })
+    expect(insertedAudit('manual_discount')).toMatchObject({ payload: expect.objectContaining({ requested: 20, applied: 20, clamped: false, orderId: ORDER_ID }) })
+    expect(insertedAudit('point_discount_ignored')).toBeUndefined()
+    expect(insertedAudit('point_underpaid')).toBeUndefined()
+  })
+
+  it('descuento mayor al total con permiso: se topa, el total nunca baja de cero y lo cobrado de más es propina', async () => {
+    mocks.userPermissions = ['sales.create', 'sales.discount']
+    mocks.fetch.mockResolvedValue(mpPaidAmount('0.01'))
+
+    const response = await postRegisterSale({ discount: 5000, total: 0.01 })
+
+    expect(response.statusCode).toBe(200)
+    expect(insertedSale()).toMatchObject({ total: '0.01', discount: '100', tip: '0.01' })
+    expect(insertedAudit('manual_discount')).toMatchObject({ payload: expect.objectContaining({ requested: 5000, applied: 100, clamped: true }) })
+  })
+
+  it('descuento que no es un número válido: se ignora y se audita sin romper el registro', async () => {
+    mocks.userPermissions = ['sales.create', 'sales.discount']
+    const response = await postRegisterSale({ discount: 'abc' })
+
+    expect(response.statusCode).toBe(200)
+    expect(insertedSale()).toMatchObject({ total: '100', discount: '0' })
+    expect(insertedAudit('point_discount_ignored')).toMatchObject({ payload: expect.objectContaining({ reason: 'invalid_amount' }) })
   })
 
   it('ignora un descuento manual negativo', async () => {

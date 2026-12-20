@@ -6,7 +6,7 @@ import { getAuthStore } from '@/lib/store'
 import { useParams } from 'next/navigation'
 import { DatePicker } from '@/components/DatePicker'
 import { computePosTotal } from '@/lib/pos-totals'
-import { calculateCampaignDiscount } from '@/lib/pos-campaigns'
+import { calculateCampaignDiscount, readCampaignsResponse } from '@/lib/pos-campaigns'
 import { registerPointSale } from '@/lib/point-register'
 import { PosLoyaltyModal, type PosCard } from './PosLoyaltyModal'
 import { PosCartActions } from './PosCartActions'
@@ -157,7 +157,12 @@ export default function POSPage() {
   const modifiersEnabled = tenantConfig?.config?.modules?.modifiers ?? false
 
   // Active campaigns for discount preview (backend recomputes authoritatively on sale)
-  const { data: campaigns } = useQuery({ queryKey: ['pos-campaigns'], queryFn: () => api('/api/public/campaigns', { token }), enabled: !!token })
+  // The server also says which weekday it is for the store (DC-9), refreshed every minute so it follows midnight.
+  const { data: campaignsData } = useQuery({
+    queryKey: ['pos-campaigns'], queryFn: async () => readCampaignsResponse(await api('/api/public/campaigns?withDay=1', { token })),
+    enabled: !!token, refetchInterval: 60_000,
+  })
+  const campaigns = campaignsData?.campaigns
 
   // Point simulator status (staging only)
   const { data: pointMock } = useQuery({ queryKey: ['point-mock-status'], queryFn: () => api('/api/admin/point/mock-status', { token }), enabled: !!token })
@@ -461,7 +466,7 @@ export default function POSPage() {
   // would create ambiguity over which half earns a NxM/percentage offer.
   const campaignResult = (multicomandaEnabled && activeComanda?.fromSplit)
     ? { totalDiscount: 0, applied: [] }
-    : calculateCampaignDiscount(rewards.campaignCart, campaigns ?? [])
+    : calculateCampaignDiscount(rewards.campaignCart, campaigns ?? [], campaignsData?.dayOfWeek)
   // The prize is a discount like the others: subtotal stays the full price list.
   const total = computePosTotal(subtotal - rewards.rewardDiscount, discount, campaignResult.totalDiscount, tip)
   const itemCount = cart.reduce((s, i) => s + i.quantity, 0)

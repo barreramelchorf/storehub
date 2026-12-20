@@ -307,7 +307,7 @@ describe('premio dentro de la venta (parte 2)', () => {
     expect((await saleRow(r.body.id))[0].status).toBe('reversed')
   })
 
-  it('Point: el cobro ya trae el descuento del premio; si el premio ya no estaba, la venta se registra y queda en auditoría', async () => {
+  it('Point: el cobro ya trae el descuento del premio; si el premio ya no estaba (L06), la venta se registra al total real, sin descuento, y queda en auditoría', async () => {
     const lines = (q: number) => [{ productId: world().a.plainProductId, name: 'Galleta E2E', quantity: q, price: 40 }]
     const payAndRegister = async (amount: number, body: Record<string, unknown>) => {
       const charge = await cashier().post('/api/admin/point/charge', { amount })
@@ -326,10 +326,15 @@ describe('premio dentro de la venta (parte 2)', () => {
     expect((await cashier().post('/api/admin/loyalty/redeem', { code: d.code, requestId: randomUUID() })).status).toBe(200)
     const late = await payAndRegister(40, { items: lines(2), loyaltyCards: [{ token, rewardItemIndex: 0 }] })
     expect(late.status).toBe(200)
-    expect(late.body.loyalty[0].status).toBe('reward_unavailable')
-    const [audit] = await sql`select payload from audit_log where event_type = 'loyalty_reward_without_prize' and entity_id = ${late.body.saleId}`
-    expect(audit.payload).toMatchObject({ cardId: d.id, amount: 40 })
-    expect((await points(d.id)).points).toBe(0)
+    // The server decides the prize (decision D-4): the card no longer has it, so the sale is registered at its real
+    // total (the $40 shortfall is audited) and the card is just a normal stamp card.
+    expect(late.body.loyalty[0].status).toBe('stamped')
+    const [sale] = await sql`select total::float as total, discount::float as discount from sales where id = ${late.body.saleId}`
+    expect(sale).toMatchObject({ total: 80, discount: 0 })
+    const [ignored] = await sql`select payload from audit_log where event_type = 'point_prize_ignored' and entity_id = ${late.body.saleId}`
+    expect(ignored.payload).toMatchObject({ requested: 1, applied: 0, cards: [{ cardId: d.id, reason: 'no_prize' }] })
+    const [short] = await sql`select payload from audit_log where event_type = 'point_underpaid' and entity_id = ${late.body.saleId}`
+    expect(short.payload).toMatchObject({ shortfall: 40, causes: ['prize_ignored'] })
   })
 })
 

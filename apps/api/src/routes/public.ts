@@ -70,7 +70,7 @@ export async function publicRoutes(app: FastifyInstance) {
   app.get('/api/public/campaigns', async (request) => {
     const { loadActiveCampaigns } = await import('../lib/campaign-loader.js')
     const { resolved, campaignDays } = await loadActiveCampaigns(request.tenant.id)
-    return resolved.map(c => ({
+    const list = resolved.map(c => ({
       id: c.id,
       name: c.name,
       type: c.type,
@@ -79,6 +79,13 @@ export async function publicRoutes(app: FastifyInstance) {
       daysOfWeek: campaignDays[c.id] ?? [],
       eligibleProductIds: [...c.eligibleProductIds],
     }))
+    // `?withDay=1` (the POS): also the day of the week as the server sees it (business time zone), so POS and server
+    // decide weekday campaigns with the same day. Without it the answer stays a plain array (older POS tabs).
+    if ((request.query as Record<string, string> | undefined)?.withDay === '1') {
+      const { businessDayOfWeek } = await import('../lib/sale-pricing.js')
+      return { dayOfWeek: businessDayOfWeek(), campaigns: list }
+    }
+    return list
   })
 
   app.get('/:slug.pdf', async (request, reply) => {

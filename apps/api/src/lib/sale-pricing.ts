@@ -203,6 +203,17 @@ export async function priceSaleItems(args: {
 }
 
 /**
+ * Day of the week (0 = Sunday) in the BUSINESS time zone. Campaigns by weekday are decided with this day on the server,
+ * and /api/public/campaigns hands it to the POS so both sides agree whatever time zone the browser is in (DC-9).
+ */
+export function businessDayOfWeek(date: Date = new Date()): number {
+  const tz = process.env.BUSINESS_TIMEZONE ?? 'America/Mexico_City'
+  const dayStr = date.toLocaleDateString('en-US', { timeZone: tz, weekday: 'short' })
+  const dayMap: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 }
+  return dayMap[dayStr] ?? date.getDay()
+}
+
+/**
  * Apply active offer campaigns (NxM, percentage) to priced items.
  * Server-side source of truth; failures degrade to no campaign discount.
  */
@@ -216,10 +227,7 @@ export async function applyActiveCampaigns(args: {
   try {
     const { resolved, campaignDays } = await loadActiveCampaigns(tenantId)
     if (resolved.length === 0) return { campaignDiscount: 0, appliedCampaigns: [] }
-    const tz = process.env.BUSINESS_TIMEZONE ?? 'America/Mexico_City'
-    const dayStr = (date ?? new Date()).toLocaleDateString('en-US', { timeZone: tz, weekday: 'short' })
-    const dayMap: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 }
-    const dayOfWeek = dayMap[dayStr] ?? new Date().getDay()
+    const dayOfWeek = businessDayOfWeek(date)
     const cartLines = items.map(i => ({ productId: i.productId, unitPrice: i.unitPrice, quantity: i.quantity }))
     const { totalDiscount, results } = calculateCampaigns(cartLines, resolved, dayOfWeek, campaignDays)
     return { campaignDiscount: totalDiscount, appliedCampaigns: results }

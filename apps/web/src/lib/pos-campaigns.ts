@@ -5,6 +5,18 @@
 export interface PosCampaign { id: string; name: string; type: 'nxm' | 'percentage'; config: any; priority: number; daysOfWeek: number[]; eligibleProductIds: string[] }
 export interface PosCartLine { productId: string; price: number; quantity: number }
 
+/**
+ * `/api/public/campaigns?withDay=1` answers `{ dayOfWeek, campaigns }`: the weekday as the SERVER sees it (store time
+ * zone), so the preview and the server decide weekday campaigns with the same day, whatever zone the browser is in.
+ * An older server answers a plain array: then `dayOfWeek` is undefined and the browser's own day is used (as before).
+ */
+export function readCampaignsResponse(data: unknown): { campaigns: PosCampaign[]; dayOfWeek?: number } {
+  if (Array.isArray(data)) return { campaigns: data as PosCampaign[] }
+  const d = data as { campaigns?: unknown; dayOfWeek?: unknown } | null
+  const day = typeof d?.dayOfWeek === 'number' && Number.isInteger(d.dayOfWeek) && d.dayOfWeek >= 0 && d.dayOfWeek <= 6 ? d.dayOfWeek : undefined
+  return { campaigns: Array.isArray(d?.campaigns) ? (d!.campaigns as PosCampaign[]) : [], dayOfWeek: day }
+}
+
 export function calculateCampaignDiscount(
   cart: PosCartLine[],
   campaigns: PosCampaign[],

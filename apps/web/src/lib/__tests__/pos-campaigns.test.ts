@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { calculateCampaignDiscount, type PosCampaign, type PosCartLine } from '../pos-campaigns'
+import { calculateCampaignDiscount, readCampaignsResponse, type PosCampaign, type PosCartLine } from '../pos-campaigns'
 import { calculateCampaigns, type ResolvedCampaign } from '../../../../api/src/lib/campaigns'
 
 // Parity guard: the POS computes campaign discounts client-side to display them
@@ -88,5 +88,28 @@ describe('paridad de campañas POS ↔ servidor (SEC-005)', () => {
     ]
     expectParity([], campaigns)
     expectParity([{ productId: 'b', price: 100, quantity: 1 }], campaigns)
+  })
+})
+
+describe('día de la semana del servidor (DC-9)', () => {
+  const sunday: PosCampaign[] = [
+    { id: 'c1', name: 'Domingo 10%', type: 'percentage', config: { percent: 10 }, priority: 1, daysOfWeek: [0], eligibleProductIds: ['a'] },
+  ]
+  const cart: PosCartLine[] = [{ productId: 'a', price: 100, quantity: 1 }]
+
+  it('el día que manda el servidor decide, aunque el navegador crea que es otro día', () => {
+    // Domingo 21:30 en México: un navegador en otra zona ya está en lunes (1). El servidor dice domingo (0).
+    expect(calculateCampaignDiscount(cart, sunday, 1).totalDiscount).toBe(0)
+    expect(calculateCampaignDiscount(cart, sunday, 0).totalDiscount).toBe(10)
+    expectParity(cart, sunday, 0)
+  })
+
+  it('readCampaignsResponse: objeto nuevo, arreglo de un servidor anterior y respuestas raras', () => {
+    expect(readCampaignsResponse({ dayOfWeek: 0, campaigns: sunday })).toEqual({ campaigns: sunday, dayOfWeek: 0 })
+    expect(readCampaignsResponse(sunday)).toEqual({ campaigns: sunday })
+    expect(readCampaignsResponse({ dayOfWeek: 9, campaigns: sunday }).dayOfWeek).toBeUndefined()
+    expect(readCampaignsResponse({ dayOfWeek: '1', campaigns: sunday }).dayOfWeek).toBeUndefined()
+    expect(readCampaignsResponse(null)).toEqual({ campaigns: [], dayOfWeek: undefined })
+    expect(readCampaignsResponse({ campaigns: 'x' }).campaigns).toEqual([])
   })
 })

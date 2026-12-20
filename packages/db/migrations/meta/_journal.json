@@ -358,6 +358,13 @@
       "when": 1796570000000,
       "tag": "0050_user_session_version",
       "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "7",
+      "when": 1796580000000,
+      "tag": "0051_loyalty_prize_proofs",
+      "breakpoints": true
     }
   ]
 }

@@ -7,10 +7,10 @@ import { requirePermission } from '../middleware/permissions.js'
 import crypto from 'crypto'
 import { pointMockEnabled, createMockOrder, getMockOrder, resolveMockOrder, cancelMockOrder } from '../lib/point-mock.js'
 import { verifyPointOrder } from '../lib/point-orders.js'
-import { priceSaleItems, applyActiveCampaigns, checkSaleQuantities } from '../lib/sale-pricing.js'
+import { priceSaleItems, applyActiveCampaigns, checkSaleQuantities, resolveManualDiscount } from '../lib/sale-pricing.js'
 import { POINT_ORDER_ID_PATTERN, MAX_LINE_QUANTITY } from '@storehub/schemas'
-import { parseSaleCards, applyRewardUnits } from '../lib/loyalty/pos-logic.js'
-import { linkSaleCards } from '../lib/loyalty/pos.js'
+import { parseSaleCards, applyRewardUnits, verifyScanReceipt } from '../lib/loyalty/pos-logic.js'
+import { linkSaleCards, claimPrizeProof } from '../lib/loyalty/pos.js'
 import { stepTimer, warnIfSlowSteps } from '../lib/slow-log.js'
 
 const PAID_NOT_REGISTERED_ERROR = 'El cobro sí se hizo en la terminal. No vuelvas a cobrar: avísale al administrador para registrar la venta.'
@@ -212,7 +212,7 @@ export async function pointRoutes(app: FastifyInstance) {
     const { orderId, items, total, discount, onBehalfOfUserId, loyaltyCards } = rawBody as {
       orderId: string; items: Array<{ productId: string; name: string; quantity: number; price: number; modifiers?: any[] }>
       total: number; discount?: number; onBehalfOfUserId?: string
-      loyaltyCards?: Array<{ token: string; confirmLate?: boolean }>
+      loyaltyCards?: Array<{ token: string; confirmLate?: boolean; rewardItemIndex?: number }>
     }
     // A tip that is not a finite number would make the expected total infinite and a paid order unregistrable.
     const tip = Number.isFinite(Number(rawBody.tip)) ? Number(rawBody.tip) : 0
@@ -288,57 +288,18 @@ export async function pointRoutes(app: FastifyInstance) {
       // or a cart edit after a paid Point order.
       return reply.code(priced.status).send({ error: PAID_NOT_REGISTERED_ERROR })
     }
-
-    // Campaign discounts are computed on the server too; the POS computes the
-    // same discounts client-side only to display them and set the charge amount.
     timer.mark('precio')
-    // Loyalty cards: the customer already paid, so a card problem never blocks the sale (lenient: bad receipts,
-    // repeated cards and stamp cards beyond the paid units are dropped and logged). A prize the POS applied to the
-    // charge is honored here (same calculation as the POS and the normal checkout) so the amounts match.
-    const loyaltyOn = (request.tenant.config as any)?.modules?.loyalty === true
-    const parsedCards = loyaltyOn && loyaltyCards?.length
-      ? parseSaleCards(loyaltyCards, tenantId, priced.items.map((i) => i.quantity), 'lenient')
-      : null
-    const rewardUnits = parsedCards?.ok ? parsedCards.rewardUnits : priced.items.map(() => 0)
-    const { campaignItems, rewardDiscount, unitAmount } = applyRewardUnits(priced.items, rewardUnits)
-    const { campaignDiscount, appliedCampaigns } = await applyActiveCampaigns({
-      tenantId, items: campaignItems, log: request.log,
-    })
-    timer.mark('campañas')
 
-    const itemsTotal = Math.round(priced.items.reduce((sum, i) => sum + i.subtotal, 0) * 100) / 100
-
-    // Manual discount: honored (the money was already collected with it), but
-    // clamped to a sane range and audited below when the user lacks the
-    // sales.override_price permission.
-    const requestedDiscount = Number(discount ?? 0)
-    const manualDiscount = Number.isFinite(requestedDiscount)
-      ? Math.min(Math.max(requestedDiscount, 0), itemsTotal)
-      : 0
-    if (manualDiscount !== requestedDiscount) {
-      request.log.warn({ orderId, requestedDiscount, manualDiscount }, '[point] Manual discount clamped to a valid range')
-    }
-
-    const posTip = Math.max(tip, 0)
-    const totalDiscount = Math.round((manualDiscount + campaignDiscount + rewardDiscount) * 100) / 100
-    const expectedTotal = Math.round((itemsTotal - totalDiscount + posTip) * 100) / 100
-
-    // The payment was already made with the client's total. If it differs from
-    // the server's (stale cart, price changed mid-sale), keep the money as the
-    // source of truth: register with server prices and reconcile below.
-    if (Math.round(Number(total) * 100) !== Math.round(expectedTotal * 100)) {
-      request.log.warn({ orderId, clientTotal: Number(total), expectedTotal }, '[point] Client total differs from server-calculated total (stale cart)')
-    }
-
-    // SEC-005: verify the order with Mercado Pago before writing anything.
-    // The lookup uses the tenant's own access token, so an order id from
-    // another MP account simply doesn't resolve here.
+    // SEC-005: verify the order with Mercado Pago before writing anything. The lookup uses the tenant's own access
+    // token, so an order id from another MP account simply doesn't resolve here. DC-2/DC-9: it only answers "is it
+    // paid, and how much?" (no amount to compare): the money already moved, so what the browser asked for (discount,
+    // prize, tip, total) can change how the sale is recorded but never whether it is.
     const config = request.tenant.config as any
     const verification = await verifyPointOrder({
       orderId,
       accessToken: config?.payments?.pointAccessToken,
       terminalId: config?.payments?.pointTerminalId,
-      expectedTotal,
+      expectedTotal: 0,
     })
     timer.mark('verificar con Mercado Pago')
     if (!verification.ok) {
@@ -347,21 +308,79 @@ export async function pointRoutes(app: FastifyInstance) {
       }
       return replyForFailedVerification(reply, verification.reason)
     }
+    const paid = verification.amount
+
+    // Loyalty cards: the customer already paid, so a card problem never blocks the sale (lenient: bad receipts,
+    // repeated cards and stamp cards beyond the paid units are dropped and logged).
+    const loyaltyOn = (request.tenant.config as any)?.modules?.loyalty === true
+    const rawCards = loyaltyOn && Array.isArray(loyaltyCards)
+      ? loyaltyCards.filter((c) => c && typeof c === 'object').slice(0, 20)
+      : []
+    const quantities = priced.items.map((i) => i.quantity)
+    let parsedCards = rawCards.length ? parseSaleCards(rawCards, tenantId, quantities, 'lenient') : null
+
+    // DC-2/D-4: the server decides whether a card has a prize. The browser only says "this card's prize goes on this
+    // product"; the card must have an earned prize and its scan receipt must not have been used before (claimed
+    // atomically). A prize that fails is ignored (the card is then just a normal stamp card) and audited; the sale is
+    // registered anyway.
+    const requestedPrizes = rawCards.filter((c) => c.rewardItemIndex !== undefined).length
+    const prizeProblems: Array<{ cardId: string; reason: string }> = []
+    if (parsedCards?.ok) {
+      const rejectedCards = new Set<string>()
+      for (const card of parsedCards.cards) {
+        if (card.rewardIndex === undefined) continue
+        const claim = await claimPrizeProof({ tenantId, cardId: card.receipt.c, scannedAtMs: card.receipt.s, claimedBy: orderId })
+        if (!claim.ok) { rejectedCards.add(card.receipt.c); prizeProblems.push({ cardId: card.receipt.c, reason: claim.reason }) }
+      }
+      if (rejectedCards.size) {
+        const withoutRejectedPrizes = rawCards.map((c) => {
+          const v = verifyScanReceipt(c.token, tenantId)
+          return v.ok && rejectedCards.has(v.receipt.c) ? { ...c, rewardItemIndex: undefined } : c
+        })
+        parsedCards = parseSaleCards(withoutRejectedPrizes, tenantId, quantities, 'lenient')
+      }
+    }
+    const rewardUnits = parsedCards?.ok ? parsedCards.rewardUnits : quantities.map(() => 0)
+    const appliedPrizes = rewardUnits.reduce((n, u) => n + u, 0)
+    const { campaignItems, rewardDiscount, unitAmount } = applyRewardUnits(priced.items, rewardUnits)
+    // Campaign discounts are computed on the server too; the POS computes the same discounts client-side only to
+    // display them and set the charge amount.
+    const { campaignDiscount, appliedCampaigns } = await applyActiveCampaigns({
+      tenantId, items: campaignItems, log: request.log,
+    })
+    timer.mark('campañas')
+
+    const itemsTotal = Math.round(priced.items.reduce((sum, i) => sum + i.subtotal, 0) * 100) / 100
+
+    // Manual discount (SEC-024, D-3/D-4): honored only with sales.discount and never above what is left after
+    // campaigns and prizes. Without the permission, or if it is not a valid amount, it is ignored (amount 0): the
+    // terminal already charged, so the sale is registered anyway and the case is audited below.
+    const manual = resolveManualDiscount({
+      requested: discount,
+      maxAmount: itemsTotal - campaignDiscount - rewardDiscount,
+      allowed: request.user.permissions.includes('sales.discount'),
+    })
+    const manualDiscount = manual.amount
+    const totalDiscount = Math.round((manualDiscount + campaignDiscount + rewardDiscount) * 100) / 100
+
+    // What the sale is worth by the server's own numbers: prices from the DB, campaigns, valid prizes, authorized
+    // discount. The money collected decides the rest: the charge is final (AGENTS.md).
+    const base = Math.round((itemsTotal - totalDiscount) * 100) / 100
+    const paidCents = Math.round(paid * 100)
+    const baseCents = Math.round(base * 100)
+    // Paid at least the base: the sale is worth what was collected and the difference is tip (what the POS reminder
+    // asked for and/or the terminal's own tip prompt; also a price that went down mid-sale). Paid less (price went
+    // up, an ignored discount or prize, a tampered amount): the sale is registered at the server's total, nothing is
+    // rejected, and the shortfall is audited for the administrator.
+    const shortfall = paidCents < baseCents ? Math.round((baseCents - paidCents)) / 100 : 0
+    const finalTotal = shortfall > 0 ? base : paidCents / 100
+    const finalTip = shortfall > 0 ? 0 : Math.round((paidCents - baseCents)) / 100
+    const posTip = Math.max(tip, 0)
+    if (Math.round(Number(total) * 100) !== paidCents || shortfall > 0) {
+      request.log.warn({ orderId, clientTotal: Number(total), paid, serverBase: base, shortfall }, '[point] Charged amount differs from the browser total or from the server total')
+    }
 
     const tz = 'America/Mexico_City'
-
-    // If the terminal collected MORE than the expected total (e.g. a tip prompt
-    // on the device, or a stale cart where a price went up), keep the sale
-    // consistent with the money received: record the difference as tip and
-    // raise the total accordingly. Underpayment was already rejected above.
-    let finalTotal = expectedTotal
-    let finalTip = posTip
-    const overpaid = Math.round((verification.amount - expectedTotal) * 100) / 100
-    if (overpaid > 0) {
-      request.log.warn({ orderId, expected: finalTotal, paid: verification.amount, overpaid }, '[point] Paid amount exceeds sale total; recording difference as tip')
-      finalTip = Math.round((finalTip + overpaid) * 100) / 100
-      finalTotal = Math.round((finalTotal + overpaid) * 100) / 100
-    }
 
     const today = new Date().toLocaleDateString('en-CA', { timeZone: tz })
 
@@ -413,13 +432,51 @@ export async function pointRoutes(app: FastifyInstance) {
         })
       }
 
-      // Manual discounts on Point sales are honored (the money was already
-      // collected with them) but audited when the user can't override prices.
-      if (manualDiscount > 0 && !request.user.permissions.includes('sales.override_price')) {
+      // Audit trail of what the browser asked for, what was applied and why (decision D-4). One row per fact; the
+      // admin finds them by event type. Nothing here can undo or block the sale: it is already saved.
+      if (manualDiscount > 0) {
         await db.insert(auditLog).values({
-          tenantId, userId: effectiveUserId, eventType: 'point_manual_discount', entityType: 'sale', entityId: sale.id,
-          payload: { orderId, manualDiscount, itemsTotal, appliedBy: effectiveUserId },
+          tenantId, userId: effectiveUserId, eventType: 'manual_discount', entityType: 'sale', entityId: sale.id,
+          payload: {
+            requested: manual.requested, applied: manualDiscount, clamped: manual.outcome === 'clamped',
+            itemsTotal, campaignDiscount, rewardDiscount, appliedBy: request.user.id, saleUserId: effectiveUserId, orderId,
+          },
         })
+      }
+      if (manual.outcome === 'denied' || manual.outcome === 'invalid') {
+        await db.insert(auditLog).values({
+          tenantId, userId: request.user.id, eventType: 'point_discount_ignored', entityType: 'sale', entityId: sale.id,
+          payload: {
+            orderId, requested: Number.isFinite(manual.requested) ? manual.requested : String(discount).slice(0, 40), applied: 0,
+            reason: manual.outcome === 'denied' ? 'user_without_sales_discount' : 'invalid_amount', requestedBy: request.user.id,
+          },
+        })
+      }
+      if (requestedPrizes > appliedPrizes) {
+        await db.insert(auditLog).values({
+          tenantId, userId: request.user.id, eventType: 'point_prize_ignored', entityType: 'sale', entityId: sale.id,
+          payload: {
+            orderId, requested: requestedPrizes, applied: appliedPrizes, requestedBy: request.user.id,
+            // no_prize: the card had no earned prize; proof_reused: that scan receipt was already used. Anything else
+            // (a receipt that is not valid, from another store, by phone, or for a product not in the sale) is dropped
+            // while reading the cards and has no entry here.
+            cards: prizeProblems,
+          },
+        })
+      }
+      if (shortfall > 0) {
+        await db.insert(auditLog).values({
+          tenantId, userId: request.user.id, eventType: 'point_underpaid', entityType: 'sale', entityId: sale.id,
+          payload: {
+            orderId, paid, registeredTotal: finalTotal, shortfall, browserTotal: Number.isFinite(Number(total)) ? Number(total) : null,
+            browserTip: posTip, itemsTotal, campaignDiscount, rewardDiscount, manualDiscount,
+            causes: [
+              ...(manual.outcome === 'denied' || manual.outcome === 'invalid' ? ['discount_ignored'] : []),
+              ...(requestedPrizes > appliedPrizes ? ['prize_ignored'] : []),
+            ],
+          },
+        })
+        request.log.error({ orderId, saleId: sale.id, paid, registeredTotal: finalTotal, shortfall }, '[point] Sale registered with LESS money collected than its total (audit row point_underpaid)')
       }
 
       request.log.info({ orderId, saleId: sale.id, total: finalTotal }, '[point] Sale registered from POS')
