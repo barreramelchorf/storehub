@@ -153,6 +153,9 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
+    # Promotion lock (security audit 2026-12-20, IO-1 / D-16): the job waits until Fernando approves it in GitHub
+    # (environment "production", required reviewer). A tag push alone no longer deploys production.
+    environment: production
     permissions:
       contents: write
       packages: write
