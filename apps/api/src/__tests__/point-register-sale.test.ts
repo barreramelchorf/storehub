@@ -548,6 +548,71 @@ describe('POST /api/admin/point/register-sale — precios del lado del servidor 
     expect(insertedAudit('manual_discount')).toMatchObject({ payload: expect.objectContaining({ requested: 5000, applied: 100, clamped: true }) })
   })
 
+  describe('límite de descuento del cajero (Point nunca rechaza: recorta y audita)', () => {
+    const config = (percent: number) => ({ payments: { pointAccessToken: 'tok', pointTerminalId: 'term-1' }, cashierDiscountMaxPercent: percent })
+
+    it('50 % con límite de 20 %: se recorta a 20 %, la venta se registra y la auditoría trae porcentaje, límite y recorte', async () => {
+      mocks.userPermissions = ['sales.create', 'sales.discount']
+      mocks.fetch.mockResolvedValue(mpPaidAmount('50.00'))
+
+      const response = await postRegisterSale({ discount: 50, total: 50 }, config(20))
+
+      expect(response.statusCode).toBe(200)
+      expect(insertedSale()).toMatchObject({ total: '80', discount: '20', tip: '0' })
+      expect(insertedAudit('manual_discount')).toMatchObject({
+        entityId: SALE_ID,
+        payload: expect.objectContaining({ requested: 50, applied: 20, clamped: true, clampedBy: 'limit', percent: 20, limitPercent: 20, limitAmount: 20, appliedBy: 'user-a', orderId: ORDER_ID }),
+      })
+      expect(insertedAudit('point_underpaid')).toMatchObject({ payload: expect.objectContaining({ shortfall: 30, causes: ['discount_over_cashier_limit'] }) })
+    })
+
+    it('dentro del límite: se respeta tal cual y no hay recorte ni faltante', async () => {
+      mocks.userPermissions = ['sales.create', 'sales.discount']
+      mocks.fetch.mockResolvedValue(mpPaidAmount('80.00'))
+
+      const response = await postRegisterSale({ discount: 20, total: 80 }, config(20))
+
+      expect(response.statusCode).toBe(200)
+      expect(insertedSale()).toMatchObject({ total: '80', discount: '20' })
+      expect(insertedAudit('manual_discount')).toMatchObject({ payload: expect.objectContaining({ applied: 20, clamped: false, clampedBy: null, percent: 20, limitPercent: 20 }) })
+      expect(insertedAudit('point_underpaid')).toBeUndefined()
+    })
+
+    it('límite de 0 %: se anula el descuento, se registra al total y la auditoría explica por qué', async () => {
+      mocks.userPermissions = ['sales.create', 'sales.discount']
+      mocks.fetch.mockResolvedValue(mpPaidAmount('90.00'))
+
+      const response = await postRegisterSale({ discount: 10, total: 90 }, config(0))
+
+      expect(response.statusCode).toBe(200)
+      expect(insertedSale()).toMatchObject({ total: '100', discount: '0' })
+      expect(insertedAudit('manual_discount')).toBeUndefined()
+      expect(insertedAudit('point_discount_ignored')).toMatchObject({ payload: expect.objectContaining({ requested: 10, applied: 0, reason: 'over_cashier_limit', limitPercent: 0 }) })
+    })
+
+    it('administrador y gerente (sales.override_price) no tienen límite de porcentaje', async () => {
+      mocks.userPermissions = ['sales.create', 'sales.discount', 'sales.override_price']
+      mocks.fetch.mockResolvedValue(mpPaidAmount('10.00'))
+
+      const response = await postRegisterSale({ discount: 90, total: 10 }, config(10))
+
+      expect(response.statusCode).toBe(200)
+      expect(insertedSale()).toMatchObject({ total: '10', discount: '90' })
+      expect(insertedAudit('manual_discount')).toMatchObject({ payload: expect.objectContaining({ applied: 90, percent: 90, limitPercent: null, clamped: false }) })
+    })
+
+    it('sin ajuste (tiendas existentes): 100 %, nada cambia', async () => {
+      mocks.userPermissions = ['sales.create', 'sales.discount']
+      mocks.fetch.mockResolvedValue(mpPaidAmount('0.01'))
+
+      const response = await postRegisterSale({ discount: 100, total: 0.01 })
+
+      expect(response.statusCode).toBe(200)
+      expect(insertedSale()).toMatchObject({ discount: '100' })
+      expect(insertedAudit('manual_discount')).toMatchObject({ payload: expect.objectContaining({ limitPercent: 100, clamped: false }) })
+    })
+  })
+
   it('descuento que no es un número válido: se ignora y se audita sin romper el registro', async () => {
     mocks.userPermissions = ['sales.create', 'sales.discount']
     const response = await postRegisterSale({ discount: 'abc' })

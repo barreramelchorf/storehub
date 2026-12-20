@@ -9,6 +9,7 @@ const config = {
   social: { instagram: 'xalli', facebook: 'https://facebook.com/x', tiktok: 't', website: 'https://x.invalid' },
   modules: { pos: true, loyalty: true, cashSessions: false, weirdObject: { a: 1 }, text: 'no' },
   weekStart: 1,
+  cashierDiscountMaxPercent: 20,
   payments: { pointTerminalId: 'NEWLAND_N950__X', pointAccessToken: TOKEN, mercadoPagoAccessToken: 'APP_USR-online-0000-1111' },
   demo: true, futureSecret: 'sk_live_future', webhookSecret: 'whsec_1', nested: { password: 'p', ok: 1 },
 }
@@ -21,6 +22,8 @@ describe('publicTenantConfig: lista blanca', () => {
     for (const leak of ['APP_USR', 'NEWLAND', 'SECRETTAIL', 'sk_live_future', 'whsec_1', 'internalNote', 'weirdObject', '"demo"', 'apiKey', 'secretPhone', 'password']) expect(text).not.toContain(leak)
     expect(pub.modules).toEqual({ pos: true, loyalty: true, cashSessions: false })
     expect(pub.payments).toEqual({ pointEnabled: true, mercadoPagoEnabled: false })
+    // The cashier discount limit is for the logged-in POS (GET /api/admin/profile), never for public pages.
+    expect(text).not.toContain('cashierDiscountMaxPercent')
   })
   it('conserva lo que usa la web pública y el POS', () => {
     expect(pub.meta).toEqual({ title: 'Xalli', description: 'Café', ogImage: 'https://x/y.png' })

@@ -160,10 +160,10 @@ describe('descuento manual (SEC-024)', () => {
     await sql.end()
   })
 
-  it('ataque auditado: un cajero con descuento de $5,000 sobre $100 recibe 403 y no queda venta ni baja el stock', async () => {
+  it('ataque auditado: un vendedor sin sales.discount con descuento de $5,000 sobre $100 recibe 403 y no queda venta ni baja el stock', async () => {
     const { a } = world()
     const before = await stockOf(a, priceyId)
-    const r = await cashierSale({ items: [line(priceyId, 100)], discount: 5000 })
+    const r = await sellAs(token, { items: [line(priceyId, 100)], discount: 5000 }) // role e2e-descuento: sales.create only
     expect(r.status).toBe(403)
     expect(r.body.error).toBe('No tienes permiso para aplicar descuentos. Pídele a un encargado que lo haga.')
     expect(await stockOf(a, priceyId)).toBe(before)
@@ -241,9 +241,9 @@ describe('descuento manual (SEC-024)', () => {
     // Un descuento menor al tope se suma a la campaña
     const small = await adminSale({ items: [line(cheapId, 40)], discount: 5 })
     expect(Number(small.body.total)).toBe(15)
-    // El cajero con campaña sigue vendiendo normal y no puede descontar
-    expect((await cashierSale({ items: [line(cheapId, 40)] })).status).toBe(201)
-    expect((await cashierSale({ items: [line(cheapId, 40)], discount: 1 })).status).toBe(403)
+    // El vendedor sin permiso con campaña sigue vendiendo normal y no puede descontar
+    expect((await sellAs(token, { items: [line(cheapId, 40)] })).status).toBe(201)
+    expect((await sellAs(token, { items: [line(cheapId, 40)], discount: 1 })).status).toBe(403)
     await as(a).del(`/api/admin/campaigns/${campaignId}`)
     campaignId = ''
   })

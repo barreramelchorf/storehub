@@ -7,6 +7,7 @@ import { authenticate } from '../middleware/auth.js'
 import { signTokens } from '../plugins/jwt.js'
 import { setRefreshCookie } from './auth.js'
 import { currentPasswordLimited } from '../lib/rate-limits.js'
+import { discountLimitFor } from '../lib/sale-pricing.js'
 
 export async function profileRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate)
@@ -18,7 +19,11 @@ export async function profileRoutes(app: FastifyInstance) {
       columns: { id: true, email: true, username: true, roleId: true, active: true, createdAt: true },
       with: { role: { columns: { id: true, name: true } } },
     })
-    return user
+    if (!user) return user
+    // What the POS needs to show the discount control: read from the database on every call (not from the token), so a
+    // permission or limit changed mid-shift shows up right away. limitPercent null = no percentage limit.
+    const allowed = request.user.permissions.includes('sales.discount')
+    return { ...user, discount: { allowed, limitPercent: allowed ? discountLimitFor(request.tenant.config, request.user.permissions) : null } }
   })
 
   // Change own password (requires current password)

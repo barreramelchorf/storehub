@@ -6,11 +6,11 @@
 |-----|----------|
 | **administrador** | `sales.create`, `sales.view`, `sales.delete`, `sales.override_price`, `sales.discount`, `sales.backdate`, `inventory.view`, `inventory.manage`, `inventory.restock`, `analytics.view`, `audit.view`, `settings.manage`, `users.manage`, `documents.manage`, `cash.view`, `loyalty.scan`, `loyalty.manage` |
 | **gerente** | `sales.create`, `sales.view`, `sales.delete`, `sales.override_price`, `sales.discount`, `sales.backdate`, `inventory.view`, `inventory.manage`, `inventory.restock`, `analytics.view`, `audit.view`, `documents.manage`, `cash.view`, `loyalty.scan`, `loyalty.manage` |
-| **cajero** | `sales.create`, `sales.delete`, `loyalty.scan` |
+| **cajero** | `sales.create`, `sales.delete`, `sales.discount`, `loyalty.scan` |
 | **almacenista** | `inventory.view`, `inventory.restock` |
-| **cajero_almacenista** | `sales.create`, `sales.delete`, `inventory.view`, `inventory.restock`, `loyalty.scan` |
+| **cajero_almacenista** | `sales.create`, `sales.delete`, `sales.discount`, `inventory.view`, `inventory.restock`, `loyalty.scan` |
 
-`sales.discount` = poner un descuento manual en una venta (migración 0049: la reciben los roles que ya tenían `sales.override_price`; los cajeros no).
+`sales.discount` = poner un descuento manual en una venta (migración 0049: la reciben los roles que ya tenían `sales.override_price`; migración 0052: también todo rol con `sales.create`, para que el cajero pueda descontar en el mostrador). Quien tiene `sales.discount` pero no `sales.override_price` está limitado por el ajuste de la tienda `cashierDiscountMaxPercent` (0–100, 100 si no se ha fijado), sobre el total de los productos después de ofertas y premios, redondeado hacia abajo al centavo.
 Sin él, un descuento mayor a 0 en `POST /api/admin/sales` responde 403. Con él, el descuento se limita a lo que queda después de campañas y premios
 (el total nunca es negativo) y se audita (`manual_discount`).
 `loyalty.scan` = escáner de lealtad (sumar visita, buscar por nombre o celular) y, en la pestaña Tarjetas, solo el buscador

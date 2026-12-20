@@ -14,7 +14,7 @@ import { useConfirmDialog } from '@/components/ConfirmDialog'
 import { rewardPlan, lineKey } from '@/lib/pos-rewards'
 import { CashMovementDialog } from './CashMovementDialog'
 import { ActionSheet } from './ActionSheet'
-import { formatMoney } from '@storehub/schemas/money'
+import { formatMoney, maxDiscountCents } from '@storehub/schemas/money'
 import { CASH_MOVEMENT_CATEGORY_LABELS, closeSummaryRows } from '@storehub/schemas/cash-movements'
 
 interface CartItem { productId: string; name: string; price: number; quantity: number; modifiers?: Array<{ id: string; name: string; price: number; quantity?: number }> }
@@ -76,14 +76,19 @@ export default function POSPage() {
     } catch { return [] }
   })()
   const canManageCashier = permissions.includes('users.manage')
-  // Manual discount needs sales.discount (the server enforces it; this only hides the control).
-  const canDiscount = permissions.includes('sales.discount')
+  // Manual discount needs sales.discount (the server enforces it; this only hides the control). The profile is read from
+  // the database, so a permission or limit changed mid-shift shows up without a new login; the token is the fallback.
+  const { data: profile } = useQuery({ queryKey: ['profile'], queryFn: () => api('/api/admin/profile', { token }), enabled: !!token })
+  const canDiscount: boolean = profile?.discount ? profile.discount.allowed === true : permissions.includes('sales.discount')
+  // Cashier limit, whole percent of the sale (null = none: administrador and gerente). The server enforces it too.
+  const discountLimitPercent: number | null = canDiscount && typeof profile?.discount?.limitPercent === 'number' ? profile.discount.limitPercent : null
 
   const [search, setSearch] = useState('')
   const [mobileCartOpen, setMobileCartOpen] = useState(false)
   // Without the permission the discount is always 0, whatever is saved in the browser or in a comanda.
   const [discountValue, setDiscount] = useState(0)
-  const discount = canDiscount ? discountValue : 0
+  // What the cashier typed. `discount` (defined with the totals, below) is what is actually applied: never above the limit.
+  const discountTyped = canDiscount ? discountValue : 0
   const [tip, setTip] = useState(0)
   const [paymentMethod, setPaymentMethod] = useState('cash')
   const [paidWith, setPaidWith] = useState('')
@@ -187,7 +192,7 @@ export default function POSPage() {
   // Gate: block cobro only when the module is on AND no session is open
   const cashGateBlocked = cashSessionsEnabled && !cashSessionOpen
   // Defined before the cart JSX that passes them as handlers.
-  const openDiscount = () => { setDiscountDraft(discount > 0 ? String(discount) : ''); setDiscountModalOpen(true) }
+  const openDiscount = () => { setDiscountDraft(discountTyped > 0 ? String(discountTyped) : ''); setDiscountModalOpen(true) }
   const resetSaleDate = () => { setSaleDateTouched(false); setSaleDate(businessToday()) }
 
   const requireCashAmount = tenantConfig?.config?.modules?.requireCashAmount ?? false
@@ -244,7 +249,7 @@ export default function POSPage() {
       setPaymentMethod(extras.paymentMethod)
     }
   }, [multicomandaEnabled])
-  useEffect(() => { if (!multicomandaEnabled) savePosExtras({ discount, tip, paymentMethod }) }, [discount, tip, paymentMethod, multicomandaEnabled])
+  useEffect(() => { if (!multicomandaEnabled) savePosExtras({ discount: discountTyped, tip, paymentMethod }) }, [discountTyped, tip, paymentMethod, multicomandaEnabled])
   useEffect(() => {
     if (multicomandaEnabled && activeComanda) {
       setDiscount(activeComanda.discount ?? 0)
@@ -261,10 +266,10 @@ export default function POSPage() {
     if (multicomandaEnabled && comandasLoaded) {
       setComandasState(prev => ({
         ...prev,
-        comandas: prev.comandas.map(c => c.id === prev.activeId ? { ...c, discount, tip, paymentMethod, notes, saleDate: saleDateTouched ? saleDate : undefined } : c),
+        comandas: prev.comandas.map(c => c.id === prev.activeId ? { ...c, discount: discountTyped, tip, paymentMethod, notes, saleDate: saleDateTouched ? saleDate : undefined } : c),
       }))
     }
-  }, [discount, tip, paymentMethod, notes, saleDate, saleDateTouched])
+  }, [discountTyped, tip, paymentMethod, notes, saleDate, saleDateTouched])
 
   const cart = multicomandaEnabled ? (activeComanda?.cart ?? []) : singleCart
 
@@ -467,6 +472,14 @@ export default function POSPage() {
   const campaignResult = (multicomandaEnabled && activeComanda?.fromSplit)
     ? { totalDiscount: 0, applied: [] }
     : calculateCampaignDiscount(rewards.campaignCart, campaigns ?? [], campaignsData?.dayOfWeek)
+  // The discount that is applied: what was typed, never above the cashier's limit (the same rule as the server,
+  // maxDiscountCents). The base is the items after offers and prizes, so a cart that shrinks after the discount was
+  // typed lowers the applied amount instead of getting the sale refused.
+  const discountBaseCents = Math.max(Math.round((subtotal - rewards.rewardDiscount - campaignResult.totalDiscount) * 100), 0)
+  const discountLimitCents = discountLimitPercent === null ? discountBaseCents : Math.min(discountBaseCents, maxDiscountCents(discountBaseCents, discountLimitPercent))
+  const discount = Math.min(Math.round(discountTyped * 100), discountLimitCents) / 100
+  // The limit is worth showing only when it bites (100 % = no limit).
+  const showDiscountLimit = discountLimitPercent !== null && discountLimitPercent < 100
   // The prize is a discount like the others: subtotal stays the full price list.
   const total = computePosTotal(subtotal - rewards.rewardDiscount, discount, campaignResult.totalDiscount, tip)
   const itemCount = cart.reduce((s, i) => s + i.quantity, 0)
@@ -1124,10 +1137,19 @@ export default function POSPage() {
       {discountModalOpen && (
         <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4" onClick={() => setDiscountModalOpen(false)}>
           <form className="bg-white rounded-xl shadow-xl w-full max-w-sm p-6" onClick={e => e.stopPropagation()}
-            onSubmit={(e) => { e.preventDefault(); const v = Number(discountDraft); setDiscount(Number.isFinite(v) && v > 0 ? v : 0); setDiscountModalOpen(false) }}>
+            onSubmit={(e) => { e.preventDefault(); const v = Number(discountDraft); setDiscount(Number.isFinite(v) && v > 0 ? (showDiscountLimit ? Math.min(v, discountLimitCents / 100) : v) : 0); setDiscountModalOpen(false) }}>
             <h2 className="text-lg font-bold text-[var(--color-text-dark)] mb-1">💲 Descuento</h2>
-            <p className="text-xs text-[var(--color-text)] mb-4">Monto en pesos que se resta al total de esta venta</p>
-            <input type="number" inputMode="decimal" min="0" step="0.01" value={discountDraft} onChange={e => setDiscountDraft(e.target.value)}
+            <p className="text-xs text-[var(--color-text)] mb-4" data-testid="discount-help">
+              {showDiscountLimit
+                ? `Puedes dar hasta ${discountLimitPercent} % en esta venta: ${formatMoney(discountLimitCents)}.`
+                : 'Monto en pesos que se resta al total de esta venta'}
+            </p>
+            <input type="number" inputMode="decimal" min="0" max={showDiscountLimit ? discountLimitCents / 100 : undefined} step="0.01" value={discountDraft}
+              onChange={e => {
+                // Not even typed above the limit: a bigger number is replaced by the maximum.
+                const v = Number(e.target.value)
+                setDiscountDraft(Number.isFinite(v) && v * 100 > discountLimitCents && showDiscountLimit ? String(discountLimitCents / 100) : e.target.value)
+              }}
               className="input w-full text-lg" placeholder="$0" autoFocus data-testid="discount-input" />
             <div className="flex gap-2 mt-4">
               {discount > 0 && <button type="button" onClick={() => { setDiscount(0); setDiscountModalOpen(false) }} className="flex-1 min-h-[44px] rounded-lg border border-[var(--color-border)] text-sm font-medium">Quitar</button>}

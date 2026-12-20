@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import postgres from 'postgres'
 import { randomUUID } from 'node:crypto'
-import { as, publicOf, world } from './helpers'
+import { as, call, publicOf, world, settleUsers } from './helpers'
 
 // Batch L06 (DC-2, DC-9, owner decision D-4): a PAID Point order is always registered. What the browser asks for
 // (manual discount, loyalty prize, tip, total) only changes HOW it is recorded: an unauthorized discount or an
@@ -21,7 +21,11 @@ let galletaPrice = 40
 let stockBefore = 0 // Point sales take stock down even below zero (the charge is final): put it back for the next files
 const cards: string[] = []
 
-const cashier = () => as(world().a, 'cashier') // role "cajero": has no sales.discount
+const cashier = () => as(world().a, 'cashier') // role "cajero": has sales.discount (limit 100 % unless the store sets one)
+let noDiscountToken = '' // a seller whose role has no sales.discount (a custom role)
+const noDiscount = () => ({
+  post: <T = any>(path: string, body?: unknown) => call<T>('POST', path, { slug: world().a.slug, token: noDiscountToken, body: body ?? {} }),
+})
 const admin = () => as(world().a) // has sales.discount
 const galleta = (quantity: number) => ({ productId: world().a.plainProductId, name: 'Galleta E2E', price: 40, quantity })
 const CODE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
@@ -66,6 +70,15 @@ async function audit(eventType: string, saleId: string) {
 const redemptions = async (id: string) => Number((await sql`select count(*)::int as n from loyalty_transactions where card_id = ${id} and type = 'redeem'`)[0].n)
 
 beforeAll(async () => {
+  const a = world().a
+  const [role] = await sql`insert into roles (tenant_id, name, permissions) values (${a.id}, 'e2e-point-sin-descuento', ${sql.json(['sales.create'])}) returning id`
+  const email = `point-sin-descuento-${Date.now().toString(36)}@${a.slug}.invalid`
+  const created: any = await admin().post('/api/admin/users', { email, password: 'E2e-Test-Pass1!', roleId: role.id })
+  expect(created.status).toBe(201)
+  await settleUsers({ email })
+  const login: any = await call('POST', '/api/auth/login', { slug: a.slug, body: { email, password: 'E2e-Test-Pass1!' } })
+  expect(login.status).toBe(200)
+  noDiscountToken = login.body.accessToken
   stockBefore = Number((await sql`select stock from products where id = ${world().a.plainProductId}`)[0].stock)
   await sql`update tenants set config = jsonb_set(coalesce(config, '{}'), '{modules,loyalty}', 'true') where id = ${world().a.id}`
   const [p] = await sql`select * from loyalty_programs where tenant_id = ${world().a.id} order by created_at limit 1`
@@ -111,8 +124,8 @@ describe('Point: descuento manual (DC-2, D-4)', () => {
     expect(await audit('point_underpaid', r.body.saleId)).toHaveLength(0)
   })
 
-  it('descuento SIN permiso (cajero): se registra igual, sin el descuento, la diferencia queda auditada', async () => {
-    const { r } = await pay(50, [galleta(2)], { discount: 30 })
+  it('descuento SIN permiso (rol sin sales.discount): se registra igual, sin el descuento, la diferencia queda auditada', async () => {
+    const { r } = await pay(50, [galleta(2)], { discount: 30 }, noDiscount())
     expect(r.status).toBe(200)
     const s = await saleOf(r.body.saleId)
     expect([Number(s.total), Number(s.discount), Number(s.tip)]).toEqual([80, 0, 0])
@@ -122,7 +135,7 @@ describe('Point: descuento manual (DC-2, D-4)', () => {
   })
 
   it('el ataque: $0.01 cobrado por la mercancía con un descuento de $5,000 se registra al total real', async () => {
-    const { r } = await pay(0.01, [galleta(3)], { discount: 5000 })
+    const { r } = await pay(0.01, [galleta(3)], { discount: 5000 }, noDiscount())
     expect(r.status).toBe(200)
     const s = await saleOf(r.body.saleId)
     expect([Number(s.total), Number(s.discount)]).toEqual([120, 0])

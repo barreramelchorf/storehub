@@ -70,6 +70,7 @@ export async function settingsRoutes(app: FastifyInstance) {
           ...((current?.config as object) ?? {}),
           ...parsed.sections,
           ...(parsed.weekStart !== undefined ? { weekStart: parsed.weekStart } : {}),
+          ...(parsed.cashierDiscountMaxPercent !== undefined ? { cashierDiscountMaxPercent: parsed.cashierDiscountMaxPercent } : {}),
           ...(payments ? { payments } : {}),
           modules,
           ...(Object.keys(branding).length > 0 || nextLogo ? { branding: { ...branding, ...(nextLogo ? { logoUrl: nextLogo } : {}) } } : {}),

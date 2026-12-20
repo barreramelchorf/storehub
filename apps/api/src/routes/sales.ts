@@ -4,7 +4,7 @@ import { eq, and, sql } from 'drizzle-orm'
 import { saleSchema, saleEditSchema } from '@storehub/schemas'
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission, requireAnyPermission } from '../middleware/permissions.js'
-import { priceSaleItems, applyActiveCampaigns, resolveManualDiscount, MANUAL_DISCOUNT_DENIED } from '../lib/sale-pricing.js'
+import { priceSaleItems, applyActiveCampaigns, resolveManualDiscount, discountLimitFor, manualDiscountOverLimitMessage, MANUAL_DISCOUNT_DENIED } from '../lib/sale-pricing.js'
 import { parseSaleCards, applyRewardUnits, isLateScan, verifyScanReceipt } from '../lib/loyalty/pos-logic.js'
 import { stepTimer, warnIfSlowSteps } from '../lib/slow-log.js'
 import { linkSaleCards, reverseSaleCards, stampPendingSaleCards, rejectPendingSaleCards, saleCards, cardWithoutPrize, attachCardLater, pendingAttachRequests, decideAttachRequest } from '../lib/loyalty/pos.js'
@@ -174,8 +174,11 @@ export async function saleRoutes(app: FastifyInstance) {
       requested: requestedDiscount,
       maxAmount: itemsTotal - campaignDiscount - rewardDiscount,
       allowed: request.user.permissions.includes('sales.discount'),
+      maxPercent: discountLimitFor(request.tenant.config, request.user.permissions),
+      overLimit: 'refuse',
     })
     if (manual.outcome === 'denied') return reply.code(403).send({ error: MANUAL_DISCOUNT_DENIED })
+    if (manual.outcome === 'over_limit') return reply.code(403).send({ error: manualDiscountOverLimitMessage(manual.limitPercent ?? 0, manual.limitAmount ?? 0) })
     if (manual.outcome === 'invalid') return reply.code(400).send({ error: 'El descuento no es válido.' })
     const discount = manual.amount
 
@@ -218,7 +221,8 @@ export async function saleRoutes(app: FastifyInstance) {
       await db.insert(auditLog).values({
         tenantId, userId: request.user.id, eventType: 'manual_discount', entityType: 'sale', entityId: sale.id,
         payload: {
-          requested: manual.requested, applied: discount, clamped: manual.outcome === 'clamped',
+          requested: manual.requested, applied: discount, clamped: manual.outcome === 'clamped', clampedBy: manual.clampedBy,
+          percent: manual.percent, limitPercent: manual.limitPercent, limitAmount: manual.limitAmount,
           itemsTotal, campaignDiscount, rewardDiscount, appliedBy: request.user.id, saleUserId: userId,
         },
       })

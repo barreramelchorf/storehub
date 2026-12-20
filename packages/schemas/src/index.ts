@@ -87,6 +87,13 @@ export const tenantConfigSchema = z.object({
     description: text('La descripción', 500),
   }).partial().optional(),
   weekStart: z.number({ invalid_type_error: 'El inicio de semana no es válido.' }).int().min(0, 'El inicio de semana no es válido.').max(1, 'El inicio de semana no es válido.').optional(),
+  // Biggest discount a cashier (sales.discount without sales.override_price) may give, as a whole percent of the sale.
+  // z.custom keeps this message for every bad value (text, null, 2.5, 101); the parse-level errorMap would replace a
+  // type error's message with the generic one.
+  cashierDiscountMaxPercent: z.custom<number>(
+    (v) => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 100,
+    'El descuento máximo del cajero debe ser un número entero de 0 a 100.',
+  ).optional(),
 })
 
 // Category

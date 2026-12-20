@@ -9,9 +9,9 @@ import { PageHeader } from '@/components/admin/PageHeader'
 import { Switch } from '@/components/admin/Switch'
 import { StickySaveBar } from '@/components/admin/StickySaveBar'
 import { useUnsavedChangesGuard } from '@/components/admin/useUnsavedChangesGuard'
-import { storeProductsOf } from '@storehub/schemas'
+import { storeProductsOf, DEFAULT_CASHIER_DISCOUNT_MAX_PERCENT } from '@storehub/schemas'
 
-type SettingsForm = { name: string; primaryColor: string; secondaryColor: string; address: string; phone: string; whatsapp: string; email: string; hours: string; instagram: string; facebook: string; tiktok: string; website: string; metaTitle: string; metaDescription: string; multicomanda: boolean; modifiers: boolean; requireCashAmount: boolean; tipReminder: boolean; cashSessions: boolean; weekStart: number; mercadoPagoAccessToken: string; pointAccessToken: string; pointTerminalId: string; clearMercadoPago: boolean; clearPoint: boolean }
+type SettingsForm = { name: string; primaryColor: string; secondaryColor: string; address: string; phone: string; whatsapp: string; email: string; hours: string; instagram: string; facebook: string; tiktok: string; website: string; metaTitle: string; metaDescription: string; multicomanda: boolean; modifiers: boolean; requireCashAmount: boolean; tipReminder: boolean; cashSessions: boolean; weekStart: number; cashierDiscountMaxPercent: string; mercadoPagoAccessToken: string; pointAccessToken: string; pointTerminalId: string; clearMercadoPago: boolean; clearPoint: boolean }
 
 /** The form as the saved store has it: the page loads it, and compares against it to know if there are unsaved changes. */
 function formFromInfo(info: any): SettingsForm {
@@ -28,6 +28,8 @@ function formFromInfo(info: any): SettingsForm {
     requireCashAmount: c.modules?.requireCashAmount ?? false, tipReminder: c.modules?.tipReminder ?? false,
     cashSessions: c.modules?.cashSessions ?? false,
     weekStart: c.weekStart ?? 1,
+    // A store that never set it has no limit (100).
+    cashierDiscountMaxPercent: String(c.cashierDiscountMaxPercent ?? DEFAULT_CASHIER_DISCOUNT_MAX_PERCENT),
     // The server never sends the tokens: these stay empty unless the admin types a new one.
     mercadoPagoAccessToken: '', pointAccessToken: '', clearMercadoPago: false, clearPoint: false,
     pointTerminalId: c.payments?.pointTerminalId ?? '',
@@ -48,7 +50,7 @@ function TokenSavedNote({ saved, cleared, typing, onClear, onUndo }: { saved: bo
 export default function SettingsPage() {
   const params = useParams(); const token = getAuthStore(params.slug as string)(s => s.token)!
   const queryClient = useQueryClient()
-  const [form, setForm] = useState<SettingsForm>({ name: '', primaryColor: '#635BFF', secondaryColor: '#0A2540', address: '', phone: '', whatsapp: '', email: '', hours: '', instagram: '', facebook: '', tiktok: '', website: '', metaTitle: '', metaDescription: '', multicomanda: false, modifiers: false, requireCashAmount: false, tipReminder: false, cashSessions: false, weekStart: 1, mercadoPagoAccessToken: '', pointAccessToken: '', pointTerminalId: '', clearMercadoPago: false, clearPoint: false })
+  const [form, setForm] = useState<SettingsForm>({ name: '', primaryColor: '#635BFF', secondaryColor: '#0A2540', address: '', phone: '', whatsapp: '', email: '', hours: '', instagram: '', facebook: '', tiktok: '', website: '', metaTitle: '', metaDescription: '', multicomanda: false, modifiers: false, requireCashAmount: false, tipReminder: false, cashSessions: false, weekStart: 1, cashierDiscountMaxPercent: String(DEFAULT_CASHIER_DISCOUNT_MAX_PERCENT), mercadoPagoAccessToken: '', pointAccessToken: '', pointTerminalId: '', clearMercadoPago: false, clearPoint: false })
   // JSON of the saved form (set together with `form`, so there is no flash of "unsaved" while loading).
   const [baseline, setBaseline] = useState<string | null>(null)
 
@@ -84,6 +86,8 @@ export default function SettingsPage() {
           social: { instagram: form.instagram, facebook: form.facebook, tiktok: form.tiktok, website: form.website },
           meta: { title: form.metaTitle, description: form.metaDescription },
           weekStart: form.weekStart,
+          // An empty box is sent as null so the server refuses it (it must never turn into 0 %).
+          cashierDiscountMaxPercent: form.cashierDiscountMaxPercent.trim() === '' ? null : Number(form.cashierDiscountMaxPercent),
           modules: { multicomanda: form.multicomanda, modifiers: form.modifiers, requireCashAmount: form.requireCashAmount, tipReminder: form.tipReminder, cashSessions: form.cashSessions },
           // A token that is not sent stays as saved; null removes it.
           payments: {
@@ -106,6 +110,8 @@ export default function SettingsPage() {
       <PageHeader title="Configuración" actions={<button onClick={save} disabled={saveMutation.isPending} className="btn-primary hidden md:block">{saveMutation.isPending ? 'Guardando...' : 'Guardar cambios'}</button>} />
       {saveMutation.isSuccess && !dirty && <p className="text-green-600 text-sm mb-4 hidden md:block">✓ Guardado</p>}
       {dirty && <p className="text-amber-700 text-sm mb-4 hidden md:block">● Hay cambios sin guardar</p>}
+      {/* The server refuses what is not valid (L10) with a plain message: show it, or the save looks like it did nothing. */}
+      {saveMutation.isError && <p role="alert" className="text-red-600 text-sm mb-4" data-testid="settings-error">{(saveMutation.error as Error)?.message || 'No se pudo guardar. Intenta de nuevo.'}</p>}
 
       <div className="space-y-6">
         <div className="card p-5">
@@ -124,6 +130,14 @@ export default function SettingsPage() {
                 <option value={0}>Domingo</option>
               </select>
               <p className="text-xs text-[var(--color-text)] mt-1">Define desde qué día se calcula la semana en Analytics.</p>
+            </div>
+            )}
+            {posOn && (
+            <div>
+              <label className="label" htmlFor="cashier-discount-max">Descuento máximo que puede dar un cajero (%)</label>
+              <input id="cashier-discount-max" data-testid="cashier-discount-max" type="number" inputMode="numeric" min={0} max={100} step={1}
+                value={form.cashierDiscountMaxPercent} onChange={e => setForm(f => ({ ...f, cashierDiscountMaxPercent: e.target.value }))} className="input" />
+              <p className="text-xs text-[var(--color-text)] mt-1">De 0 a 100. Administradores y gerentes no tienen límite.</p>
             </div>
             )}
           </div>

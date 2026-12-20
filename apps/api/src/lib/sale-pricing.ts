@@ -23,7 +23,7 @@
  */
 
 import { db } from '@storehub/db'
-import { MAX_LINE_QUANTITY, MAX_SALE_UNITS } from '@storehub/schemas'
+import { MAX_LINE_QUANTITY, MAX_SALE_UNITS, DEFAULT_CASHIER_DISCOUNT_MAX_PERCENT, maxDiscountCents, formatMoney } from '@storehub/schemas'
 import { loadActiveCampaigns } from './campaign-loader.js'
 import { calculateCampaigns } from './campaigns.js'
 
@@ -240,7 +240,8 @@ export async function applyActiveCampaigns(args: {
 export type ManualDiscountOutcome =
   | 'none' // nothing requested (0, missing, or less than one cent)
   | 'applied' // honored as requested
-  | 'clamped' // honored, but cut down so the total of the items never goes below zero
+  | 'clamped' // honored, but cut down (see clampedBy)
+  | 'over_limit' // above the cashier's percentage limit and the caller asked to refuse: nothing is applied
   | 'denied' // requested by a user without sales.discount: nothing is applied
   | 'invalid' // negative, NaN, Infinity or not a number: nothing is applied
 
@@ -250,29 +251,76 @@ export interface ManualDiscountResult {
   /** What the browser asked for, as a number (NaN when it was not one). For the audit log. */
   requested: number
   outcome: ManualDiscountOutcome
+  /** Why a 'clamped' amount was cut: the percentage limit, or the total of the sale. null otherwise. */
+  clampedBy: 'limit' | 'total' | null
+  /** The percentage limit in force (whole percent), null when the user has none. */
+  limitPercent: number | null
+  /** What that limit allows on THIS sale, in pesos; null when there is no limit. */
+  limitAmount: number | null
+  /** Applied amount as a percent of the base (items total after campaigns and prizes), two decimals; 0 when the base is 0. */
+  percent: number
 }
 
 /**
- * Manual (cashier-typed) discount: the ONE place that decides how much of it is honored (SEC-024, owner decision D-3).
- * Pure on purpose, so POST /api/admin/sales and Point's register-sale share it. The caller decides what to do with the
- * outcome: the counter sale answers 403 on 'denied'; Point, where the money was already collected, registers the
- * sale anyway with amount 0 and audits it.
+ * Manual (cashier-typed) discount: the ONE place that decides how much of it is honored (SEC-024, owner decision D-3,
+ * plus the cashier percentage limit). Pure on purpose, so POST /api/admin/sales and Point's register-sale share it.
+ * The caller decides what to do with the outcome: the counter sale answers 403 on 'denied' and 'over_limit'; Point,
+ * where the money was already collected, never refuses (overLimit: 'clamp') and registers the sale anyway.
  *  - without sales.discount (allowed = false) nothing is honored;
  *  - the amount is never negative and never above `maxAmount`, which the caller computes AFTER campaigns and loyalty
  *    prizes (items total - campaign discount - prize discount), so the sale total can never go below zero;
+ *  - `maxPercent` (whole percent 0..100, null/undefined = no limit) caps the amount at that percent of `maxAmount`,
+ *    the same base. It is computed in integer cents and ROUNDED DOWN (maxDiscountCents in @storehub/schemas, shared
+ *    with the POS screen). Above it: overLimit 'refuse' gives outcome 'over_limit' with nothing applied, overLimit
+ *    'clamp' (default) cuts the amount down to the limit (outcome 'clamped', clampedBy 'limit');
  *  - cents are compared as integers, so 0.1 + 0.2 style float noise cannot push the total below zero.
  */
-export function resolveManualDiscount(args: { requested: unknown; maxAmount: number; allowed: boolean }): ManualDiscountResult {
+export function resolveManualDiscount(args: {
+  requested: unknown
+  maxAmount: number
+  allowed: boolean
+  maxPercent?: number | null
+  overLimit?: 'refuse' | 'clamp'
+}): ManualDiscountResult {
   const requested = typeof args.requested === 'number' ? args.requested : Number(args.requested ?? 0)
-  if (!Number.isFinite(requested) || requested < 0) {
-    return { amount: 0, requested, outcome: 'invalid' }
-  }
-  const requestedCents = Math.round(requested * 100)
-  if (requestedCents === 0) return { amount: 0, requested, outcome: 'none' }
-  if (!args.allowed) return { amount: 0, requested, outcome: 'denied' }
   const maxCents = Math.max(Math.round((Number.isFinite(args.maxAmount) ? args.maxAmount : 0) * 100), 0)
-  const cents = Math.min(requestedCents, maxCents)
-  return { amount: cents / 100, requested, outcome: cents < requestedCents ? 'clamped' : 'applied' }
+  const limitPercent = args.maxPercent === null || args.maxPercent === undefined ? null : args.maxPercent
+  const limitCents = limitPercent === null ? null : maxDiscountCents(maxCents, limitPercent)
+  const base = {
+    requested, limitPercent, limitAmount: limitCents === null ? null : limitCents / 100,
+  }
+  const result = (amountCents: number, outcome: ManualDiscountOutcome, clampedBy: 'limit' | 'total' | null): ManualDiscountResult => ({
+    ...base, amount: amountCents / 100, outcome, clampedBy,
+    percent: maxCents > 0 ? Math.round((amountCents * 10000) / maxCents) / 100 : 0,
+  })
+  if (!Number.isFinite(requested) || requested < 0) return result(0, 'invalid', null)
+  const requestedCents = Math.round(requested * 100)
+  if (requestedCents === 0) return result(0, 'none', null)
+  if (!args.allowed) return result(0, 'denied', null)
+  // The limit only matters when it is tighter than the total of the sale itself.
+  const effectiveMax = limitCents === null ? maxCents : Math.min(maxCents, limitCents)
+  if (requestedCents <= effectiveMax) return result(requestedCents, 'applied', null)
+  const byLimit = effectiveMax < maxCents
+  if (byLimit && args.overLimit === 'refuse') return result(0, 'over_limit', null)
+  return result(effectiveMax, 'clamped', byLimit ? 'limit' : 'total')
+}
+
+/**
+ * The percentage limit that applies to a user, or null when none does. Users who can change prices
+ * (`sales.override_price`: administrador, gerente) have no percentage limit, only the cap of the total. Everybody else
+ * with `sales.discount` (cashiers) gets the store setting `config.cashierDiscountMaxPercent`, 100 when the store never
+ * set it (or the stored value is not a whole number from 0 to 100: it can only come from outside a validated save).
+ */
+export function discountLimitFor(config: unknown, permissions: readonly string[]): number | null {
+  if (permissions.includes('sales.override_price')) return null
+  const v = (config && typeof config === 'object' ? (config as Record<string, unknown>).cashierDiscountMaxPercent : undefined)
+  return typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 100 ? v : DEFAULT_CASHIER_DISCOUNT_MAX_PERCENT
 }
 
 export const MANUAL_DISCOUNT_DENIED = 'No tienes permiso para aplicar descuentos. Pídele a un encargado que lo haga.'
+
+/** Counter-sale refusal when the discount is above the cashier's limit. `limitAmount` is what the limit allows on this sale. */
+export function manualDiscountOverLimitMessage(limitPercent: number, limitAmount: number): string {
+  if (limitPercent <= 0) return 'En esta tienda los cajeros no pueden dar descuentos. Pídele a un encargado que lo haga.'
+  return `Puedes dar hasta ${limitPercent} % de descuento en esta venta (${formatMoney(Math.round(limitAmount * 100))}). Pídele a un encargado un descuento mayor.`
+}

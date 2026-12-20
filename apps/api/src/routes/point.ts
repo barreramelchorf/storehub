@@ -7,7 +7,7 @@ import { requirePermission } from '../middleware/permissions.js'
 import crypto from 'crypto'
 import { pointMockEnabled, createMockOrder, getMockOrder, resolveMockOrder, cancelMockOrder } from '../lib/point-mock.js'
 import { verifyPointOrder } from '../lib/point-orders.js'
-import { priceSaleItems, applyActiveCampaigns, checkSaleQuantities, resolveManualDiscount } from '../lib/sale-pricing.js'
+import { priceSaleItems, applyActiveCampaigns, checkSaleQuantities, resolveManualDiscount, discountLimitFor } from '../lib/sale-pricing.js'
 import { POINT_ORDER_ID_PATTERN, MAX_LINE_QUANTITY } from '@storehub/schemas'
 import { parseSaleCards, applyRewardUnits, verifyScanReceipt } from '../lib/loyalty/pos-logic.js'
 import { linkSaleCards, claimPrizeProof } from '../lib/loyalty/pos.js'
@@ -359,6 +359,9 @@ export async function pointRoutes(app: FastifyInstance) {
       requested: discount,
       maxAmount: itemsTotal - campaignDiscount - rewardDiscount,
       allowed: request.user.permissions.includes('sales.discount'),
+      // The cashier's percentage limit: the order is already paid, so a bigger discount is cut down to it, never refused.
+      maxPercent: discountLimitFor(request.tenant.config, request.user.permissions),
+      overLimit: 'clamp',
     })
     const manualDiscount = manual.amount
     const totalDiscount = Math.round((manualDiscount + campaignDiscount + rewardDiscount) * 100) / 100
@@ -438,8 +441,19 @@ export async function pointRoutes(app: FastifyInstance) {
         await db.insert(auditLog).values({
           tenantId, userId: effectiveUserId, eventType: 'manual_discount', entityType: 'sale', entityId: sale.id,
           payload: {
-            requested: manual.requested, applied: manualDiscount, clamped: manual.outcome === 'clamped',
+            requested: manual.requested, applied: manualDiscount, clamped: manual.outcome === 'clamped', clampedBy: manual.clampedBy,
+            percent: manual.percent, limitPercent: manual.limitPercent, limitAmount: manual.limitAmount,
             itemsTotal, campaignDiscount, rewardDiscount, appliedBy: request.user.id, saleUserId: effectiveUserId, orderId,
+          },
+        })
+      }
+      // A limit of 0 % cuts the whole discount: nothing is applied, so there is no manual_discount row; leave one that says why.
+      if (manual.clampedBy === 'limit' && manualDiscount === 0) {
+        await db.insert(auditLog).values({
+          tenantId, userId: request.user.id, eventType: 'point_discount_ignored', entityType: 'sale', entityId: sale.id,
+          payload: {
+            orderId, requested: manual.requested, applied: 0, reason: 'over_cashier_limit', requestedBy: request.user.id,
+            percent: 0, limitPercent: manual.limitPercent, limitAmount: manual.limitAmount, clamped: true, clampedBy: manual.clampedBy,
           },
         })
       }
@@ -472,6 +486,7 @@ export async function pointRoutes(app: FastifyInstance) {
             browserTip: posTip, itemsTotal, campaignDiscount, rewardDiscount, manualDiscount,
             causes: [
               ...(manual.outcome === 'denied' || manual.outcome === 'invalid' ? ['discount_ignored'] : []),
+              ...(manual.clampedBy === 'limit' ? ['discount_over_cashier_limit'] : []),
               ...(requestedPrizes > appliedPrizes ? ['prize_ignored'] : []),
             ],
           },

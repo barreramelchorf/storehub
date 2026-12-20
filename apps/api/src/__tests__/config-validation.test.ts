@@ -99,6 +99,27 @@ describe('parseConfigUpdate', () => {
     expect((r.sections.social as any).facebook).toBeUndefined()
     expect(r.notes.join()).toContain('cleared stored value social.facebook')
   })
+  it('descuento máximo del cajero: entero de 0 a 100; cualquier otra cosa se rechaza con mensaje claro', () => {
+    for (const ok of [0, 1, 20, 100]) {
+      const r = parseConfigUpdate({ ...form, cashierDiscountMaxPercent: ok }, stored)
+      expect(r.ok, String(ok)).toBe(true)
+      if (r.ok) expect(r.cashierDiscountMaxPercent).toBe(ok)
+    }
+    for (const bad of [-1, 101, 2.5, 'x', '20', null, Number.NaN, [], {}, true]) {
+      const r = parseConfigUpdate({ ...form, cashierDiscountMaxPercent: bad }, stored)
+      expect(r.ok, JSON.stringify(bad)).toBe(false)
+      if (!r.ok) expect(r.error).toBe('El descuento máximo del cajero debe ser un número entero de 0 a 100.')
+    }
+  })
+  it('sin el campo (página vieja): no se toca el valor guardado', () => {
+    const r = parseConfigUpdate({ ...form }, { ...stored, cashierDiscountMaxPercent: 20 })
+    expect(r.ok && r.cashierDiscountMaxPercent).toBeFalsy()
+  })
+  it('una tienda nueva puede traerlo desde la plataforma y se valida igual', () => {
+    const ok = parseNewTenantConfig({ cashierDiscountMaxPercent: 30 })
+    expect(ok.ok && ok.config.cashierDiscountMaxPercent).toBe(30)
+    expect(parseNewTenantConfig({ cashierDiscountMaxPercent: 101 }).ok).toBe(false)
+  })
   it('no pierde lo que el formulario no edita (merge sobre lo guardado)', () => {
     const r = parseConfigUpdate({ meta: { title: 'Nuevo' } }, stored)
     expect(r.ok && Object.keys(r.sections)).toEqual(['meta'])

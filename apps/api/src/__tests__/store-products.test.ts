@@ -19,7 +19,7 @@ describe('defaultRolesFor', () => {
   const names = (pos: boolean) => defaultRolesFor(pos).map((r) => r.name)
   it('POS stores get the original five roles with the original permissions', () => {
     expect(names(true)).toEqual(['administrador', 'gerente', 'cajero', 'almacenista', 'cajero_almacenista'])
-    expect(defaultRolesFor(true).find((r) => r.name === 'cajero')!.permissions).toEqual(['sales.create', 'sales.delete', 'loyalty.scan'])
+    expect(defaultRolesFor(true).find((r) => r.name === 'cajero')!.permissions).toEqual(['sales.create', 'sales.delete', 'sales.discount', 'loyalty.scan'])
     expect(defaultRolesFor(true).find((r) => r.name === 'administrador')!.permissions).toHaveLength(17)
   })
   it('Loyalty-only stores keep the cashier name, with only loyalty.scan, and no sales/inventory/analytics/cash permission anywhere', () => {

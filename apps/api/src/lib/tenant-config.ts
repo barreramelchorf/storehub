@@ -131,14 +131,14 @@ export function mergePaymentsConfig(current: unknown, incoming: unknown): Obj | 
 
 const SECTIONS = ['branding', 'contact', 'social', 'meta'] as const
 /** Keys of `config` that Configuración knows. Anything else sent is dropped (and logged), never stored. */
-const KNOWN_TOP_LEVEL = new Set<string>([...SECTIONS, 'weekStart', 'modules', 'payments'])
+const KNOWN_TOP_LEVEL = new Set<string>([...SECTIONS, 'weekStart', 'cashierDiscountMaxPercent', 'modules', 'payments'])
 const sectionKeys = (section: string): Set<string> => {
   const shape = (tenantConfigSchema.shape as Record<string, any>)[section]?.unwrap?.().shape ?? {}
   return new Set([...Object.keys(shape), ...(section === 'branding' ? ['logoUrl'] : [])])
 }
 
 export type ConfigUpdate =
-  | { ok: true; sections: Record<string, Obj>; weekStart?: number; modules: Obj; notes: string[] }
+  | { ok: true; sections: Record<string, Obj>; weekStart?: number; cashierDiscountMaxPercent?: number; modules: Obj; notes: string[] }
   | { ok: false; error: string }
 
 const sameValue = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
@@ -184,6 +184,7 @@ export function parseConfigUpdate(incoming: unknown, stored: unknown): ConfigUpd
     input[section] = copy
   }
   if ('weekStart' in inc) input.weekStart = inc.weekStart
+  if ('cashierDiscountMaxPercent' in inc) input.cashierDiscountMaxPercent = inc.cashierDiscountMaxPercent
 
   let parsed: any
   for (let attempt = 0; attempt < 40; attempt++) {
@@ -215,7 +216,7 @@ export function parseConfigUpdate(incoming: unknown, stored: unknown): ConfigUpd
     for (const [k, v] of Object.entries(parsed[section] ?? {})) { if (v === undefined) delete merged[k]; else merged[k] = v }
     sections[section] = merged
   }
-  return { ok: true, sections, ...(parsed.weekStart !== undefined ? { weekStart: parsed.weekStart } : {}), modules: asObj(inc.modules), notes }
+  return { ok: true, sections, ...(parsed.weekStart !== undefined ? { weekStart: parsed.weekStart } : {}), ...(parsed.cashierDiscountMaxPercent !== undefined ? { cashierDiscountMaxPercent: parsed.cashierDiscountMaxPercent } : {}), modules: asObj(inc.modules), notes }
 }
 
 /**
@@ -233,5 +234,5 @@ export function parseNewTenantConfig(incoming: unknown): { ok: true; config: Obj
     if (typeof v === 'boolean' && ([...PLAN_MODULES, ...STORE_CONTROLLED_MODULES] as string[]).includes(k)) modules[k] = v
   }
   const payments = mergePaymentsConfig(undefined, inc.payments)
-  return { ok: true, config: { ...r.sections, ...(r.weekStart !== undefined ? { weekStart: r.weekStart } : {}), modules, ...(payments ? { payments } : {}) }, notes: r.notes }
+  return { ok: true, config: { ...r.sections, ...(r.weekStart !== undefined ? { weekStart: r.weekStart } : {}), ...(r.cashierDiscountMaxPercent !== undefined ? { cashierDiscountMaxPercent: r.cashierDiscountMaxPercent } : {}), modules, ...(payments ? { payments } : {}) }, notes: r.notes }
 }
