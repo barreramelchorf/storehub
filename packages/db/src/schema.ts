@@ -40,6 +40,8 @@ export const users = pgTable('users', {
   createdAt: timestamp('created_at').notNull().defaultNow(),
 }, (t) => [
   unique('users_tenant_email_unique').on(t.tenantId, t.email),
+  // Username unique per store, case-insensitive (migration 0046). NULL usernames are not indexed.
+  uniqueIndex('users_tenant_username_lower_unique').on(t.tenantId, sql`lower(${t.username})`).where(sql`${t.username} IS NOT NULL`),
   index('users_tenant_idx').on(t.tenantId),
 ])
 

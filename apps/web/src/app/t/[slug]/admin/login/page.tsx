@@ -29,7 +29,7 @@ export default function LoginPage() {
         body: JSON.stringify({ ...(isEmail ? { email: identifier } : { username: identifier }), password }),
       })
       const data = await res.json()
-      if (!res.ok) throw new Error(data.error ?? 'Login failed')
+      if (!res.ok) throw new Error(data.error ?? 'No se pudo iniciar sesión. Intenta de nuevo.')
       setToken(data.accessToken)
       const isCustomDomain = !window.location.pathname.startsWith('/t/')
       const base = isCustomDomain ? '/admin' : `/t/${slug}/admin`

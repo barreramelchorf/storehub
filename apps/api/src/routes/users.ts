@@ -1,11 +1,24 @@
 import type { FastifyInstance } from 'fastify'
 import { db, users, roles, auditLog } from '@storehub/db'
-import { eq, and } from 'drizzle-orm'
+import { eq, and, ne, sql } from 'drizzle-orm'
 import bcrypt from 'bcryptjs'
-import { passwordSchema } from '@storehub/schemas'
+import { passwordSchema, normalizeUsername, usernameProblem, USERNAME_TAKEN_TEXT } from '@storehub/schemas'
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission } from '../middleware/permissions.js'
+import { isUsernameTakenError } from '../lib/username-errors.js'
 import { sendWelcomeEmail, sendPasswordChangedEmail } from '../lib/email.js'
+
+/** True when another user of the same store already has this username (case-insensitive). */
+async function usernameTaken(tenantId: string, username: string, exceptUserId?: string): Promise<boolean> {
+  const rows = await db.select({ id: users.id }).from(users)
+    .where(and(
+      eq(users.tenantId, tenantId),
+      sql`lower(${users.username}) = lower(${username})`,
+      ...(exceptUserId ? [ne(users.id, exceptUserId)] : []),
+    ))
+    .limit(1)
+  return rows.length > 0
+}
 
 export async function userRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate)
@@ -36,14 +49,28 @@ export async function userRoutes(app: FastifyInstance) {
   })
 
   app.post('/api/admin/users', { preHandler: requirePermission('users.manage') }, async (request, reply) => {
-    const { email, username, password, roleId } = request.body as any
+    const { email, username: rawUsername, password, roleId } = request.body as any
     if (!email || !password || !roleId) return reply.code(400).send({ error: 'email, password, roleId required' })
+
+    if (rawUsername != null && typeof rawUsername !== 'string') return reply.code(400).send({ error: 'Usuario no válido.' })
+    const username = normalizeUsername(rawUsername)
+    if (username) {
+      const problem = usernameProblem(username)
+      if (problem) return reply.code(400).send({ error: problem })
+      if (await usernameTaken(request.tenant.id, username)) return reply.code(409).send({ error: USERNAME_TAKEN_TEXT })
+    }
 
     const passwordResult = passwordSchema.safeParse(password)
     if (!passwordResult.success) return reply.code(400).send({ error: passwordResult.error.errors[0].message })
 
     const passwordHash = await bcrypt.hash(password, 10)
-    const [user] = await db.insert(users).values({ tenantId: request.tenant.id, email, username: username || null, passwordHash, roleId, mustChangePassword: true }).returning()
+    let user
+    try {
+      ;[user] = await db.insert(users).values({ tenantId: request.tenant.id, email, username, passwordHash, roleId, mustChangePassword: true }).returning()
+    } catch (err) {
+      if (isUsernameTakenError(err)) return reply.code(409).send({ error: USERNAME_TAKEN_TEXT })
+      throw err
+    }
 
     // Send welcome email (non-blocking)
     const tenantName = request.tenant.name
@@ -68,10 +95,28 @@ export async function userRoutes(app: FastifyInstance) {
 
   app.put('/api/admin/users/:id', { preHandler: requirePermission('users.manage') }, async (request, reply) => {
     const { id } = request.params as { id: string }
-    const { email, username, password, roleId, mustChangePassword } = request.body as any
+    const { email, username: rawUsername, password, roleId, mustChangePassword } = request.body as any
     const updates: any = {}
     if (email) updates.email = email
-    if (username !== undefined) updates.username = username || null
+    if (rawUsername !== undefined) {
+      if (rawUsername !== null && typeof rawUsername !== 'string') return reply.code(400).send({ error: 'Usuario no válido.' })
+      const username = normalizeUsername(rawUsername)
+      if (username) {
+        // An existing account that does not meet today's rules keeps working: the rules apply only when the username
+        // actually changes (the edit form sends the current one back unchanged).
+        const current = await db.query.users.findFirst({
+          where: (u, { eq, and }) => and(eq(u.id, id), eq(u.tenantId, request.tenant.id)),
+          columns: { username: true },
+        })
+        if (!current) return reply.code(404).send({ error: 'User not found' })
+        if (current.username !== username) {
+          const problem = usernameProblem(username)
+          if (problem) return reply.code(400).send({ error: problem })
+          if (await usernameTaken(request.tenant.id, username, id)) return reply.code(409).send({ error: USERNAME_TAKEN_TEXT })
+        }
+      }
+      updates.username = username
+    }
     if (roleId) updates.roleId = roleId
     if (mustChangePassword !== undefined) updates.mustChangePassword = mustChangePassword
     if (password) {
@@ -80,7 +125,13 @@ export async function userRoutes(app: FastifyInstance) {
       updates.passwordHash = await bcrypt.hash(password, 10)
     }
 
-    const [updated] = await db.update(users).set(updates).where(and(eq(users.id, id), eq(users.tenantId, request.tenant.id))).returning()
+    let updated
+    try {
+      ;[updated] = await db.update(users).set(updates).where(and(eq(users.id, id), eq(users.tenantId, request.tenant.id))).returning()
+    } catch (err) {
+      if (isUsernameTakenError(err)) return reply.code(409).send({ error: USERNAME_TAKEN_TEXT })
+      throw err
+    }
     if (!updated) return reply.code(404).send({ error: 'User not found' })
 
     // Notify user if their password was changed

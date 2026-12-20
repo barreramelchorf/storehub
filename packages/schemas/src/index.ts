@@ -1,3 +1,4 @@
+export * from './username'
 export * from './loyalty-stamps'
 export * from './stamp-icons'
 export * from './loyalty-notifications'

@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify'
 import { db, users, roles } from '@storehub/db'
-import { eq } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import bcrypt from 'bcryptjs'
 import { loginSchema, passwordSchema } from '@storehub/schemas'
 import { signTokens, verifyToken } from '../plugins/jwt.js'
@@ -18,7 +18,11 @@ export async function authRoutes(app: FastifyInstance) {
     config: { rateLimit: { ...LOGIN_LIMIT, hook: 'preHandler' as const, keyGenerator: loginRateLimitKey } },
   }, async (request, reply) => {
     const { email, password, username } = request.body as { email?: string; password: string; username?: string }
-    if (!password || (!email && !username)) return reply.code(400).send({ error: 'Email/username and password required' })
+    if (typeof password !== 'string' || !password
+      || (email !== undefined && typeof email !== 'string') || (username !== undefined && typeof username !== 'string')
+      || (!email && !username)) {
+      return reply.code(400).send({ error: 'Escribe tu usuario o correo y tu contraseña.' })
+    }
 
     const tenantId = request.tenant.id
 
@@ -26,13 +30,14 @@ export async function authRoutes(app: FastifyInstance) {
       where: (u, { eq, and, or }) => and(
         eq(u.tenantId, tenantId),
         eq(u.active, true),
-        email ? eq(u.email, email) : eq(u.username, username!),
+        // Email: exact match, as always. Username: case-insensitive, like the unique index (tenant_id, lower(username)).
+        email ? eq(u.email, email) : sql`lower(${u.username}) = lower(${username!})`,
       ),
       with: { role: { columns: { permissions: true } } },
     })
 
     if (!user || !await bcrypt.compare(password, user.passwordHash)) {
-      return reply.code(401).send({ error: 'Invalid credentials' })
+      return reply.code(401).send({ error: 'Usuario o contraseña incorrectos' })
     }
 
     const permissions = (user as any).role.permissions as string[]
