@@ -1,10 +1,62 @@
 # Avisos por ubicación en los pases de Lealtad — investigación y propuesta
 
-Estado: **propuesta, nada implementado** (2026-12). Autor: Kiro 4 (investigación y diseño). Rama `docs/loyalty-geo-notices`.
+Estado: **implementado en la rama `feat/loyalty-geo-notices`, sin desplegar** (2026-12). Investigación y diseño: Kiro 4. Implementación: Kiro 5 (sección 0). Las secciones 1 a 13 son la propuesta original; donde difieren de la sección 0, manda la sección 0.
 Pregunta de Fernando: otros programas avisan al cliente cuando pasa cerca del local. ¿Se puede en nuestros pases y para qué tipos sirve?
 
 Marcas: **[V]** verificado en una fuente citada. **[I]** inferido (de código, de varias fuentes o de lógica). **[?]** no pude verificarlo.
 Alcance: solo **Lealtad sin POS**. Nada de esto depende de `pos*.ts` ni de `pos-loyalty.ts`.
+
+## 0. Implementación (Kiro 5)
+
+Marcas: **[V]** verificado con prueba o ejecución en Docker. **[NV]** no verificado.
+
+### 0.1 Qué se hizo
+- **Datos, sin migración.** `loyalty_programs.notifications.nearby = { enabled, message, location }`. El programa manda `enabled` y `message`; `location = {lat, lng, confirmedAt, address}` solo lo escribe `PUT /api/admin/loyalty/location` (`loyalty.manage`), que lo copia a todos los programas de la tienda con un solo `UPDATE` con `jsonb_set` (no pisa lo demás). El servidor conserva el punto cuando se guarda un programa; un formulario viejo o manipulado no lo mueve ni lo borra.
+- **Cambio respecto a la propuesta (§7): el punto NO va en `tenants.config`.** `PUT /api/admin/settings` reemplaza `config` completo con los campos de su formulario (hoy manda branding, contact, social, meta, weekStart, modules, payments), así que cualquier clave nueva se borraría al guardar Configuración. Costo: el punto está repetido en cada programa de la tienda (un programa nuevo lo hereda, apagado). No se tocaron `settings.ts` ni la página de Configuración.
+- **Pase.** `pass-builder.ts` calcula `PassData.nearby` con `nearbyForPass` (`packages/schemas/src/loyalty-nearby.ts`, funciones puras). Apple: `locations` con `relevantText` (sin `maxDistance`). Google: `merchantLocations` en el objeto; si el programa tiene punto pero la tarjeta no es elegible o está apagado, manda `null` para limpiar (como ya hace con `messages: null`). Programa sin punto: el PATCH es idéntico al de antes (el campo ni se envía). En la creación del objeto nunca se manda `null`.
+- **Elegibilidad:** sellos (tarjeta activa, incluso con 0 sellos), descuento no vencido, cupón con usos y no vencido, cashback con saldo > 0 y sin vencer. Regalo: nunca (el servidor rechaza encenderlo). Bloqueada/anulada: nunca. **Demo:** `isDemoTenant(tenant)` (slug o `config.demo`), `demoExpiresAt` o tarjeta redactada: sin ubicación, decidido en `buildPassData`, no por configuración.
+- **Texto:** máx. 60 caracteres. Variables permitidas por tipo: sellos `{faltan} {progreso} {premio}`, cupón `{cupon} {usos} {vence}`, descuento `{descuento} {vence}`, cashback ninguna. Se quitaron `{nombre}` (se lee en pantalla bloqueada), `{negocio}` (Apple) y los importes (el saldo cambia sin reemisión). Se renderiza con `renderNotification`; si el texto queda vacío, usa una variable que esa tarjeta no puede llenar, o pasa de 60, se usa el texto por omisión del tipo (§5 de la propuesta, con "Te falta 1 sello" y "Tienes un premio por canjear").
+- **Reemisión:** se reutiliza `pushDispatcher.refreshProgram` (job `loyalty-program-refresh` → `refreshProgramCards`). Se dispara al encender, apagar, cambiar el texto (con el aviso encendido), y al guardar un punto nuevo (solo los programas encendidos).
+- **Interfaz:** Lealtad › Programa › Editar, sección «Cerca del local» (`NearbyUi.tsx`): bloque «Ubicación del local» (botón «Estoy en mi local», latitud y longitud editables, enlace al mapa, confirmación con `useConfirmDialog`, aviso si cambió la dirección de Configuración) e interruptor + texto del programa con vista previa. No se usó librería de mapas (sin dependencias nuevas).
+- **Transparencia:** `NEARBY_PRIVACY_NOTE` se muestra en la página pública de registro (`/t/<slug>/loyalty`) solo con el aviso encendido (`GET /api/public/loyalty/enroll` devuelve `nearbyEnabled`) y como ayuda en el panel. **PENDIENTE DE REVISIÓN LEGAL antes de encenderlo en producción** (marcado en el código).
+- **Script operativo nuevo:** `apps/api/src/scripts/reissue-card.ts <cardId>` reemite una sola tarjeta con el mismo `sendCardUpdate` (para el paso 1 del plan de staging).
+
+### 0.2 Cuántas actualizaciones dispara y en cuánto tiempo
+Una por tarjeta activa «alcanzable» del programa (`reachableSql`), en lotes de 10 por segundo (`LOYALTY_PUSH_RATE_MAX/MS`). Cada tarjeta: 1 push APNs por iPhone registrado y 1 PATCH a Google si Android no está descartado. Xalli, ~320 tarjetas: ≥ 32 s de espera entre lotes más el tiempo de cada firma; del orden de 1 a 2 minutos [NV en producción, estimación]. Cuántos dispositivos Apple hay por tarjeta no se consultó.
+
+### 0.3 Reemisión silenciosa
+- [V] `nearby-silent-reissue.test.ts`: arma el pase real (filas simuladas → `buildPassData` → `buildApplePass` firmado con certificado de prueba) apagado y encendido. `pass.json` es idéntico salvo `locations`; los campos con `changeMessage` (`offer`, `notice`) tienen el mismo valor; apagado equivale exactamente al pase de antes de la función. Cambiar texto o punto tampoco toca campos.
+- [V] El mismo caso en `loyalty-nearby.e2e.test.ts` con filas escritas por la API real en Postgres.
+- [V] Google: el objeto solo gana `merchantLocations`; sin `messages` ni `notifyPreference` nuevos. `updateGoogleObject` solo notifica con una oferta de campaña (`notify`), que una reemisión no trae.
+- [NV] Que un iPhone real no muestre nada al recibir el pase con `locations` nuevas. Es el objetivo del plan de staging.
+
+### 0.4 Lo que no cubre
+- Un cupón o descuento que **vence por fecha** sin que nadie reemita: el pase sigue llevando `locations`. Apple y Google lo mueven a vencidos por sí solos; si el teléfono lo sigue sugiriendo es [NV] (§8.6).
+- Un saldo de cashback que vence por fecha: el trabajo `expiring`/vencimiento reemite al vencerlo (existente); no se verificó que el pase pierda la ubicación en ese caso [NV].
+- Google: que `merchantLocations: null` limpie el arreglo, y que Nearby llegue de verdad [NV].
+- Apple y Google reales no están en Docker Compose (sin certificados): lo verificado es el contenido del pase, no su entrega.
+
+### 0.5 Plan de prueba en staging (lo ejecutan Fernando y Kiro integrador)
+Requisitos: iPhone real con una tarjeta de staging instalada, un programa de staging con pocas tarjetas, el tag/imagen con esta rama en staging. Nunca en producción.
+1. **Preparar.** Anota el `cardId` de la tarjeta del iPhone y cuántas tarjetas alcanzables tiene el programa. Si el programa tiene tarjetas de otras personas, usa un programa de prueba solo con las tuyas. Respaldo previo (`pg_dump`) según la práctica habitual.
+2. **Guardar el punto sin encender nada.** En Lealtad › Programa › Editar › «Cerca del local»: en el celular, estando donde quieras la prueba, «Estoy en mi local» → Guardar ubicación. El punto se copia a **todos** los programas de la tienda de staging. Esto **no** reemite nada mientras ningún programa tenga el aviso encendido. Comprobar en la base: `notifications->'nearby'->'location'` presente.
+3. **Una sola tarjeta primero.** Encender el aviso reemite **todas** las tarjetas alcanzables del programa (no hay reemisión de una sola tarjeta por la interfaz), así que el aislamiento se hace con el programa: usa un programa de staging en el que solo tu tarjeta sea alcanzable (programa de prueba nuevo con solo tu tarjeta; en staging, `loyaltyMultiProgram` si ya hay otro del mismo tipo). Antes de encender, cuenta las tarjetas con `select count(*) from loyalty_cards where program_id = '<id>' and status = 'active'`.
+   - Enciende el aviso (interruptor + Guardar). Con el iPhone **bloqueado, con sonido** y la tarjeta en Wallet, espera 2 minutos. **Esperado: ninguna notificación, sonido ni vibración.** Abre la tarjeta: sellos, «Oferta» y «Último aviso» sin cambio.
+   - Para repetir la reemisión de esa tarjeta sin tocar el programa (p. ej. tras cambiar el texto en la base o para probar el caso Android): `kubectl exec -n storehub-staging deploy/<api> -- sh -c 'cd /app/apps/api && npx tsx src/scripts/reissue-card.ts <cardId>'`.
+   - Si suena o muestra algo: apagar de inmediato (paso 7) y no seguir.
+4. **Programa completo.** Solo si el paso 3 fue silencioso: enciende en el programa de staging con más tarjetas. Mira los logs del worker (`loyalty program refreshed`) y que ningún dispositivo reciba aviso.
+5. **Sugerencia en pantalla de bloqueo (iPhone).** Ajustes › Privacidad › Localización › Wallet = «Al usar la app» y, en la tarjeta, «Sugerir en pantalla de bloqueo» activo. Acércate al punto (o fíjalo en tu ubicación actual con «Estoy en mi local»). Esperado: la tarjeta aparece sugerida con el texto, sin sonido. Anota distancia aproximada, tiempo y si repite. Prueba también: apagar «Sugerir en pantalla de bloqueo» (debe dejar de aparecer), una tarjeta anulada (no debe aparecer) y, si hay, un cupón vencido.
+6. **Android.** Tarjeta guardada en Google Wallet con notificaciones de Wallet activas y ubicación precisa «siempre» para Google Wallet. Mismo punto. Esperado: notificación de Google Nearby con el texto de Google (puede no llegar: hay reportes). Comprueba además que apagar el aviso y reemitir la limpia (`merchantLocations: null`); si Google responde error en el PATCH, mira los logs `[google-wallet] PATCH objeto falló`.
+7. **Apagar y revertir.** Desmarcar «Mostrar la tarjeta…» y Guardar: reemite todas las tarjetas sin `locations` (Apple) y con `merchantLocations: null` (Google). Quitar el punto no está en la interfaz; el aviso apagado ya no lo usa. Revertir completo: desplegar la versión anterior no borra los datos (el campo extra de `notifications` lo ignora cualquier versión previa) y los pases ya emitidos con ubicación se limpian apagando antes de bajar la versión.
+
+### 0.6 Pruebas corridas
+- API: `tsc` sin errores; `vitest` 723 pruebas antes de esta función, más las nuevas (`nearby-logic`, `nearby-silent-reissue`); ver el resultado final en la entrega.
+- e2e en Docker (imagen de producción de API y worker): `loyalty-nearby.e2e.test.ts` 13/13 (permisos, validación, guardado, reemisión encolada, pase real). Suite completa: todo pasó salvo lo que falló por el entorno local: el límite de inicios de sesión por IP (se reinicia la API) y los archivos que leen Redis con `E2E_REDIS_URL` (puerto 44141).
+- Navegador (`scripts/browser-loyalty-nearby.mjs`, web de producción): 11/11 en 1280 px y 390 px. `browser-mobile-audit.mjs`: todas las rutas a 360 px sin problemas; el paso «Carrito en computadora» no encontró productos en el POS local (no toca Lealtad; no investigado) [NV].
+
+### 0.7 Fase 2 (no implementado)
+- **Cliente que vive o trabaja junto al local** (§8.3 c): quitar `locations` a tarjetas con visita reciente y reponerlas después. Requiere reemisión programada por tarjeta. Observar quejas primero.
+- Varias sucursales (hasta 10 puntos por pase), mapa para arrastrar el punto, geocodificación como sugerencia, quitar el punto desde la interfaz, reemisión al vencer cupón/descuento por fecha, tarjeta de regalo opcional.
 
 ---
 
