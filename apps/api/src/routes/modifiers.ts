@@ -1,8 +1,19 @@
 import type { FastifyInstance } from 'fastify'
 import { db, modifierGroups, modifierOptions, productModifierGroups, categoryModifierGroups } from '@storehub/db'
-import { eq, and } from 'drizzle-orm'
+import { eq, and, inArray } from 'drizzle-orm'
 import { authenticate } from '../middleware/auth.js'
-import { requirePermission } from '../middleware/permissions.js'
+import { requirePermission, requireAnyPermission } from '../middleware/permissions.js'
+import { allOwned, owns, isUuid } from '../lib/owned-ids.js'
+
+// Options have no tenant column: they belong to a store through their group. Every write on an option is scoped to the
+// groups of the caller's store (SEC AI-2: a foreign option id used to be updated or deleted by id alone).
+const groupsOf = (tenantId: string) => db.select({ id: modifierGroups.id }).from(modifierGroups).where(eq(modifierGroups.tenantId, tenantId))
+
+// Who may read the extras of a product or category: the POS cashier (sales.create, same as listing products) and
+// whoever sees or edits the inventory. inventory.manage is included on purpose: the inventory form reads these links
+// before saving and treats a failed read as "no extras", so a custom role with only inventory.manage would otherwise
+// unlink every extra on its next save.
+const readExtras = requireAnyPermission('inventory.view', 'inventory.manage', 'sales.create')
 
 export async function modifierRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate)
@@ -69,7 +80,7 @@ export async function modifierRoutes(app: FastifyInstance) {
     const group = await db.query.modifierGroups.findFirst({
       where: (g, { eq, and }) => and(eq(g.id, groupId), eq(g.tenantId, request.tenant.id)),
     })
-    if (!group) return reply.code(404).send({ error: 'Group not found' })
+    if (!group) return reply.code(404).send({ error: 'Grupo de extras no encontrado.' })
 
     const [option] = await db.insert(modifierOptions).values({
       groupId,
@@ -90,16 +101,21 @@ export async function modifierRoutes(app: FastifyInstance) {
     if (active !== undefined) updates.active = active
     if (sortOrder !== undefined) updates.sortOrder = sortOrder
 
-    const [updated] = await db.update(modifierOptions).set(updates).where(eq(modifierOptions.id, id)).returning()
-    if (!updated) return reply.code(404).send({ error: 'Not found' })
+    if (!isUuid(id)) return reply.code(404).send({ error: 'Extra no encontrado.' })
+    if (Object.keys(updates).length === 0) return reply.code(400).send({ error: 'No hay cambios que guardar.' })
+    const [updated] = await db.update(modifierOptions).set(updates)
+      .where(and(eq(modifierOptions.id, id), inArray(modifierOptions.groupId, groupsOf(request.tenant.id)))).returning()
+    if (!updated) return reply.code(404).send({ error: 'Extra no encontrado.' })
     return updated
   })
 
   // Delete an option
   app.delete('/api/admin/modifiers/options/:id', { preHandler: requirePermission('inventory.manage') }, async (request, reply) => {
     const { id } = request.params as { id: string }
-    const [deleted] = await db.delete(modifierOptions).where(eq(modifierOptions.id, id)).returning()
-    if (!deleted) return reply.code(404).send({ error: 'Not found' })
+    if (!isUuid(id)) return reply.code(404).send({ error: 'Extra no encontrado.' })
+    const [deleted] = await db.delete(modifierOptions)
+      .where(and(eq(modifierOptions.id, id), inArray(modifierOptions.groupId, groupsOf(request.tenant.id)))).returning()
+    if (!deleted) return reply.code(404).send({ error: 'Extra no encontrado.' })
     return { ok: true }
   })
 
@@ -113,7 +129,10 @@ export async function modifierRoutes(app: FastifyInstance) {
     const group = await db.query.modifierGroups.findFirst({
       where: (g, { eq, and }) => and(eq(g.id, groupId), eq(g.tenantId, request.tenant.id)),
     })
-    if (!group) return reply.code(404).send({ error: 'Group not found' })
+    if (!group) return reply.code(404).send({ error: 'Grupo de extras no encontrado.' })
+    if (!(await allOwned('products', productIds, request.tenant.id))) {
+      return reply.code(400).send({ error: 'Alguno de los productos ya no existe en tu tienda.' })
+    }
 
     // Insert links (ignore duplicates)
     for (const productId of productIds) {
@@ -128,6 +147,7 @@ export async function modifierRoutes(app: FastifyInstance) {
   // Remove modifier group from a product
   app.delete('/api/admin/modifiers/:groupId/assign/:productId', { preHandler: requirePermission('inventory.manage') }, async (request, reply) => {
     const { groupId, productId } = request.params as { groupId: string; productId: string }
+    if (!(await owns('modifierGroups', groupId, request.tenant.id))) return reply.code(404).send({ error: 'Grupo de extras no encontrado.' })
     await db.delete(productModifierGroups)
       .where(and(eq(productModifierGroups.groupId, groupId), eq(productModifierGroups.productId, productId)))
     return { ok: true }
@@ -135,14 +155,15 @@ export async function modifierRoutes(app: FastifyInstance) {
 
   // Get modifiers for a specific product (used by POS)
   // Includes both product-level AND category-level modifiers
-  app.get('/api/admin/products/:productId/modifiers', async (request) => {
+  app.get('/api/admin/products/:productId/modifiers', { preHandler: readExtras }, async (request, reply) => {
     const { productId } = request.params as { productId: string }
 
-    // Get product to find its category
-    const product = await db.query.products.findFirst({
-      where: (p, { eq }) => eq(p.id, productId),
+    // Get product (of this store) to find its category
+    const product = isUuid(productId) ? await db.query.products.findFirst({
+      where: (p, { eq, and }) => and(eq(p.id, productId), eq(p.tenantId, request.tenant.id)),
       columns: { categoryId: true },
-    })
+    }) : undefined
+    if (!product) return reply.code(404).send({ error: 'Producto no encontrado.' })
 
     // Get product-level modifiers
     const productLinks = await db.query.productModifierGroups.findMany({
@@ -151,13 +172,13 @@ export async function modifierRoutes(app: FastifyInstance) {
     })
 
     // Get category-level modifiers
-    const categoryLinks = product ? await db.query.categoryModifierGroups.findMany({
+    const categoryLinks = await db.query.categoryModifierGroups.findMany({
       where: (cmg, { eq }) => eq(cmg.categoryId, product.categoryId),
       with: { group: { with: { options: true } } },
-    }) : []
+    })
 
-    // Merge and deduplicate by group id
-    const allLinks = [...productLinks, ...categoryLinks]
+    // Merge and deduplicate by group id. A link to a group of another store (left by the old missing check) is ignored.
+    const allLinks = [...productLinks, ...categoryLinks].filter(l => l.group.tenantId === request.tenant.id)
     const seen = new Set<string>()
     const unique = allLinks.filter(l => {
       if (seen.has(l.group.id)) return false
@@ -182,7 +203,10 @@ export async function modifierRoutes(app: FastifyInstance) {
     const group = await db.query.modifierGroups.findFirst({
       where: (g, { eq, and }) => and(eq(g.id, groupId), eq(g.tenantId, request.tenant.id)),
     })
-    if (!group) return reply.code(404).send({ error: 'Group not found' })
+    if (!group) return reply.code(404).send({ error: 'Grupo de extras no encontrado.' })
+    if (!(await allOwned('categories', categoryIds, request.tenant.id))) {
+      return reply.code(400).send({ error: 'Alguna de las categorías ya no existe en tu tienda.' })
+    }
 
     for (const categoryId of categoryIds) {
       await db.insert(categoryModifierGroups).values({ categoryId, groupId }).onConflictDoNothing()
@@ -193,18 +217,21 @@ export async function modifierRoutes(app: FastifyInstance) {
   // Remove modifier group from a category
   app.delete('/api/admin/modifiers/:groupId/assign-category/:categoryId', { preHandler: requirePermission('inventory.manage') }, async (request, reply) => {
     const { groupId, categoryId } = request.params as { groupId: string; categoryId: string }
+    if (!(await owns('modifierGroups', groupId, request.tenant.id))) return reply.code(404).send({ error: 'Grupo de extras no encontrado.' })
     await db.delete(categoryModifierGroups)
       .where(and(eq(categoryModifierGroups.groupId, groupId), eq(categoryModifierGroups.categoryId, categoryId)))
     return { ok: true }
   })
 
   // Get modifiers for a category
-  app.get('/api/admin/categories/:categoryId/modifiers', async (request) => {
+  app.get('/api/admin/categories/:categoryId/modifiers', { preHandler: readExtras }, async (request, reply) => {
     const { categoryId } = request.params as { categoryId: string }
+    if (!(await owns('categories', categoryId, request.tenant.id))) return reply.code(404).send({ error: 'Categoría no encontrada.' })
     const links = await db.query.categoryModifierGroups.findMany({
       where: (cmg, { eq }) => eq(cmg.categoryId, categoryId),
       columns: { groupId: true },
+      with: { group: { columns: { tenantId: true } } },
     })
-    return links.map(l => l.groupId)
+    return links.filter(l => l.group.tenantId === request.tenant.id).map(l => l.groupId)
   })
 }

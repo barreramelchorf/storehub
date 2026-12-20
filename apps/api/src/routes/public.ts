@@ -57,7 +57,8 @@ export async function publicRoutes(app: FastifyInstance) {
     const productLinks = await db.query.productModifierGroups.findMany({ where: (pmg, { eq }) => eq(pmg.productId, productId), with: { group: { with: { options: true } } } })
     const categoryLinks = product ? await db.query.categoryModifierGroups.findMany({ where: (cmg, { eq }) => eq(cmg.categoryId, product.categoryId), with: { group: { with: { options: true } } } }) : []
 
-    const allLinks = [...productLinks, ...categoryLinks]
+    // A link to a group of another store (left by the old missing check on the admin routes) is ignored.
+    const allLinks = [...productLinks, ...categoryLinks].filter(l => l.group.tenantId === request.tenant.id)
     const seen = new Set<string>()
     return allLinks.filter(l => { if (seen.has(l.group.id)) return false; seen.add(l.group.id); return true })
       .filter(l => l.group.active)

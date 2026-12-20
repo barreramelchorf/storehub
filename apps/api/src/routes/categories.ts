@@ -28,6 +28,8 @@ export async function categoryRoutes(app: FastifyInstance) {
     const body = categorySchema.partial().safeParse(request.body)
     if (!body.success) return reply.code(400).send({ error: body.error.flatten() })
 
+    if (Object.keys(body.data).length === 0) return reply.code(400).send({ error: 'No hay cambios que guardar.' })
+
     const [updated] = await db.update(categories).set(body.data).where(and(eq(categories.id, id), eq(categories.tenantId, request.tenant.id))).returning()
     if (!updated) return reply.code(404).send({ error: 'Not found' })
     return updated

@@ -4,6 +4,7 @@ import { eq, and, asc, sql, inArray } from 'drizzle-orm'
 import { productSchema } from '@storehub/schemas'
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission, requireAnyPermission } from '../middleware/permissions.js'
+import { owns } from '../lib/owned-ids.js'
 
 export async function productRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate)
@@ -50,6 +51,7 @@ export async function productRoutes(app: FastifyInstance) {
   app.post('/api/admin/products', { preHandler: requirePermission('inventory.manage') }, async (request, reply) => {
     const body = productSchema.safeParse(request.body)
     if (!body.success) return reply.code(400).send({ error: body.error.flatten() })
+    if (!(await owns('categories', body.data.categoryId, request.tenant.id))) return reply.code(400).send({ error: 'Elige una categoría válida.' })
 
     const [product] = await db.insert(products).values({ ...body.data, tenantId: request.tenant.id, price: String(body.data.price) }).returning()
     return reply.code(201).send(product)
@@ -66,6 +68,9 @@ export async function productRoutes(app: FastifyInstance) {
     const { id } = request.params as { id: string }
     const body = productSchema.partial().safeParse(request.body)
     if (!body.success) return reply.code(400).send({ error: body.error.flatten() })
+    if (body.data.categoryId !== undefined && !(await owns('categories', body.data.categoryId, request.tenant.id))) return reply.code(400).send({ error: 'Elige una categoría válida.' })
+
+    if (Object.keys(body.data).length === 0) return reply.code(400).send({ error: 'No hay cambios que guardar.' })
 
     const { price, ...rest } = body.data; const values: Record<string, any> = { ...rest }; if (price !== undefined) values.price = String(price)
     const [updated] = await db.update(products).set(values).where(and(eq(products.id, id), eq(products.tenantId, request.tenant.id))).returning()

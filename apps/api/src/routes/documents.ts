@@ -80,6 +80,8 @@ export async function documentRoutes(app: FastifyInstance) {
     const body = documentSchema.partial().safeParse(request.body)
     if (!body.success) return reply.code(400).send({ error: body.error.flatten() })
 
+    if (Object.keys(body.data).length === 0) return reply.code(400).send({ error: 'No hay cambios que guardar.' })
+
     const [updated] = await db.update(documents).set(body.data).where(and(eq(documents.id, id), eq(documents.tenantId, request.tenant.id))).returning()
     if (!updated) return reply.code(404).send({ error: 'Not found' })
     return updated

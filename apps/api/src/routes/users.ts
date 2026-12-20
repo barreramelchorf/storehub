@@ -5,6 +5,7 @@ import bcrypt from 'bcryptjs'
 import { passwordSchema, normalizeUsername, usernameProblem, USERNAME_TAKEN_TEXT } from '@storehub/schemas'
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission } from '../middleware/permissions.js'
+import { owns } from '../lib/owned-ids.js'
 import { isUsernameTakenError } from '../lib/username-errors.js'
 import { sendWelcomeEmail, sendPasswordChangedEmail } from '../lib/email.js'
 
@@ -51,6 +52,7 @@ export async function userRoutes(app: FastifyInstance) {
   app.post('/api/admin/users', { preHandler: requirePermission('users.manage') }, async (request, reply) => {
     const { email, username: rawUsername, password, roleId } = request.body as any
     if (!email || !password || !roleId) return reply.code(400).send({ error: 'email, password, roleId required' })
+    if (!(await owns('roles', roleId, request.tenant.id))) return reply.code(400).send({ error: 'Elige un rol válido.' })
 
     if (rawUsername != null && typeof rawUsername !== 'string') return reply.code(400).send({ error: 'Usuario no válido.' })
     const username = normalizeUsername(rawUsername)
@@ -117,13 +119,18 @@ export async function userRoutes(app: FastifyInstance) {
       }
       updates.username = username
     }
-    if (roleId) updates.roleId = roleId
+    if (roleId) {
+      if (!(await owns('roles', roleId, request.tenant.id))) return reply.code(400).send({ error: 'Elige un rol válido.' })
+      updates.roleId = roleId
+    }
     if (mustChangePassword !== undefined) updates.mustChangePassword = mustChangePassword
     if (password) {
       const passwordResult = passwordSchema.safeParse(password)
       if (!passwordResult.success) return reply.code(400).send({ error: passwordResult.error.errors[0].message })
       updates.passwordHash = await bcrypt.hash(password, 10)
     }
+
+    if (Object.keys(updates).length === 0) return reply.code(400).send({ error: 'No hay cambios que guardar.' })
 
     let updated
     try {

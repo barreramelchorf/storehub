@@ -4,6 +4,15 @@ import { eq, and } from 'drizzle-orm'
 import { campaignSchema } from '@storehub/schemas'
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission } from '../middleware/permissions.js'
+import { allOwned } from '../lib/owned-ids.js'
+
+// Products and categories a campaign points to must be the store's own (otherwise its discount would reach
+// another store's catalog, or fail with a database error).
+async function targetsProblem(tenantId: string, productIds: string[], categoryIds: string[]): Promise<string | null> {
+  if (!(await allOwned('products', productIds, tenantId))) return 'Alguno de los productos ya no existe en tu tienda.'
+  if (!(await allOwned('categories', categoryIds, tenantId))) return 'Alguna de las categorías ya no existe en tu tienda.'
+  return null
+}
 
 export async function campaignRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate)
@@ -23,6 +32,8 @@ export async function campaignRoutes(app: FastifyInstance) {
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.issues.map(i => i.message).join(', ') })
 
     const { name, type, config, daysOfWeek, active, priority, productIds, categoryIds } = parsed.data
+    const problem = await targetsProblem(request.tenant.id, productIds, categoryIds)
+    if (problem) return reply.code(400).send({ error: problem })
 
     const [campaign] = await db.insert(campaigns).values({
       tenantId: request.tenant.id,
@@ -46,6 +57,8 @@ export async function campaignRoutes(app: FastifyInstance) {
     if (!parsed.success) return reply.code(400).send({ error: parsed.error.issues.map(i => i.message).join(', ') })
 
     const { name, type, config, daysOfWeek, active, priority, productIds, categoryIds } = parsed.data
+    const problem = await targetsProblem(request.tenant.id, productIds, categoryIds)
+    if (problem) return reply.code(400).send({ error: problem })
 
     const [updated] = await db.update(campaigns)
       .set({ name, type, config, daysOfWeek, active, priority })
