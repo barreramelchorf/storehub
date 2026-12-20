@@ -278,7 +278,7 @@ export type AttachResult =
 
 /**
  * Add a scanned card to a closed sale. Within 3 h of the sale its cashier (or an admin) adds it directly; later, or
- * for someone else's sale, a cashier's request waits for an admin (Aprobaciones). Admins are never asked.
+ * for someone else's sale, a cashier's request waits for an admin (Notificaciones). Admins are never asked.
  * Same rules as at checkout: one row per card, at least one paid unit per stamping card, the stamp counts for the
  * sale's day (daily limit included). Never a prize: redeeming needs the QR at checkout.
  */

@@ -39,7 +39,7 @@ export default function SalesPage() {
     mutationFn: (card: PosCard) => api(`/api/admin/sales/${selectedSale.id}/loyalty`, { method: 'POST', body: JSON.stringify({ token: card.token }), token }),
     onSuccess: (res: any) => {
       const name = (res.customerName ?? 'La tarjeta').split(' ')[0]
-      const label: Record<string, string> = { stamped: 'sello sumado', daily_limit: 'ya tenía su sello de ese día', inactive: 'tarjeta inactiva, sin sello', pending: 'el sello se dará al aprobarse la venta', requested: 'se envió a Aprobaciones' }
+      const label: Record<string, string> = { stamped: 'sello sumado', daily_limit: 'ya tenía su sello de ese día', inactive: 'tarjeta inactiva, sin sello', pending: 'el sello se dará al aprobarse la venta', requested: 'se envió a Notificaciones' }
       setAddCardMsg({ ok: true, text: `🎟️ ${name}: ${label[res.status] ?? 'agregada'}` })
       queryClient.invalidateQueries({ queryKey: ['sale-detail'] })
       setAddCardOpen(false)
@@ -51,6 +51,13 @@ export default function SalesPage() {
     queryKey: ['sales', page, statusFilter, notesFilter],
     queryFn: () => api(`/api/admin/sales?page=${page}&pageSize=20${statusFilter ? `&status=${statusFilter}` : ''}${notesFilter ? '&hasNotes=true' : ''}`, { token }),
   })
+
+  // Link from Notificaciones (?sale=<id>): open that sale's detail, whatever page of the list it is on.
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get('sale')
+    if (!id) return
+    api(`/api/admin/sales/${encodeURIComponent(id)}`, { token }).then((s) => setSelectedSale(s)).catch(() => {})
+  }, [token])
 
   const { data: saleDetail } = useQuery({
     queryKey: ['sale-detail', selectedSale?.id],
@@ -298,12 +305,12 @@ export default function SalesPage() {
             )}
 
             {/* Loyalty cards of the sale; add one after the sale (direct within 3 h by its cashier or by an admin,
-                otherwise it waits in Aprobaciones). Never a prize: that needs the QR at checkout. */}
+                otherwise it waits in Notificaciones). Never a prize: that needs the QR at checkout. */}
             {!editMode && loyaltyOn && (selectedSale.status === 'approved' || selectedSale.status === 'pending_approval' || saleDetail?.loyalty?.length > 0) && (() => {
               const cardLabel: Record<string, string> = {
                 stamped: 'sello', daily_limit: 'ya tenía su sello de ese día', late: 'sin sello (escaneada hace más de 2 h)', inactive: 'tarjeta inactiva',
                 pending: 'sello al aprobarse la venta', rejected: 'sin sello', reversed: 'devuelto (venta cancelada)', redeemed: 'canjeó su premio',
-                reward_unavailable: 'premio sin saldo (ver Auditoría)', requested: 'en Aprobaciones', request_rejected: 'solicitud rechazada',
+                reward_unavailable: 'premio sin saldo (ver Auditoría)', requested: 'en Notificaciones', request_rejected: 'solicitud rechazada',
               }
               const canAdd = selectedSale.status === 'approved' || selectedSale.status === 'pending_approval'
               const direct = isAdminOrManager || Date.now() - new Date(selectedSale.createdAt).getTime() <= 3 * 3600_000
@@ -329,7 +336,7 @@ export default function SalesPage() {
                         {attachMutation.isPending ? 'Agregando…' : '🎟️ Agregar tarjeta a esta venta'}
                       </button>
                       <p className="text-[10px] text-[var(--color-text)]">
-                        {direct ? 'Se suma el sello del día de la venta.' : 'Pasaron más de 3 horas: un administrador lo aprobará en Aprobaciones.'} No se puede canjear premio aquí.
+                        {direct ? 'Se suma el sello del día de la venta.' : 'Pasaron más de 3 horas: un administrador lo aprobará en Notificaciones.'} No se puede canjear premio aquí.
                       </p>
                     </>
                   )}

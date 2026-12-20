@@ -22,6 +22,7 @@ import { uploadRoutes } from './routes/upload.js'
 import { userRoutes } from './routes/users.js'
 import { profileRoutes } from './routes/profile.js'
 import { auditRoutes } from './routes/audit.js'
+import { notificationRoutes } from './routes/notifications.js'
 import { settingsRoutes } from './routes/settings.js'
 import { brandingRoutes } from './routes/branding.js'
 import { requirePosProduct } from './middleware/pos-enabled.js'
@@ -152,6 +153,7 @@ export async function buildApp(options: BuildAppOptions = {}) {
       await posApp.register(campaignRoutes)
       await posApp.register(pointRoutes)
       await posApp.register(saleRoutes)
+      await posApp.register(notificationRoutes) // Point alerts and cashier discounts: POS product only
       await posApp.register(cashSessionRoutes)
       await posApp.register(cashMovementRoutes)
       await posApp.register(analyticsRoutes)

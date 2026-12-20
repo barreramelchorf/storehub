@@ -201,7 +201,16 @@ export const auditLog = pgTable('audit_log', {
 }, (t) => [
   index('audit_log_tenant_idx').on(t.tenantId),
   index('audit_log_created_idx').on(t.createdAt),
+  index('audit_log_tenant_event_created_idx').on(t.tenantId, t.eventType, t.createdAt.desc()),
 ])
+
+// Audit rows the store's admins already saw in "Notificaciones" (migration 0053). One mark per row, shared by the store.
+export const notificationSeen = pgTable('notification_seen', {
+  auditId: uuid('audit_id').primaryKey().references(() => auditLog.id, { onDelete: 'cascade' }),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id, { onDelete: 'cascade' }),
+  seenBy: uuid('seen_by').references(() => users.id, { onDelete: 'set null' }),
+  seenAt: timestamp('seen_at').notNull().defaultNow(),
+}, (t) => [index('notification_seen_tenant_idx').on(t.tenantId)])
 
 // Modifier Groups
 export const modifierGroups = pgTable('modifier_groups', {

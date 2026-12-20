@@ -22,7 +22,7 @@ export type RouteClass =
 const PREFIX_CLASSES: readonly (readonly [prefix: string, cls: RouteClass])[] = [
   ['/api/admin/loyalty', 'loyalty'],
   ['/api/admin/pos', 'pos+loyalty'],
-  ...['categories', 'products', 'inventory', 'bulk', 'modifiers', 'campaigns', 'point', 'sales', 'cash-session', 'cash-sessions', 'cash-movements',
+  ...['categories', 'products', 'inventory', 'bulk', 'modifiers', 'campaigns', 'point', 'sales', 'notifications', 'cash-session', 'cash-sessions', 'cash-movements',
     'analytics', 'documents'].map((p) => [`/api/admin/${p}`, 'pos'] as const),
   ...['users', 'roles', 'profile', 'audit', 'settings', 'branding'].map((p) => [`/api/admin/${p}`, 'store-admin'] as const),
   ['/api/auth', 'auth'],

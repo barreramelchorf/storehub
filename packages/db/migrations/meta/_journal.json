@@ -372,6 +372,13 @@
       "when": 1796590000000,
       "tag": "0052_cashier_discount_permission",
       "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1796600000000,
+      "tag": "0053_notification_seen",
+      "breakpoints": true
     }
   ]
 }

@@ -7,7 +7,7 @@ const NAV_ITEMS = [
   { label: 'Ventas', permission: 'sales.delete' },
   { label: 'Inventario', permission: 'inventory.view' },
   { label: 'Analytics', permission: 'analytics.view' },
-  { label: 'Aprobaciones', permission: 'users.manage' },
+  { label: 'Notificaciones', permission: 'users.manage' },
   { label: 'Documentos', permission: 'documents.manage' },
   { label: 'Usuarios', permission: 'users.manage' },
   { label: 'Auditoría', permission: 'audit.view' },
@@ -75,7 +75,7 @@ describe('Navigation visibility per role', () => {
     const perms = ['sales.create', 'sales.view', 'sales.delete', 'sales.override_price', 'sales.backdate', 'inventory.view', 'inventory.manage', 'inventory.restock', 'analytics.view', 'audit.view', 'documents.manage']
     const nav = getVisibleNav(perms)
 
-    it('sees everything except Aprobaciones, Usuarios, and Configuración', () => {
+    it('sees everything except Notificaciones, Usuarios, and Configuración', () => {
       expect(nav).toContain('Dashboard')
       expect(nav).toContain('Punto de Venta')
       expect(nav).toContain('Ventas')
@@ -83,7 +83,7 @@ describe('Navigation visibility per role', () => {
       expect(nav).toContain('Analytics')
       expect(nav).toContain('Documentos')
       expect(nav).toContain('Auditoría')
-      expect(nav).not.toContain('Aprobaciones')
+      expect(nav).not.toContain('Notificaciones')
       expect(nav).not.toContain('Usuarios')
       expect(nav).not.toContain('Configuración')
     })
