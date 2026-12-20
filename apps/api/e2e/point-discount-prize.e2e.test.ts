@@ -52,7 +52,7 @@ async function charge(amount: number) {
   return orderId
 }
 /** The terminal charges `paid`; the browser then registers `items` with whatever it claims. */
-async function pay(paid: number, items: unknown[], body: Record<string, unknown> = {}, who = cashier()) {
+async function pay(paid: number, items: unknown[], body: Record<string, unknown> = {}, who: Pick<ReturnType<typeof cashier>, 'post'> = cashier()) {
   const orderId = await charge(paid)
   const r = await who.post('/api/admin/point/register-sale', { orderId, items, total: paid, ...body })
   return { orderId, r }
