@@ -19,3 +19,12 @@ export function mergeStoreModules(stored: unknown, incoming: unknown): Record<st
   }
   return merged
 }
+
+/**
+ * `config.modules` of a NEW store (POST /api/platform/tenants). The products chosen by the platform always win over
+ * whatever `modules` came in the base config; `inventory` and `analytics` follow POS.
+ */
+export function newTenantModules(baseModules: unknown, products: { pos: boolean; loyalty: boolean }): Record<string, unknown> {
+  const base = baseModules && typeof baseModules === 'object' && !Array.isArray(baseModules) ? (baseModules as Record<string, unknown>) : {}
+  return { ...base, pos: products.pos, inventory: products.pos, analytics: products.pos, ...(products.loyalty ? { loyalty: true } : {}) }
+}

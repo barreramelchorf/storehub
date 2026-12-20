@@ -12,16 +12,16 @@ function platformFetch(path: string, opts: RequestInit = {}) {
   })
 }
 
-type FormState = { name: string; slug: string; giro: string; adminEmail: string; adminPassword: string; customDomain: string; posEnabled: boolean; loyaltyEnabled: boolean; multiProgramEnabled: boolean; cardTypesEnabled: boolean }
+type FormState = { name: string; slug: string; giro: string; adminEmail: string; adminUsername: string; adminPassword: string; customDomain: string; posEnabled: boolean; loyaltyEnabled: boolean; multiProgramEnabled: boolean; cardTypesEnabled: boolean }
 // Both products start unchecked on a new store: choosing what was sold is a conscious step (the form refuses none).
-const emptyForm: FormState = { name: '', slug: '', giro: 'other', adminEmail: '', adminPassword: '', customDomain: '', posEnabled: false, loyaltyEnabled: false, multiProgramEnabled: false, cardTypesEnabled: false }
+const emptyForm: FormState = { name: '', slug: '', giro: 'other', adminEmail: '', adminUsername: 'admin', adminPassword: '', customDomain: '', posEnabled: false, loyaltyEnabled: false, multiProgramEnabled: false, cardTypesEnabled: false }
 const productsLabel = (pos: boolean, loyalty: boolean) => (pos && loyalty ? 'POS + Lealtad' : loyalty ? 'Solo Lealtad' : 'Solo POS')
 
 export default function PlatformPage() {
   const queryClient = useQueryClient()
   const [modal, setModal] = useState<'create' | { id: string; name: string; customDomain: string; giro: string; hadPos: boolean } | null>(null)
   const [form, setForm] = useState<FormState>(emptyForm)
-  const [created, setCreated] = useState<{ slug: string; email: string; products: string } | null>(null)
+  const [created, setCreated] = useState<{ slug: string; email: string; username: string; products: string } | null>(null)
   const { ask, dialog } = useConfirmDialog()
 
   const { data: allTenants } = useQuery({ queryKey: ['tenants'], queryFn: () => platformFetch('/api/platform/tenants') })
@@ -33,7 +33,7 @@ export default function PlatformPage() {
   const createTenant = useMutation({
     mutationFn: async (f: FormState) => {
       const products = [...(f.posEnabled ? ['pos'] : []), ...(f.loyaltyEnabled ? ['loyalty'] : [])]
-      const res = await platformFetch('/api/platform/tenants', { method: 'POST', body: JSON.stringify({ name: f.name, slug: f.slug, giro: f.giro, adminEmail: f.adminEmail, adminPassword: f.adminPassword, products }) })
+      const res = await platformFetch('/api/platform/tenants', { method: 'POST', body: JSON.stringify({ name: f.name, slug: f.slug, giro: f.giro, adminEmail: f.adminEmail, adminUsername: f.adminUsername, adminPassword: f.adminPassword, products }) })
       // Add-ons are a second call (same endpoint the Editar window uses).
       if (f.loyaltyEnabled && (f.multiProgramEnabled || f.cardTypesEnabled)) {
         await platformFetch(`/api/platform/tenants/${res.tenant.id}`, { method: 'PUT', body: JSON.stringify({ multiProgramEnabled: f.multiProgramEnabled, cardTypesEnabled: f.cardTypesEnabled }) })
@@ -42,7 +42,7 @@ export default function PlatformPage() {
     },
     onSuccess: (res: any, f: FormState) => {
       queryClient.invalidateQueries({ queryKey: ['tenants'] }); setModal(null)
-      setCreated({ slug: res.tenant.slug, email: res.admin.email, products: productsLabel(f.posEnabled, f.loyaltyEnabled) })
+      setCreated({ slug: res.tenant.slug, email: res.admin.email, username: res.admin.username, products: productsLabel(f.posEnabled, f.loyaltyEnabled) })
     },
   })
 
@@ -64,7 +64,7 @@ export default function PlatformPage() {
       {created && (
         <div className="card p-4 mb-4 text-sm border-green-300 bg-green-50" role="status" data-testid="tenant-created">
           <p className="font-semibold text-green-800">Tienda creada ({created.products})</p>
-          <p className="mt-1">Panel del cliente: <a className="text-[var(--color-primary)] underline" href={`/t/${created.slug}/admin/login`} target="_blank">/t/{created.slug}/admin/login</a> · usuario: <code className="bg-white px-1 rounded">{created.email}</code></p>
+          <p className="mt-1">Panel del cliente: <a className="text-[var(--color-primary)] underline" href={`/t/${created.slug}/admin/login`} target="_blank">/t/{created.slug}/admin/login</a> · entra con el correo <code className="bg-white px-1 rounded">{created.email}</code> o con el usuario <code className="bg-white px-1 rounded">{created.username}</code></p>
           <p className="mt-1">La contraseña que escribiste es temporal: el sistema le pide cambiarla en su primer ingreso.</p>
         </div>
       )}
@@ -136,6 +136,7 @@ export default function PlatformPage() {
                 </select>
               </div>
               <div><label className="label">Email del admin</label><input type="email" value={form.adminEmail} onChange={e => setForm(f => ({ ...f, adminEmail: e.target.value }))} className="input" required /></div>
+              <div><label className="label">Usuario del administrador</label><input value={form.adminUsername} onChange={e => setForm(f => ({ ...f, adminUsername: e.target.value }))} className="input" required minLength={3} maxLength={32} autoComplete="off" placeholder="admin" title="De 3 a 32 caracteres: letras sin acentos, números, punto, guion o guion bajo" data-testid="admin-username" /><p className="text-xs text-gray-500 mt-1">Con este usuario o con el correo entra a su panel.</p></div>
               <div><label className="label">Contraseña del admin</label><input type="password" value={form.adminPassword} onChange={e => setForm(f => ({ ...f, adminPassword: e.target.value }))} className="input" required minLength={8} /></div>
               <fieldset className="border-t border-[var(--color-border)] pt-3 space-y-2" data-testid="products-fieldset">
                 <legend className="label">Productos contratados</legend>

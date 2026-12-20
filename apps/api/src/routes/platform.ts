@@ -1,7 +1,8 @@
 import type { FastifyInstance } from 'fastify'
 import { db, tenants, roles, users } from "@storehub/db"
 import { eq, and } from "drizzle-orm"
-import { defaultRolesFor } from '@storehub/schemas'
+import { defaultRolesFor, normalizeUsername, usernameProblem } from '@storehub/schemas'
+import { newTenantModules } from '../lib/store-modules.js'
 import bcrypt from 'bcryptjs'
 import { demoTenantSlug, isDemoTenant } from '../lib/loyalty/demo-logic.js'
 
@@ -29,7 +30,7 @@ export async function platformRoutes(app: FastifyInstance) {
   })
 
   app.post('/api/platform/tenants', async (request, reply) => {
-    const { name, slug, giro, adminEmail, adminPassword, config, products } = request.body as any
+    const { name, slug, giro, adminEmail, adminPassword, adminUsername, config, products } = request.body as any
     if (!name || !slug || !adminEmail || !adminPassword) {
       return reply.code(400).send({ error: 'name, slug, adminEmail, adminPassword required' })
     }
@@ -42,13 +43,19 @@ export async function platformRoutes(app: FastifyInstance) {
     if ('error' in chosen) return reply.code(400).send({ error: chosen.error })
     const { pos: withPos, loyalty: withLoyalty } = chosen
 
+    // The first administrator can log in with the email or with this username (default "admin"). Same rules as Usuarios.
+    if (adminUsername != null && typeof adminUsername !== 'string') return reply.code(400).send({ error: 'Usuario del administrador no válido.' })
+    const adminUser = normalizeUsername(adminUsername) ?? 'admin'
+    const userProblem = usernameProblem(adminUser)
+    if (userProblem) return reply.code(400).send({ error: userProblem })
+
     const baseConfig = config ?? {
       branding: { primaryColor: '#635BFF', secondaryColor: '#0A2540' },
       contact: {}, social: {},
       modules: { pos: true, inventory: true, analytics: true },
       meta: { title: name },
     }
-    const modules = { ...(baseConfig.modules ?? {}), pos: withPos, inventory: withPos, analytics: withPos, ...(withLoyalty ? { loyalty: true } : {}) }
+    const modules = newTenantModules(baseConfig.modules, { pos: withPos, loyalty: withLoyalty })
 
     const passwordHash = await bcrypt.hash(adminPassword, 10)
     // One transaction: a failure in the middle must not leave a store without roles or without its admin.
@@ -59,11 +66,11 @@ export async function platformRoutes(app: FastifyInstance) {
         const [row] = await tx.insert(roles).values({ tenantId: tenant.id, name: r.name, isDefault: true, permissions: r.permissions }).returning()
         if (r.name === 'administrador') adminRoleId = row.id
       }
-      const [admin] = await tx.insert(users).values({ tenantId: tenant.id, email: adminEmail, passwordHash, roleId: adminRoleId }).returning()
+      const [admin] = await tx.insert(users).values({ tenantId: tenant.id, email: adminEmail, username: adminUser, passwordHash, roleId: adminRoleId }).returning()
       return { tenant, admin }
     })
 
-    return reply.code(201).send({ tenant, admin: { id: admin.id, email: admin.email } })
+    return reply.code(201).send({ tenant, admin: { id: admin.id, email: admin.email, username: admin.username } })
   })
 
   app.get('/api/platform/tenants', async () => {

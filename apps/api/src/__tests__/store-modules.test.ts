@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { mergeStoreModules, STORE_CONTROLLED_MODULES } from '../lib/store-modules.js'
+import { mergeStoreModules, newTenantModules, STORE_CONTROLLED_MODULES } from '../lib/store-modules.js'
 
 const stored = { pos: true, inventory: true, analytics: true, loyalty: true, loyaltyMultiProgram: false, loyaltyCardTypes: true, multicomanda: false, futureKey: 'x' }
 
@@ -35,5 +35,19 @@ describe('mergeStoreModules (PUT /api/admin/settings)', () => {
     expect(mergeStoreModules(stored, undefined)).toEqual(stored)
     expect(mergeStoreModules(stored, [true])).toEqual(stored)
     expect(mergeStoreModules(undefined, { tipReminder: true })).toEqual({ tipReminder: true })
+  })
+})
+
+describe('newTenantModules (POST /api/platform/tenants)', () => {
+  it('chosen products win over the base config; inventory and analytics follow POS', () => {
+    expect(newTenantModules({ pos: true, inventory: true, analytics: true, custom: 1 }, { pos: false, loyalty: true }))
+      .toEqual({ pos: false, inventory: false, analytics: false, custom: 1, loyalty: true })
+    expect(newTenantModules({}, { pos: true, loyalty: true })).toEqual({ pos: true, inventory: true, analytics: true, loyalty: true })
+  })
+  it('POS only does not switch loyalty on, and a stale loyalty:true in the base is kept as given', () => {
+    expect(newTenantModules(undefined, { pos: true, loyalty: false })).toEqual({ pos: true, inventory: true, analytics: true })
+  })
+  it('ignores a base that is not an object', () => {
+    expect(newTenantModules([1, 2], { pos: true, loyalty: false })).toEqual({ pos: true, inventory: true, analytics: true })
   })
 })

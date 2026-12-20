@@ -9,15 +9,16 @@ Para Fernando. Hazlo después de que la rama esté desplegada en staging.
    - Slug: `lealtad-demo`
    - Giro: el que quieras (Cafetería)
    - Email del admin: un correo tuyo (ej. `admin@lealtad-demo.invalid`)
+   - Usuario del administrador: déjalo en `admin` (o el que quieras: 3 a 32 caracteres, letras sin acentos, números, `.`, `-` o `_`, sin `@`)
    - Contraseña del admin: una temporal de 8+ caracteres (el sistema la pedirá cambiar al primer ingreso)
    - **Productos contratados:** marca **solo "Lealtad (Wallet)"**. No marques POS.
    - Para probar todos los tipos de tarjeta, marca también "Add-on: Tipos de tarjeta" (y "Múltiples programas" si quieres).
-3. **Crear tenant**. Debe salir el aviso verde "Tienda creada (Solo Lealtad)" y, en la tabla, la columna Productos dice **Solo Lealtad**.
+3. **Crear tenant**. Debe salir el aviso verde "Tienda creada (Solo Lealtad)" (con el correo y el usuario con los que entra el dueño) y, en la tabla, la columna Productos dice **Solo Lealtad**.
 
 ## 2. Entrar como dueño
 1. `https://storehub-staging.barreramelchorf.top/t/lealtad-demo/admin/login`
-2. Entra con el correo y la contraseña temporal. Te pide una contraseña nueva; luego caes en **Lealtad**.
-3. El menú debe traer **solo**: Lealtad, Documentos, Usuarios, Auditoría, Configuración (y Mi perfil). Si ves Punto de Venta, Ventas, Inventario, Analytics o Aprobaciones, avísame.
+2. Entra con el **correo o con el usuario** (`admin`; los dos sirven) y la contraseña temporal. El usuario no distingue mayúsculas. Te pide una contraseña nueva; luego caes en **Lealtad**.
+3. El menú debe traer **solo**: Lealtad, Usuarios, Auditoría, Configuración (y Mi perfil). Si ves Punto de Venta, Ventas, Inventario, Analytics, Aprobaciones o Documentos, avísame. (Documentos son PDF de POS; si `lealtad-demo` ya existía, también se le oculta.)
 
 ## 3. Qué probar (en celular y en computadora)
 1. **Configuración:** sube el logo, cambia colores, guarda. No debe haber módulos de POS ni pagos en línea.
