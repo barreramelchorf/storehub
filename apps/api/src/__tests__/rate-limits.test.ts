@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import Fastify from 'fastify'
-import { createWindowLimiter, ipLimitHook, TRUST_PROXY } from '../lib/rate-limits.js'
+import { createWindowLimiter, createLoginGuard, loginIdentifier, ipLimitHook, TRUST_PROXY } from '../lib/rate-limits.js'
 
 describe('createWindowLimiter', () => {
   it('permite hasta max y bloquea el siguiente, con el tiempo restante', () => {
@@ -88,5 +88,84 @@ describe('ipLimitHook', () => {
     // otra IP no se ve afectada
     expect((await call('198.51.100.2')).statusCode).toBe(200)
     await app.close()
+  })
+})
+
+describe('loginIdentifier', () => {
+  it('ignora mayúsculas y espacios, acepta correo o usuario y no revienta sin cuerpo', () => {
+    expect(loginIdentifier({ username: '  Admin ' })).toBe('admin')
+    expect(loginIdentifier({ email: 'A@B.com' })).toBe('a@b.com')
+    expect(loginIdentifier(undefined)).toBe('anon')
+    expect(loginIdentifier({ username: { $ne: 1 } })).toBe('anon')
+  })
+})
+
+describe('createWindowLimiter.refund', () => {
+  it('devuelve un intento y nunca baja de cero', () => {
+    const l = createWindowLimiter({ max: 1, windowMs: 1000, now: () => 0 })
+    l.refund('a')
+    expect(l.hit('a').allowed).toBe(true)
+    l.refund('a')
+    expect(l.hit('a').allowed).toBe(true)
+    expect(l.hit('a').allowed).toBe(false)
+  })
+})
+
+describe('createLoginGuard (SE-4, AI-3)', () => {
+  const fail = (g: ReturnType<typeof createLoginGuard>, tenant: string, who: string, ip: string) => g.begin(tenant, who, ip)
+
+  it('10 fallos de la misma cuenta desde la misma IP: el 11 se rechaza', () => {
+    const g = createLoginGuard()
+    for (let i = 0; i < 10; i++) expect(fail(g, 't1', 'ana', '1.1.1.1').allowed).toBe(true)
+    const r = fail(g, 't1', 'ana', '1.1.1.1')
+    expect(r.allowed).toBe(false)
+    expect(r.retryAfterMs).toBeGreaterThan(0)
+  })
+
+  it('otra IP no queda bloqueada por los fallos de un atacante y sí entra con la contraseña correcta', () => {
+    const g = createLoginGuard()
+    for (let i = 0; i < 12; i++) fail(g, 't1', 'ana', '6.6.6.6')
+    const legit = fail(g, 't1', 'ana', '2.2.2.2')
+    expect(legit.allowed).toBe(true)
+  })
+
+  it('un acierto no cuenta: se puede entrar muchas veces', () => {
+    const g = createLoginGuard()
+    for (let i = 0; i < 100; i++) {
+      const a = fail(g, 't1', 'ana', '1.1.1.1')
+      expect(a.allowed).toBe(true)
+      a.succeeded()
+    }
+  })
+
+  it('rotar IPs: tope por cuenta de 50 fallos, aun con la contraseña correcta', () => {
+    const g = createLoginGuard()
+    for (let i = 0; i < 50; i++) expect(fail(g, 't1', 'ana', `10.0.${Math.floor(i / 10)}.1`).allowed).toBe(true)
+    expect(fail(g, 't1', 'ana', '9.9.9.9').allowed).toBe(false)
+    // a refused attempt did not use up the new address
+    expect(fail(g, 't1', 'luis', '9.9.9.9').allowed).toBe(true)
+  })
+
+  it('las cuentas y las tiendas se cuentan por separado', () => {
+    const g = createLoginGuard()
+    for (let i = 0; i < 10; i++) fail(g, 't1', 'ana', '1.1.1.1')
+    expect(fail(g, 't1', 'ana', '1.1.1.1').allowed).toBe(false)
+    expect(fail(g, 't1', 'luis', '1.1.1.1').allowed).toBe(true)
+    expect(fail(g, 't2', 'ana', '1.1.1.1').allowed).toBe(true)
+  })
+
+  it('IPv6 de la misma /64 cuenta como una sola', () => {
+    const g = createLoginGuard()
+    for (let i = 0; i < 10; i++) fail(g, 't1', 'ana', `2001:db8:1:2::${i + 1}`)
+    expect(fail(g, 't1', 'ana', '2001:db8:1:2:ffff::9').allowed).toBe(false)
+  })
+
+  it('la ventana vence a los 15 minutos', () => {
+    let t = 0
+    const g = createLoginGuard({ now: () => t })
+    for (let i = 0; i < 10; i++) fail(g, 't1', 'ana', '1.1.1.1')
+    expect(fail(g, 't1', 'ana', '1.1.1.1').allowed).toBe(false)
+    t = 15 * 60_000
+    expect(fail(g, 't1', 'ana', '1.1.1.1').allowed).toBe(true)
   })
 })

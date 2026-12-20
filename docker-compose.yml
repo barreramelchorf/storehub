@@ -73,6 +73,9 @@ services:
       # lib/rate-limits.ts apply there.
       GENERAL_IP_LIMIT_MAX: "10000"
       LOGIN_IP_LIMIT_MAX: "1000"
+      # The e2e plays several client addresses with X-Forwarded-For (login limits per account + IP). In the cluster only the
+      # pod network may set it (default in lib/rate-limits.ts); here the peer is the Docker bridge gateway.
+      TRUST_PROXY: "172.16.0.0/12,192.168.0.0/16,10.0.0.0/8"
       ENROLL_IP_LIMIT_MAX: "1000"
       OPERATE_IP_LIMIT_MAX: "5000"
       LOYALTY_WEB_SERVICE_URL: http://localhost:${API_PORT:-3001}

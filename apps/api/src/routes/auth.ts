@@ -6,10 +6,15 @@ import { loginSchema, passwordSchema } from '@storehub/schemas'
 import { signTokens, verifyToken, isLegacyToken } from '../plugins/jwt.js'
 import { revokeRefreshToken, isRefreshTokenRevoked } from '../lib/session-revocation.js'
 import {
-  LOGIN_LIMIT, LOGIN_IP_LIMIT, loginRateLimitKey, createWindowLimiter, ipLimitHook, currentPasswordLimited,
+  LOGIN_IP_LIMIT, createLoginGuard, loginIdentifier, loginBlockedReply, createWindowLimiter, ipLimitHook, currentPasswordLimited,
 } from '../lib/rate-limits.js'
 
 const loginIpLimiter = createWindowLimiter(LOGIN_IP_LIMIT)
+const loginGuard = createLoginGuard()
+
+// Hash of a random string nobody knows (cost 10, like real ones). An unknown user is compared against it so the answer
+// takes as long as for a real account and the response time does not reveal which emails exist (SE-4).
+const DUMMY_PASSWORD_HASH = '$2a$10$iBrvjxA9IX8xim8hJ5MYPOZCSWt0E5tjtosZQxoNxw5mWiYOCaCba'
 
 export function setRefreshCookie(reply: FastifyReply, refreshToken: string) {
   reply.setCookie('refreshToken', refreshToken, {
@@ -19,10 +24,9 @@ export function setRefreshCookie(reply: FastifyReply, refreshToken: string) {
 
 export async function authRoutes(app: FastifyInstance) {
   app.post('/api/auth/login', {
-    // Two limits: per ACCOUNT (guessing one password) and per client IP across all
-    // accounts (credential spraying). The IP one runs first, at onRequest.
+    // Limits: per client IP across all accounts (credential spraying, runs first at onRequest) and, in the handler, failed
+    // attempts per account + IP and per account (lib/rate-limits.ts, createLoginGuard).
     onRequest: ipLimitHook(loginIpLimiter),
-    config: { rateLimit: { ...LOGIN_LIMIT, hook: 'preHandler' as const, keyGenerator: loginRateLimitKey } },
   }, async (request, reply) => {
     const { email, password, username } = request.body as { email?: string; password: string; username?: string }
     if (typeof password !== 'string' || !password
@@ -32,6 +36,10 @@ export async function authRoutes(app: FastifyInstance) {
     }
 
     const tenantId = request.tenant.id
+
+    // Counted on the store the request resolved to, before the password is checked. See createLoginGuard.
+    const attempt = loginGuard.begin(tenantId, loginIdentifier(request.body), request.ip)
+    if (!attempt.allowed) return loginBlockedReply(reply, attempt.retryAfterMs)
 
     const user = await db.query.users.findFirst({
       where: (u, { eq, and, or }) => and(
@@ -43,9 +51,12 @@ export async function authRoutes(app: FastifyInstance) {
       with: { role: { columns: { permissions: true } } },
     })
 
-    if (!user || !await bcrypt.compare(password, user.passwordHash)) {
+    // Always one bcrypt comparison, with or without a user, so both answers take the same time.
+    const passwordOk = await bcrypt.compare(password, user?.passwordHash ?? DUMMY_PASSWORD_HASH)
+    if (!user || !passwordOk) {
       return reply.code(401).send({ error: 'Usuario o contraseña incorrectos' })
     }
+    attempt.succeeded()
 
     const permissions = (user as any).role.permissions as string[]
     const { accessToken, refreshToken } = await signTokens({ userId: user.id, tenantId, permissions, mustChangePassword: user.mustChangePassword, pv: user.sessionVersion })

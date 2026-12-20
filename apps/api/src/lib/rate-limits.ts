@@ -9,7 +9,8 @@
  *
  * Policy:
  *  - general / storage / Apple web service: generous per-IP floods guards (legit traffic is high),
- *  - login: per ACCOUNT (10 / 15 min) plus a per-IP ceiling (30 / 15 min) against spraying,
+ *  - login: FAILED attempts per account + client IP (10 / 15 min), a higher per-account cap from any IP (50 / 15 min)
+ *    and a per-IP ceiling over all accounts (30 / 15 min) against spraying,
  *  - public enrollment and recovery: per-IP caps against scripted mass registration.
  *    Customers on a shop's WiFi share one public IP, so these caps are not tight.
  */
@@ -34,8 +35,19 @@ export const STORAGE_LIMIT = { max: 3000, timeWindow: '1 minute' } as const
 /** Apple Wallet web service: after a campaign, every device pulls 2-3 times at once. */
 export const APPLE_WS_LIMIT = { max: 2000, timeWindow: '1 minute' } as const
 
-/** Login attempts per ACCOUNT (tenant + username/email), success or failure. */
-export const LOGIN_LIMIT = { max: 10, timeWindow: '15 minutes' } as const
+/**
+ * Failed logins per ACCOUNT + client IP. This is the strict limit against guessing one password: one address gets 10
+ * wrong tries per account. A different address does not share it, so a stranger cannot lock a cashier out of their own
+ * login from the outside (SE-4). Only failures count: a correct password is never refused below LOGIN_ACCOUNT_LIMIT.
+ */
+export const LOGIN_ACCOUNT_IP_LIMIT = { max: 10, windowMs: 15 * 60_000 } as const
+
+/**
+ * Failed logins per ACCOUNT from ANY address: the backstop against a guesser who rotates addresses. Above this the
+ * account is closed to everyone for the rest of the window, correct password included. Reaching it needs 5 or more
+ * addresses, each already capped by LOGIN_ACCOUNT_IP_LIMIT and by LOGIN_IP_LIMIT.
+ */
+export const LOGIN_ACCOUNT_LIMIT = { max: 50, windowMs: 15 * 60_000 } as const
 
 /**
  * Login attempts per client IP across ALL accounts (credential spraying). 30 by default; LOGIN_IP_LIMIT_MAX overrides it
@@ -83,20 +95,18 @@ export function formatWait(ms: number): string {
   return `${minutes} ${minutes === 1 ? 'minuto' : 'minutos'}`
 }
 
-/**
- * Rate-limit key for the login route. Uses the account being logged into, never the
- * IP. It runs at the `preHandler` hook (the body isn't parsed earlier).
- */
-export function loginRateLimitKey(request: Pick<FastifyRequest, 'body' | 'headers' | 'hostname'>): string {
-  const body = (request.body ?? {}) as { email?: unknown; username?: unknown }
-  const who = String(body.username || body.email || '').trim().toLowerCase().slice(0, 120)
-  const tenant = String(request.headers['x-tenant-slug'] || request.hostname || '').toLowerCase()
-  return `login:${tenant}:${who || 'anon'}`
+/** Login identifier (username or email) in the form the limits count it: trimmed, lower case, bounded. */
+export function loginIdentifier(body: unknown): string {
+  const b = (body ?? {}) as { email?: unknown; username?: unknown }
+  const raw = b.username || b.email
+  return (typeof raw === 'string' ? raw : '').trim().toLowerCase().slice(0, 120) || 'anon'
 }
 
 export interface WindowLimiter {
   /** Counts one hit for `key` and says whether it is still within the limit. */
   hit(key: string): { allowed: boolean; retryAfterMs: number }
+  /** Takes back one hit of `key` (a reserved attempt that turned out fine). Never goes below zero. */
+  refund(key: string): void
 }
 
 /**
@@ -136,7 +146,52 @@ export function createWindowLimiter(opts: {
         ? { allowed: false, retryAfterMs: e.resetAt - t }
         : { allowed: true, retryAfterMs: 0 }
     },
+    refund(key) {
+      const e = entries.get(key)
+      if (e && e.count > 0 && e.resetAt > now()) e.count -= 1
+    },
   }
+}
+
+export interface LoginAttempt {
+  allowed: boolean
+  retryAfterMs: number
+  /** Call when the password was correct: the attempt stops counting as a failure. */
+  succeeded(): void
+}
+
+/**
+ * Login failure limits (SE-4, AI-3). `begin()` reserves one failure in both counters BEFORE the password is checked, so
+ * parallel guesses cannot all slip under the limit while bcrypt runs; `succeeded()` gives the reservation back, so only
+ * wrong passwords count. The key uses the store the request RESOLVED to (`request.tenant.id`), never the raw
+ * `x-tenant-slug` header: an invented name falls back to the default store, and counting the raw header would give every
+ * invented name its own fresh allowance against the same real accounts.
+ * A refused attempt does not reach the password check, so it cannot be used to measure anything.
+ */
+export function createLoginGuard(opts: { now?: () => number } = {}) {
+  const perIp = createWindowLimiter({ ...LOGIN_ACCOUNT_IP_LIMIT, now: opts.now })
+  const perAccount = createWindowLimiter({ ...LOGIN_ACCOUNT_LIMIT, now: opts.now })
+  return {
+    begin(tenantId: string, identifier: string, ip: string): LoginAttempt {
+      const account = `login:${tenantId}:${identifier}`
+      const ipKey = `${account}:${ipLimitKey(ip)}`
+      const a = perIp.hit(ipKey)
+      // Refused here: this address already used its tries, so it does not spend the account-wide budget.
+      if (!a.allowed) return { allowed: false, retryAfterMs: a.retryAfterMs, succeeded() {} }
+      const b = perAccount.hit(account)
+      if (!b.allowed) {
+        perIp.refund(ipKey)
+        return { allowed: false, retryAfterMs: b.retryAfterMs, succeeded() {} }
+      }
+      return { allowed: true, retryAfterMs: 0, succeeded() { perIp.refund(ipKey); perAccount.refund(account) } }
+    },
+  }
+}
+
+/** 429 in Spanish for a refused login (the web shows `error` as is). */
+export function loginBlockedReply(reply: FastifyReply, retryAfterMs: number) {
+  reply.header('retry-after', Math.ceil(retryAfterMs / 1000))
+  return reply.code(429).send({ error: `Demasiados intentos. Intenta de nuevo en ${formatWait(retryAfterMs)}.` })
 }
 
 /**

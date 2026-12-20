@@ -190,7 +190,7 @@ las imágenes y despliega prod. Prod solo se promueve con indicación explícita
 ## 7. Autenticación y autorización
 
 1. `POST /api/auth/login` → access token (1h) + refresh token (7d, cookie httpOnly).
-2. Límite: 10 intentos/15 min por cuenta y 30/15 min por IP.
+2. Límite: solo cuentan los intentos fallidos: 10/15 min por cuenta y dirección IP, 50/15 min por cuenta desde cualquier IP, y 30/15 min por IP en total (ver `lib/rate-limits.ts`). La llave usa la tienda ya resuelta, nunca la cabecera cruda.
 3. El middleware verifica el JWT y extrae `{ userId, tenantId, permissions[] }`.
 4. Permisos en `roles.permissions` (JSONB). Ver `.kiro/steering/permissions.md`.
 
