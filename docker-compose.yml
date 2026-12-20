@@ -72,6 +72,7 @@ services:
       # registrations per hour, 120 card operations per minute). Not set in the cluster: the defaults in
       # lib/rate-limits.ts apply there.
       GENERAL_IP_LIMIT_MAX: "10000"
+      LOGIN_IP_LIMIT_MAX: "1000"
       ENROLL_IP_LIMIT_MAX: "1000"
       OPERATE_IP_LIMIT_MAX: "5000"
       LOYALTY_WEB_SERVICE_URL: http://localhost:${API_PORT:-3001}

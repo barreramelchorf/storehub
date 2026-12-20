@@ -37,8 +37,13 @@ export const APPLE_WS_LIMIT = { max: 2000, timeWindow: '1 minute' } as const
 /** Login attempts per ACCOUNT (tenant + username/email), success or failure. */
 export const LOGIN_LIMIT = { max: 10, timeWindow: '15 minutes' } as const
 
-/** Login attempts per client IP across ALL accounts (credential spraying). */
-export const LOGIN_IP_LIMIT = { max: 30, windowMs: 15 * 60_000 } as const
+/**
+ * Login attempts per client IP across ALL accounts (credential spraying). 30 by default; LOGIN_IP_LIMIT_MAX overrides it
+ * (local Docker Compose only: the whole e2e suite logs in from localhost far more than 30 times in 15 minutes).
+ * The per-account LOGIN_LIMIT above has no override: the e2e keeps testing it as in production.
+ */
+const loginIpMax = Number(process.env.LOGIN_IP_LIMIT_MAX)
+export const LOGIN_IP_LIMIT = { max: Number.isInteger(loginIpMax) && loginIpMax > 0 ? loginIpMax : 30, windowMs: 15 * 60_000 } as const
 
 /**
  * Card operations at the counter (spend balance, cashback purchase, coupon, discount) per client IP: the shop's cashiers
