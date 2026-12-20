@@ -34,6 +34,8 @@ vi.mock('@storehub/db', async () => {
         sales: { findFirst: mocks.findSale },
         cashSessions: { findFirst: mocks.findCashSession },
         users: { findFirst: vi.fn() },
+        // L21: register-sale first looks for a server-frozen order; these tests are the old flow (none exists).
+        pointOrders: { findFirst: vi.fn().mockResolvedValue(undefined) },
         products: { findFirst: mocks.findProduct },
         modifierOptions: { findMany: mocks.findModifiers },
       },
@@ -45,6 +47,8 @@ vi.mock('@storehub/db', async () => {
     saleItems: {},
     cashSessions: {},
     auditLog: {},
+    pointOrders: {},
+    loyaltyPrizeProofs: {},
   }
 })
 

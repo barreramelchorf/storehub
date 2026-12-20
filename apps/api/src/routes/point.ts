@@ -5,13 +5,17 @@ import type { FastifyReply } from 'fastify'
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission } from '../middleware/permissions.js'
 import crypto from 'crypto'
-import { pointMockEnabled, createMockOrder, getMockOrder, resolveMockOrder, cancelMockOrder } from '../lib/point-mock.js'
+import { pointMockEnabled, createMockOrder, getMockOrder, resolveMockOrder, cancelMockOrder, cancelMockOrderIfOpen } from '../lib/point-mock.js'
 import { verifyPointOrder } from '../lib/point-orders.js'
 import { priceSaleItems, applyActiveCampaigns, checkSaleQuantities, resolveManualDiscount, discountLimitFor } from '../lib/sale-pricing.js'
 import { POINT_ORDER_ID_PATTERN, MAX_LINE_QUANTITY } from '@storehub/schemas'
 import { parseSaleCards, applyRewardUnits, verifyScanReceipt } from '../lib/loyalty/pos-logic.js'
 import { linkSaleCards, claimPrizeProof } from '../lib/loyalty/pos.js'
 import { stepTimer, warnIfSlowSteps } from '../lib/slow-log.js'
+import {
+  pointServerOrderOn, startPointCharge, findPointOrder, closePointOrder, registerPointOrder, reconcilePointOrders, auditPaidNotRegistered,
+  POINT_RELOAD_ERROR, POINT_RELOAD_CODE, POINT_PAID_NOT_REGISTERED_ERROR,
+} from '../lib/point-server-order.js'
 
 const PAID_NOT_REGISTERED_ERROR = 'El cobro sí se hizo en la terminal. No vuelvas a cobrar: avísale al administrador para registrar la venta.'
 const INVALID_ORDER_ERROR = 'La orden de pago no es válida.'
@@ -64,7 +68,27 @@ export async function pointRoutes(app: FastifyInstance) {
 
   // Create a Point order (sends payment to terminal)
   app.post('/api/admin/point/charge', { preHandler: requirePermission('sales.create') }, async (request, reply) => {
-    const { amount, description, items } = request.body as { amount: number; description?: string; items?: any[] }
+    const raw = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, any>
+
+    // D-5: with the store switch ON the server decides the amount from the cart (lib/point-server-order.ts) and a request
+    // that carries an amount is a page from before the switch: refused, nothing is charged. With the switch OFF a
+    // request without an amount (a page loaded after the switch was turned off again) gets the same answer.
+    const serverOrder = pointServerOrderOn(request.tenant.config)
+    if (serverOrder || (raw.amount === undefined && Array.isArray(raw.items))) {
+      if (serverOrder !== (raw.amount === undefined) || !Array.isArray(raw.items)) {
+        request.log.warn({ serverOrder, hasAmount: raw.amount !== undefined }, '[point] charge refused: the page runs the other flow')
+        return reply.code(409).send({ error: POINT_RELOAD_ERROR, code: POINT_RELOAD_CODE })
+      }
+      const result = await startPointCharge({ tenantId: request.tenant.id, config: request.tenant.config, user: request.user, body: raw, log: request.log })
+      if (!result.ok) return reply.code(result.status).send({ error: result.error, ...(result.code ? { code: result.code } : {}), ...(result.serverTotal !== undefined ? { serverTotal: result.serverTotal } : {}) })
+      const o = result.order
+      return {
+        orderId: o.mpOrderId, status: 'created', total: Number(o.total), tip: Number(o.tip), itemsTotal: Number(o.itemsTotal),
+        discount: Number(o.campaignDiscount) + Number(o.rewardDiscount) + Number(o.manualDiscount), serverOrder: true,
+      }
+    }
+
+    const { amount, description, items } = raw as { amount: number; description?: string; items?: any[] }
     if (!amount || amount <= 0) return reply.code(400).send({ error: 'amount is required and must be positive' })
 
     // Staging simulator
@@ -123,10 +147,15 @@ export async function pointRoutes(app: FastifyInstance) {
     const { orderId } = request.params as { orderId: string }
     if (!validPointOrderId(orderId)) return reply.code(400).send({ error: INVALID_ORDER_ERROR })
 
+    // An order frozen by the server (D-5): when the terminal says it will never be paid, the order is closed and the
+    // prizes it held go back to their cards (the same call every poll, nothing to do for the browser).
+    const draft = await findPointOrder(request.tenant.id, orderId)
+
     // Staging simulator
     if (pointMockEnabled()) {
       const mock = getMockOrder(orderId)
       if (!mock) return reply.code(400).send({ error: 'Order not found' })
+      if (draft && mock.status === 'canceled') await closePointOrder(draft, 'canceled')
       return mock
     }
 
@@ -140,6 +169,7 @@ export async function pointRoutes(app: FastifyInstance) {
       })
       const data = await res.json()
       if (!res.ok) return reply.code(400).send({ error: 'Order not found' })
+      if (draft && (data.status === 'canceled' || data.status === 'expired')) await closePointOrder(draft, data.status === 'expired' ? 'expired' : 'canceled')
 
       return {
         status: data.status,
@@ -156,6 +186,31 @@ export async function pointRoutes(app: FastifyInstance) {
   app.post('/api/admin/point/cancel/:orderId', { preHandler: requirePermission('sales.create') }, async (request, reply) => {
     const { orderId } = request.params as { orderId: string }
     if (!validPointOrderId(orderId)) return reply.code(400).send({ error: INVALID_ORDER_ERROR })
+
+    // An order frozen by the server (D-5): canceled only if the terminal really did not take the payment. If the customer
+    // already paid, it is NOT marked canceled (it would then be impossible to register): the cashier is told, and the
+    // sale is registered as any paid one.
+    const draft = await findPointOrder(request.tenant.id, orderId)
+    if (draft) {
+      if (draft.status === 'registered') return reply.code(409).send({ error: 'El cliente ya pagó y la venta ya quedó registrada.', status: 'paid' })
+      if (pointMockEnabled()) {
+        if (!cancelMockOrderIfOpen(orderId)) return reply.code(409).send({ error: 'El cliente ya pagó en la terminal. La venta se registra sola.', status: 'paid' })
+        await closePointOrder(draft, 'canceled')
+        return { status: 'canceled' }
+      }
+      const cfg = request.tenant.config as any
+      try {
+        await fetch(`https://api.mercadopago.com/v1/orders/${encodeURIComponent(orderId)}/cancel`, {
+          method: 'POST', signal: AbortSignal.timeout(15_000),
+          headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${cfg?.payments?.pointAccessToken}`, 'X-Idempotency-Key': crypto.randomUUID() },
+        })
+      } catch { /* the lookup below decides */ }
+      const after = await verifyPointOrder({ orderId, accessToken: cfg?.payments?.pointAccessToken, terminalId: cfg?.payments?.pointTerminalId, expectedTotal: 0 })
+      if (after.ok) return reply.code(409).send({ error: 'El cliente ya pagó en la terminal. La venta se registra sola.', status: 'paid' })
+      if (after.reason === 'rejected') { await closePointOrder(draft, 'canceled'); return { status: 'canceled' } }
+      // Not confirmed either way: the order stays open (the worker settles it) and nobody is told it was canceled.
+      return reply.code(409).send({ error: 'No pudimos confirmar la cancelación. Revisa la terminal: si el cobro sigue ahí, cancélalo desde la terminal.', status: 'unknown' })
+    }
 
     // Staging simulator
     if (pointMockEnabled()) {
@@ -188,11 +243,25 @@ export async function pointRoutes(app: FastifyInstance) {
     if (!pointMockEnabled()) return reply.code(404).send({ error: 'Not found' })
     const { orderId } = request.params as { orderId: string }
     if (!validPointOrderId(orderId)) return reply.code(400).send({ error: INVALID_ORDER_ERROR })
-    const { outcome } = request.body as { outcome: 'paid' | 'canceled' }
+    const { outcome, amount } = request.body as { outcome: 'paid' | 'canceled'; amount?: number }
     if (outcome !== 'paid' && outcome !== 'canceled') return reply.code(400).send({ error: 'outcome must be paid or canceled' })
-    const ok = resolveMockOrder(orderId, outcome)
+    // `amount`: what the customer really paid (a tip added at the terminal makes it larger than the charge).
+    if (amount !== undefined && (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0)) return reply.code(400).send({ error: 'amount must be a positive number' })
+    const ok = resolveMockOrder(orderId, outcome, amount)
     if (!ok) return reply.code(400).send({ error: 'Order not found' })
     return { ok: true, outcome }
+  })
+
+  // [Simulator only] Run the worker's reconcile for this store right now, as if the grace period had passed.
+  // The simulator's orders live in the API process, so the worker cannot see them; the real terminal is reconciled by the worker.
+  app.post('/api/admin/point/mock-reconcile', { preHandler: requirePermission('sales.create') }, async (request, reply) => {
+    if (!pointMockEnabled()) return reply.code(404).send({ error: 'Not found' })
+    const body = (request.body ?? {}) as { graceMinutes?: number }
+    const grace = typeof body.graceMinutes === 'number' && body.graceMinutes >= 0 ? body.graceMinutes : 0
+    return reconcilePointOrders({
+      tenantId: request.tenant.id, graceMinutes: grace,
+      log: (msg, extra) => request.log.info({ ...extra }, msg),
+    })
   })
 
   // Expose whether the mock is active (so the POS can show test controls)
@@ -227,7 +296,56 @@ export async function pointRoutes(app: FastifyInstance) {
       })
       return reply.code(400).send({ error: PAID_NOT_REGISTERED_ERROR })
     }
-    if (!Array.isArray(items) || !items.length) return reply.code(400).send({ error: 'orderId and items required' })
+
+    // D-5: an order the server froze at charge time is registered from that frozen cart, whatever the browser sends now
+    // (the body is ignored: a price change, an edited cart or a forged total cannot reach the sale). The paid state is
+    // always asked to Mercado Pago, never taken from our own label, so a "canceled" order the terminal did collect is
+    // still registered (the charge is final) and one it did not collect never is.
+    const frozen = await findPointOrder(request.tenant.id, orderId)
+    if (frozen) {
+      if (frozen.status === 'registered') {
+        if (frozen.saleId) return { ok: true, saleId: frozen.saleId, duplicate: true }
+        return reply.code(409).send({ error: 'Esta venta ya se registró.' }) // its sale was removed since: never registered a second time
+      }
+      const cfg = request.tenant.config as any
+      const check = await verifyPointOrder({ orderId, accessToken: cfg?.payments?.pointAccessToken, terminalId: cfg?.payments?.pointTerminalId, expectedTotal: 0 })
+      timer.mark('verificar con Mercado Pago')
+      if (!check.ok) {
+        if (check.reason === 'rejected') await closePointOrder(frozen, 'canceled')
+        else if (check.reason !== 'pending') request.log.warn({ orderId, reason: check.reason }, '[point] register-sale (server order) rejected by order verification')
+        return replyForFailedVerification(reply, check.reason)
+      }
+      try {
+        const done = await registerPointOrder({ order: frozen, paid: check.amount, via: 'browser', tenantConfig: cfg, log: request.log })
+        timer.mark('guardar')
+        warnIfSlowSteps(request.log, 'ventas: registro de Point lento', { saleId: done.saleId, orderId }, timer)
+        return { ok: true, saleId: done.saleId, ...(done.duplicate ? { duplicate: true } : {}), ...(done.loyalty ? { loyalty: done.loyalty } : {}) }
+      } catch (e: any) {
+        request.log.error({ orderId, error: e?.message }, '[point] PAID server order could not be registered; the worker will retry (audit row point_paid_not_registered if it cannot)')
+        await auditPaidNotRegistered(frozen, check.amount, 'register_failed', String(e?.message ?? e).slice(0, 200)).catch(() => {})
+        return reply.code(502).send({ error: POINT_PAID_NOT_REGISTERED_ERROR })
+      }
+    }
+    if (pointServerOrderOn(request.tenant.config)) {
+      // The store runs the new flow and this order has no frozen cart: a browser-sent cart is never trusted here, or the
+      // old path would be a way around the new one. An old page whose charge was paid before the switch was turned on
+      // leaves a trace so the administrator registers it by hand.
+      const sold = await db.query.sales.findFirst({ where: (sa, { eq, and }) => and(eq(sa.tenantId, request.tenant.id), eq(sa.pointOrderId, orderId)) })
+      if (sold) return { ok: true, saleId: sold.id, duplicate: true }
+      const cfg = request.tenant.config as any
+      const paidCheck = await verifyPointOrder({ orderId, accessToken: cfg?.payments?.pointAccessToken, terminalId: cfg?.payments?.pointTerminalId, expectedTotal: 0 })
+      request.log.warn({ orderId, paid: paidCheck.ok }, '[point] register-sale refused: browser-sent cart while the store runs server orders')
+      if (paidCheck.ok) {
+        await auditPaidOrderNotRegistered({ tenantId: request.tenant.id, userId: request.user.id, orderId, reason: 'cart_without_server_order', paidAmount: paidCheck.amount, body: rawBody })
+        return reply.code(400).send({ error: PAID_NOT_REGISTERED_ERROR })
+      }
+      return reply.code(409).send({ error: POINT_RELOAD_ERROR, code: POINT_RELOAD_CODE })
+    }
+    if (!Array.isArray(items) || !items.length) {
+      // A page of the new flow against a store that went back to the old one: no cart came, there is nothing to register from.
+      if (Array.isArray(items) === false && rawBody.items === undefined) return reply.code(409).send({ error: POINT_RELOAD_ERROR, code: POINT_RELOAD_CODE })
+      return reply.code(400).send({ error: 'orderId and items required' })
+    }
 
     // "Cashier on shift" attribution (admin/manager only)
     let effectiveUserId = request.user.id

@@ -8,6 +8,7 @@ import { DatePicker } from '@/components/DatePicker'
 import { computePosTotal } from '@/lib/pos-totals'
 import { calculateCampaignDiscount, readCampaignsResponse } from '@/lib/pos-campaigns'
 import { registerPointSale } from '@/lib/point-register'
+import { buildServerChargeBody, readPendingPointOrder } from '@/lib/point-server-order'
 import { PosLoyaltyModal, type PosCard } from './PosLoyaltyModal'
 import { PosCartActions } from './PosCartActions'
 import { useConfirmDialog } from '@/components/ConfirmDialog'
@@ -26,6 +27,8 @@ const CART_KEY = 'storehub-cart'
 const COMANDAS_KEY = 'storehub-comandas'
 const POS_EXTRAS_KEY = 'storehub-pos-extras'
 const POS_LOYALTY_KEY = 'storehub-pos-loyalty'
+// The Point charge in progress (server orders): lets a reload or a closed tab come back to the same payment screen.
+const POINT_PENDING_KEY = 'storehub-point-pending'
 // Decision 2026-12-05: a card scanned more than 2 h before checkout asks before adding the stamp (same as the server).
 const LATE_SCAN_MS = 120 * 60_000
 
@@ -92,7 +95,8 @@ export default function POSPage() {
   const [tip, setTip] = useState(0)
   const [paymentMethod, setPaymentMethod] = useState('cash')
   const [paidWith, setPaidWith] = useState('')
-  const [pointModal, setPointModal] = useState<{ orderId: string; status: string } | null>(null)
+  // serverOrder: the server priced and froze this charge (store switch pointServerOrder); total is then ITS total.
+  const [pointModal, setPointModal] = useState<{ orderId: string; status: string; serverOrder?: boolean; total?: number } | null>(null)
   const [tipReminderAction, setTipReminderAction] = useState<'checkout' | 'point' | null>(null)
   const [tipReminderAmount, setTipReminderAmount] = useState('')
 
@@ -172,6 +176,8 @@ export default function POSPage() {
   // Point simulator status (staging only)
   const { data: pointMock } = useQuery({ queryKey: ['point-mock-status'], queryFn: () => api('/api/admin/point/mock-status', { token }), enabled: !!token })
   const mockEnabled = pointMock?.mockEnabled ?? false
+  // Plan switch set by the platform (D-5): the server decides the Point charge amount from the cart.
+  const pointServerOrder = tenantConfig?.config?.modules?.pointServerOrder === true && tenantConfig?.config?.modules?.pos !== false
 
   // Cashier-on-shift selector (admin/manager only)
   const { data: cashiers } = useQuery({ queryKey: ['cashiers'], queryFn: () => api('/api/admin/users/cashiers', { token }), enabled: !!token && canManageCashier })
@@ -354,16 +360,60 @@ export default function POSPage() {
     const label: Record<string, string> = { stamped: 'sello sumado', daily_limit: 'ya tenía su sello de hoy', late: 'sin sello', inactive: 'tarjeta inactiva', pending: 'sello al aprobarse la venta', redeemed: 'premio canjeado', reward_unavailable: 'ya no tenía premio (avisa al administrador)' }
     setToast('🎟️ ' + results.map(r => `${(r.customerName ?? 'Tarjeta').split(' ')[0]}: ${label[r.status] ?? 'sin sello'}`).join(' · '))
   }
-  /** Start a Point charge: same loyalty checks as Cobrar, BEFORE the terminal charges. */
-  const chargePoint = async (amount: number) => {
+  /** Start a Point charge: same loyalty checks as Cobrar, BEFORE the terminal charges. `tipValue`: the tip of THIS charge (the state is not updated yet when the tip reminder calls). */
+  const chargePoint = async (amount: number, tipValue: number = tip) => {
     const prep = await prepareLoyalty()
     if (!prep) return
     pointLoyalty.current = prep.loyaltyCards
     try {
+      if (pointServerOrder) { await chargePointByServer(amount, tipValue, prep.loyaltyCards); return }
       const res = await api('/api/admin/point/charge', { method: 'POST', token, body: JSON.stringify({ amount, description: `Venta POS - ${itemCount} productos`, items: cart }) })
       setPointModal({ orderId: res.orderId, status: 'created' })
     } catch (e: any) { await ask({ title: 'No se pudo enviar a la terminal', message: e.message ?? 'Error', confirmLabel: 'Entendido', hideCancel: true }) }
   }
+  /**
+   * D-5: the server prices the cart and charges the terminal ITS total. The screen's total travels only as a check: if
+   * the server's differs (a price changed, an offer, the day) the cashier is asked with the server's number, and only
+   * that number can be charged.
+   */
+  const chargePointByServer = async (shownTotal: number, tipValue: number, loyaltyCards: Array<{ token: string; confirmLate?: boolean; rewardItemIndex?: number }> | undefined) => {
+    const send = (expectedTotal: number) => api('/api/admin/point/charge', {
+      method: 'POST', token,
+      body: JSON.stringify(buildServerChargeBody({
+        cart, loyaltyCards, discount, tip: tipValue, expectedTotal, clientRequestId: getCheckoutKey(),
+        ...(canManageCashier && selectedCashierId ? { onBehalfOfUserId: selectedCashierId } : {}),
+      })),
+    })
+    let res: any
+    try { res = await send(shownTotal) } catch (e: any) {
+      if (e?.code !== 'POINT_TOTAL_CHANGED' || typeof e.serverTotal !== 'number') throw e
+      const yes = await ask({
+        title: 'El total cambió',
+        message: `En pantalla el total es ${formatMoney(Math.round(shownTotal * 100))}, pero ahora es ${formatMoney(Math.round(e.serverTotal * 100))} (un precio u oferta cambió). ¿Cobrar ${formatMoney(Math.round(e.serverTotal * 100))} en la terminal?`,
+        confirmLabel: `Sí, cobrar ${formatMoney(Math.round(e.serverTotal * 100))}`, cancelLabel: 'No',
+      })
+      if (!yes) return
+      res = await send(e.serverTotal)
+    }
+    const total = Number(res.total)
+    try { localStorage.setItem(`${POINT_PENDING_KEY}:${params.slug}`, JSON.stringify({ orderId: res.orderId, total, at: Date.now(), ...(multicomandaEnabled && { comandaId: comandasState.activeId }) })) } catch {}
+    setPointModal({ orderId: res.orderId, status: 'created', serverOrder: true, total })
+  }
+  const clearPendingPoint = () => { try { localStorage.removeItem(`${POINT_PENDING_KEY}:${params.slug}`) } catch {} }
+  // A charge left open by a reload or a closed tab: back to its payment screen, so the sale is registered and the cart
+  // is not charged a second time.
+  const resumedPoint = useRef(false)
+  useEffect(() => {
+    if (resumedPoint.current || !pointServerOrder || !comandasLoaded || !singleCartLoaded) return
+    resumedPoint.current = true
+    let pending = null
+    try { pending = readPendingPointOrder(localStorage.getItem(`${POINT_PENDING_KEY}:${params.slug}`)) } catch {}
+    if (!pending) { clearPendingPoint(); return }
+    if (multicomandaEnabled && pending.comandaId && comandasState.comandas.some(c => c.id === pending!.comandaId)) {
+      setComandasState(prev => ({ ...prev, activeId: pending!.comandaId! }))
+    }
+    setPointModal({ orderId: pending.orderId, status: 'created', serverOrder: true, total: pending.total })
+  }, [pointServerOrder, comandasLoaded, singleCartLoaded])
 
   const openCashMutation = useMutation({
     mutationFn: (floatAmount: number) => api('/api/admin/cash-session/open', { method: 'POST', body: JSON.stringify({ openingFloat: floatAmount }), token }),
@@ -950,7 +1000,7 @@ export default function POSPage() {
               <button onClick={async () => {
                 if (tipReminderEnabled && tip === 0) { setTipReminderAction('point'); setTipReminderAmount(''); return }
                 try {
-                  await chargePoint(total)
+                  await chargePoint(total, tip)
                 } catch (e: any) { alert(e.message ?? 'Error al enviar a terminal') }
               }} className="flex-1 py-2.5 rounded-lg bg-[#009ee3] text-white text-sm font-medium hover:bg-[#007eb5] transition-colors">
                 {mockEnabled ? '💳 Terminal (test)' : '💳 Terminal'}
@@ -1360,7 +1410,7 @@ export default function POSPage() {
                   // Proceed after a tick so tip state updates
                   setTimeout(async () => {
                     if (tipReminderAction === 'point') {
-                      await chargePoint(computePosTotal(subtotal - rewards.rewardDiscount, discount, campaignResult.totalDiscount, Number(tipReminderAmount)))
+                      await chargePoint(computePosTotal(subtotal - rewards.rewardDiscount, discount, campaignResult.totalDiscount, Number(tipReminderAmount)), Number(tipReminderAmount))
                     } else { handleCheckout() }
                   }, 100)
                 }} className="btn-primary w-full">Cobrar con propina (${tipReminderAmount})</button>
@@ -1368,7 +1418,7 @@ export default function POSPage() {
               <button onClick={async () => {
                 setTipReminderAction(null)
                 if (tipReminderAction === 'point') {
-                  await chargePoint(total)
+                  await chargePoint(total, 0)
                 } else { handleCheckout() }
               }} className="w-full py-2 rounded-lg border border-[var(--color-border)] text-sm text-[var(--color-text)] hover:bg-[var(--color-surface)]">Sin propina</button>
             </div>
@@ -1382,7 +1432,8 @@ export default function POSPage() {
           orderId={pointModal.orderId}
           token={token}
           cart={cart}
-          total={total}
+          total={pointModal.serverOrder && pointModal.total !== undefined ? pointModal.total : total}
+          serverOrder={pointModal.serverOrder === true}
           discount={discount}
           tip={tip}
           tenantName={tenantConfig?.name ?? ''}
@@ -1391,6 +1442,8 @@ export default function POSPage() {
           loyaltyCards={pointLoyalty.current}
           onSuccess={() => {
             setPointModal(null)
+            clearPendingPoint()
+            checkoutKey.current = null
             pointLoyalty.current = undefined
             if (!multicomandaEnabled) setSingleLoyalty([])
             if (multicomandaEnabled) {
@@ -1406,16 +1459,21 @@ export default function POSPage() {
             setDiscount(0); setTip(0); setPaidWith(''); clearPosExtras()
             queryClient.invalidateQueries({ queryKey: ['products'] })
           }}
-          onCancel={() => setPointModal(null)}
+          onCancel={() => { setPointModal(null); clearPendingPoint(); checkoutKey.current = null }}
         />
       )}
     </>
   )
 }
 
-function PointPaymentModal({ orderId, token, cart, total, discount, tip, tenantName, mockEnabled, onBehalfOfUserId, loyaltyCards, onSuccess, onCancel }: { orderId: string; token: string; cart: any[]; total: number; discount: number; tip: number; tenantName: string; mockEnabled?: boolean; onBehalfOfUserId?: string; loyaltyCards?: Array<{ token: string; confirmLate?: boolean }>; onSuccess: () => void; onCancel: () => void }) {
+function PointPaymentModal({ orderId, token, cart, total, serverOrder, discount, tip, tenantName, mockEnabled, onBehalfOfUserId, loyaltyCards, onSuccess, onCancel }: { orderId: string; token: string; cart: any[]; total: number; serverOrder?: boolean; discount: number; tip: number; tenantName: string; mockEnabled?: boolean; onBehalfOfUserId?: string; loyaltyCards?: Array<{ token: string; confirmLate?: boolean }>; onSuccess: () => void; onCancel: () => void }) {
   const [status, setStatus] = useState('created')
   const [error, setError] = useState('')
+  // The terminal collected but the sale could not be registered here: the cart is cleared anyway (the server registers it
+  // on its own), so it cannot be charged twice.
+  const [paidNotice, setPaidNotice] = useState(false)
+  const [cancelNote, setCancelNote] = useState('')
+  const [terminalTip, setTerminalTip] = useState('')
   const [paid, setPaid] = useState(false)
   const [printing, setPrinting] = useState(false)
   const [printed, setPrinted] = useState(false)
@@ -1434,13 +1492,18 @@ function PointPaymentModal({ orderId, token, cart, total, discount, tip, tenantN
           // Register the sale. The server verifies the order with Mercado Pago
           // and is idempotent, so retrying is safe. The charge itself is never
           // retried: a definitive rejection shows the server's message as is.
-          registerPointSale(api, token, {
+          registerPointSale(api, token, serverOrder ? { orderId } : {
             orderId,
             items: cart.map(i => ({ productId: i.productId, name: i.name, quantity: i.quantity, price: i.price, modifiers: i.modifiers })),
             total, discount, tip, ...(onBehalfOfUserId && { onBehalfOfUserId }),
             ...(loyaltyCards?.length && { loyaltyCards }),
           }).then(result => {
             if (result.ok || !active) return
+            if (serverOrder) {
+              setPaidNotice(true)
+              setError(result.message ?? 'El pago se acreditó en la terminal. La venta se registrará sola en unos minutos. No vuelvas a cobrar; si no aparece en Ventas, avísale al administrador.')
+              return
+            }
             setError(result.message ?? 'El pago se acreditó en la terminal, pero no se pudo registrar la venta. Avísale al administrador para registrarla manualmente.')
           })
           setPaid(true)
@@ -1475,7 +1538,11 @@ function PointPaymentModal({ orderId, token, cart, total, discount, tip, tenantN
   const handleCancel = async () => {
     try {
       await api(`/api/admin/point/cancel/${orderId}`, { method: 'POST', token })
-    } catch {}
+    } catch (e: any) {
+      // Server orders: the customer may have paid at that very moment, or the terminal did not confirm the cancel. The
+      // order stays open and the screen keeps waiting, so the payment is not lost.
+      if (serverOrder && e?.status === 409) { setCancelNote(e.message ?? 'No se pudo cancelar el cobro.'); return }
+    }
     setError('Orden cancelada. Si la terminal aún muestra el cobro, cancélalo desde el botón rojo de la terminal.')
   }
 
@@ -1485,7 +1552,7 @@ function PointPaymentModal({ orderId, token, cart, total, discount, tip, tenantN
         <div className="bg-white rounded-xl shadow-xl w-full max-w-xs p-6 text-center">
           <p className="text-4xl mb-3">⚠️</p>
           <p className="text-sm font-medium text-[var(--color-text-dark)] mb-4">{error}</p>
-          <button onClick={onCancel} className="btn-primary w-full">Entendido</button>
+          <button onClick={paidNotice ? onSuccess : onCancel} className="btn-primary w-full">Entendido</button>
         </div>
       </div>
     )
@@ -1523,13 +1590,15 @@ function PointPaymentModal({ orderId, token, cart, total, discount, tip, tenantN
           <div className="mb-3 p-3 rounded-lg border border-dashed border-amber-300 bg-amber-50">
             <p className="text-[10px] font-medium text-amber-700 mb-2">🧪 Simulador (solo staging)</p>
             <div className="flex gap-2">
-              <button onClick={() => api(`/api/admin/point/mock-resolve/${orderId}`, { method: 'POST', token, body: JSON.stringify({ outcome: 'paid' }) }).catch(() => {})}
+              <button onClick={() => api(`/api/admin/point/mock-resolve/${orderId}`, { method: 'POST', token, body: JSON.stringify({ outcome: 'paid', ...(Number(terminalTip) > 0 && { amount: Math.round((total + Number(terminalTip)) * 100) / 100 }) }) }).catch(() => {})}
                 className="flex-1 py-1.5 rounded-lg bg-green-500 text-white text-xs font-medium hover:bg-green-600">Cliente pagó</button>
               <button onClick={() => api(`/api/admin/point/mock-resolve/${orderId}`, { method: 'POST', token, body: JSON.stringify({ outcome: 'canceled' }) }).catch(() => {})}
                 className="flex-1 py-1.5 rounded-lg bg-red-400 text-white text-xs font-medium hover:bg-red-500">Cliente canceló</button>
             </div>
+            <input type="number" min="0" value={terminalTip} onChange={e => setTerminalTip(e.target.value)} placeholder="Propina en la terminal $ (opcional)" className="input w-full text-center text-xs mt-2" />
           </div>
         )}
+        {cancelNote && <p className="text-xs text-amber-700 mb-3">{cancelNote}</p>}
 
         <button onClick={handleCancel} className="w-full py-2 rounded-lg border border-[var(--color-border)] text-sm text-[var(--color-text)] hover:bg-[var(--color-surface)]">
           Cancelar

@@ -16,10 +16,14 @@ export interface RegisterPointSaleBody {
   loyaltyCards?: Array<{ token: string; confirmLate?: boolean }>
 }
 
+// With the store switch pointServerOrder ON only the order id travels: the server registers from the cart it froze at
+// charge time (lib/point-server-order.ts), so there is nothing here for a price change or a closed tab to break.
+export type RegisterPointSaleRequest = RegisterPointSaleBody | { orderId: string }
+
 export async function registerPointSale(
   apiCall: (url: string, options: Record<string, unknown>) => Promise<any>,
   token: string,
-  body: RegisterPointSaleBody,
+  body: RegisterPointSaleRequest,
   delayMs = 2000,
 ): Promise<{ ok: boolean; message?: string }> {
   for (let attempt = 0; attempt < 5; attempt++) {

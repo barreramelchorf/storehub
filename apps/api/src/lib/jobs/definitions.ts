@@ -23,6 +23,8 @@ export const JOBS = {
   googleReconcile: 'loyalty-google-reconcile',
   // Landing demo: void demo cards after 24 h and delete the old ones (lib/loyalty/demo-expire.ts).
   demoExpire: 'loyalty-demo-expire',
+  // Point orders the browser never registered (lib/point-server-order.ts, reconcilePointOrders).
+  pointReconcile: 'point-reconcile',
 } as const
 
 export const QUEUES: QueueDefinition[] = [
@@ -34,4 +36,5 @@ export const QUEUES: QueueDefinition[] = [
   { name: JOBS.programRefresh, retryLimit: 3, retryDelaySeconds: 30, heartbeatSeconds: 60, expireInSeconds: 3600 },
   { name: JOBS.googleReconcile, retryLimit: 0, heartbeatSeconds: 60, expireInSeconds: 3600 },
   { name: JOBS.demoExpire, retryLimit: 0, heartbeatSeconds: 60, expireInSeconds: 1800 },
+  { name: JOBS.pointReconcile, retryLimit: 0, heartbeatSeconds: 60, expireInSeconds: 600 },
 ]

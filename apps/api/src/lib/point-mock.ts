@@ -46,10 +46,21 @@ export function getMockOrder(orderId: string): { status: string; paymentStatus?:
   }
 }
 
-export function resolveMockOrder(orderId: string, outcome: 'paid' | 'canceled'): boolean {
+/** `amount` (paid only): what the customer really paid, e.g. a tip added at the terminal. Default: the amount charged. */
+export function resolveMockOrder(orderId: string, outcome: 'paid' | 'canceled', amount?: number): boolean {
   const order = orders.get(orderId)
   if (!order) return false
   order.status = outcome === 'paid' ? 'processed' : 'canceled'
+  if (outcome === 'paid' && amount !== undefined) order.amount = amount
+  return true
+}
+
+/** Like the real terminal: an order that was already paid cannot be canceled. Returns whether it is canceled now. */
+export function cancelMockOrderIfOpen(orderId: string): boolean {
+  const order = orders.get(orderId)
+  if (!order) return false
+  if (order.status === 'processed') return false
+  order.status = 'canceled'
   return true
 }
 

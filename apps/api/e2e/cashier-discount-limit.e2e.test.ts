@@ -268,6 +268,6 @@ describe('migración 0052: los roles que venden reciben sales.discount', () => {
 
   it('quedó en el diario de migraciones', () => {
     const journal = JSON.parse(readFileSync(fileURLToPath(new URL('../../../packages/db/migrations/meta/_journal.json', import.meta.url)), 'utf8'))
-    expect(journal.entries.at(-1).tag).toBe('0052_cashier_discount_permission')
+    expect(journal.entries.map((e: any) => e.tag)).toContain('0052_cashier_discount_permission')
   })
 })

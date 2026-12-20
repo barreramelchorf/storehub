@@ -84,7 +84,7 @@ export async function api<T = any>(path: string, opts: FetchOptions = {}): Promi
     if (res.status === 403 && body.code === 'must_change_password' && !isServer) onMustChangePassword?.()
     // status/code let callers distinguish transient failures (retry) from
     // definitive rejections (show the server message and stop).
-    throw Object.assign(new Error(body.error ?? 'Request failed'), { status: res.status, code: body.code })
+    throw Object.assign(new Error(body.error ?? 'Request failed'), { status: res.status, code: body.code, ...(typeof body.serverTotal === 'number' ? { serverTotal: body.serverTotal } : {}) })
   }
   return res.json()
 }

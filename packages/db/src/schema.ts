@@ -456,6 +456,38 @@ export const loyaltyPrizeProofs = pgTable('loyalty_prize_proofs', {
   index('loyalty_prize_proofs_tenant_idx').on(t.tenantId),
 ])
 
+// Server-side Point orders (migration 0054): the cart priced and frozen by the server BEFORE the terminal is charged.
+// With `modules.pointServerOrder` ON, `total` is the only amount sent to Mercado Pago and register-sale registers from
+// this row. status: creating | sent | registered | canceled | expired | failed.
+export const pointOrders = pgTable('point_orders', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id, { onDelete: 'cascade' }),
+  userId: uuid('user_id').notNull().references(() => users.id),
+  saleUserId: uuid('sale_user_id').notNull().references(() => users.id),
+  clientRequestId: uuid('client_request_id'),
+  mpOrderId: text('mp_order_id'),
+  status: text('status').notNull().default('creating'),
+  items: jsonb('items').notNull(),
+  cards: jsonb('cards').notNull().default([]),
+  itemsTotal: numeric('items_total', { precision: 10, scale: 2 }).notNull(),
+  campaignDiscount: numeric('campaign_discount', { precision: 10, scale: 2 }).notNull().default('0'),
+  rewardDiscount: numeric('reward_discount', { precision: 10, scale: 2 }).notNull().default('0'),
+  manualDiscount: numeric('manual_discount', { precision: 10, scale: 2 }).notNull().default('0'),
+  tip: numeric('tip', { precision: 10, scale: 2 }).notNull().default('0'),
+  total: numeric('total', { precision: 10, scale: 2 }).notNull(),
+  audit: jsonb('audit').notNull().default({}),
+  paidAmount: numeric('paid_amount', { precision: 10, scale: 2 }),
+  saleId: uuid('sale_id').references(() => sales.id, { onDelete: 'set null' }),
+  registeredVia: text('registered_via'),
+  createdAt: timestamp('created_at').notNull().defaultNow(),
+  updatedAt: timestamp('updated_at').notNull().defaultNow(),
+}, (t) => [
+  uniqueIndex('point_orders_mp_order_unique').on(t.tenantId, t.mpOrderId).where(sql`${t.mpOrderId} IS NOT NULL`),
+  uniqueIndex('point_orders_client_request_unique').on(t.tenantId, t.clientRequestId)
+    .where(sql`${t.clientRequestId} IS NOT NULL AND ${t.status} IN ('creating', 'sent', 'registered')`),
+  index('point_orders_open_idx').on(t.createdAt).where(sql`${t.status} IN ('creating', 'sent')`),
+])
+
 // Apple Pass Registrations (dispositivos para push, requerido por el web service de Apple)
 export const applePassRegistrations = pgTable('apple_pass_registrations', {
   id: uuid('id').primaryKey().defaultRandom(),
