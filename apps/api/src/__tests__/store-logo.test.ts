@@ -129,6 +129,10 @@ describe('logo: almacenamiento y limpieza', () => {
     expect(await managedLogoProblem(logoFileUrl(TENANT, 'b'.repeat(32), 'master'), TENANT)).toMatch(/ya no está disponible/)
     expect(await managedLogoProblem('https://externo.example/x.png', TENANT)).toBeNull()
     expect(await managedLogoProblem(undefined, TENANT)).toBeNull()
+    // Foto o PDF de otra tienda no sirve como logo; un archivo propio o una ruta sin tienda lo decide otra regla.
+    expect(await managedLogoProblem(`/api/public/storage/tenants/${OTHER}/products/x.webp`, TENANT)).toMatch(/no pertenece/)
+    expect(await managedLogoProblem(`/api/public/storage/tenants/${TENANT}/products/x.webp`, TENANT)).toBeNull()
+    expect(await managedLogoProblem('/api/public/storage/logo.png', TENANT)).toBeNull()
   })
 
   it('limpieza: borra solo lo viejo y sin uso, dentro del tenant, y nunca lo que no es carpeta de logo', async () => {

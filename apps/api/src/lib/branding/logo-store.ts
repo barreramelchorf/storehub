@@ -4,6 +4,7 @@
  */
 import { getAssetStore } from '../loyalty/wallet-assets.js'
 import { logoDir, parseManagedLogoUrl, type NormalizedLogo } from './logo-image.js'
+import { storageOwnerOf } from '@storehub/schemas'
 
 /** Unreferenced logos younger than this are kept: an admin may have uploaded one and not saved yet. */
 export const LOGO_CLEANUP_MIN_AGE_MS = 7 * 24 * 3600 * 1000
@@ -119,7 +120,11 @@ export async function pruneUnusedLogos(
  */
 export async function managedLogoProblem(url: string | null | undefined, tenantId: string): Promise<string | null> {
   const m = parseManagedLogoUrl(url)
-  if (!m) return null
+  if (!m) {
+    // Any other file of another store's folder (a product photo, a PDF) is not a usable logo either.
+    const owner = storageOwnerOf(url)
+    return owner && owner !== tenantId ? 'Ese logo no pertenece a esta tienda. Súbelo de nuevo.' : null
+  }
   if (m.tenantId !== tenantId) return 'Ese logo no pertenece a esta tienda. Súbelo de nuevo.'
   if (!(await logoExists(m.key))) return 'El logo ya no está disponible. Súbelo de nuevo.'
   return null

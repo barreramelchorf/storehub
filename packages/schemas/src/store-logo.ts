@@ -41,3 +41,49 @@ export function logoIconUrl(logoUrl: string | null | undefined, size: 32 | 180):
   const m = parseManagedLogoUrl(raw)
   return m ? logoFileUrl(m.tenantId, m.hash, size === 32 ? 'icon-32' : 'icon-180') : raw
 }
+
+// ─── Storage keys owned by a store ──────────────────────────────────────────────────────────────
+
+/** Folders a store writes under `tenants/<tenantId>/`: product photos, logo folders, PDFs. */
+export type StorageArea = 'products' | 'logo' | 'docs'
+
+const KEY_SEGMENT_RE = /^[A-Za-z0-9._-]+$/
+const BUCKET_PATH_PREFIX = '/storehub/' // older absolute URLs carried the bucket name instead of /api/public/storage/
+
+/**
+ * Storage key (`tenants/<tenantId>/<area>/...`) that `urlOrKey` points at, or null when it does not point at an
+ * object of THIS store. Accepts a bare key, the relative public URL, an absolute URL with that path and the older
+ * `.../storehub/<key>` form. Used before saving a reference to a file and before deleting one, so a store can
+ * neither reference nor remove another store's files. Dot segments, `%`, backslashes and empty segments are refused.
+ */
+export function ownStorageKey(tenantId: string, urlOrKey: string | null | undefined, area?: StorageArea): string | null {
+  const raw = (urlOrKey ?? '').trim()
+  if (!raw || !tenantId) return null
+  let key: string
+  if (raw.startsWith('tenants/')) {
+    if (/[?#\\]/.test(raw)) return null
+    key = raw
+  } else {
+    let path: string
+    try { path = new URL(raw, 'http://placeholder.invalid').pathname } catch { return null }
+    if (path.startsWith(PUBLIC_PREFIX)) key = path.slice(PUBLIC_PREFIX.length)
+    else if (path.startsWith(BUCKET_PATH_PREFIX)) key = path.slice(BUCKET_PATH_PREFIX.length)
+    else return null
+  }
+  const parts = key.split('/')
+  if (parts.length < 4 || parts[0] !== 'tenants' || parts[1] !== tenantId) return null
+  if (area && parts[2] !== area) return null
+  for (const part of parts) if (part === '.' || part === '..' || !KEY_SEGMENT_RE.test(part)) return null
+  return key
+}
+
+/** Tenant id when `url` is a path into OUR storage under another store's folder (`tenants/<id>/...`), else null. */
+export function storageOwnerOf(url: string | null | undefined): string | null {
+  const raw = (url ?? '').trim()
+  if (!raw) return null
+  let path: string
+  try { path = new URL(raw, 'http://placeholder.invalid').pathname } catch { return null }
+  const key = path.startsWith(PUBLIC_PREFIX) ? path.slice(PUBLIC_PREFIX.length) : path.startsWith(BUCKET_PATH_PREFIX) ? path.slice(BUCKET_PATH_PREFIX.length) : ''
+  const m = /^tenants\/([^/]+)\//.exec(key)
+  return m ? m[1] : null
+}

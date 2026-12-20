@@ -80,7 +80,8 @@ export const productSchema = z.object({
   name: z.string().min(1).max(200),
   description: z.string().max(1000).nullable().optional(),
   price: z.number().positive(),
-  images: z.array(z.string().url()).default([]),
+  // Only the store's own photos (checked against the store in the API: ownStorageKey); the shape is limited here.
+  images: z.array(z.string().trim().min(1).max(500)).max(10).default([]),
   stock: z.number().int().min(0).default(0),
   minStock: z.number().int().min(0).default(0),
   active: z.boolean().default(true),

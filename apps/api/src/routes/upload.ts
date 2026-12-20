@@ -6,6 +6,7 @@ import { randomUUID } from 'crypto'
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission } from '../middleware/permissions.js'
 import { storageClient, BUCKET, ensureBucket, getPublicUrl } from '../plugins/storage.js'
+import { removeProductImageFiles } from '../lib/product-images.js'
 
 export async function uploadRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate)
@@ -65,12 +66,7 @@ export async function uploadRoutes(app: FastifyInstance) {
 
     // Remove old image(s) from object storage
     const currentImages = (product.images as string[]) ?? []
-    for (const oldUrl of currentImages) {
-      try {
-        const match = oldUrl.match(/\/api\/public\/storage\/(.+)$/) ?? oldUrl.match(/\/storehub\/(.+)$/)
-        if (match) await storageClient.removeObject(BUCKET, match[1])
-      } catch {}
-    }
+    await removeProductImageFiles(tenantId, currentImages, request.log, id)
 
     // Replace all images with the new one
     const updatedImages = [imageUrl]
@@ -93,12 +89,7 @@ export async function uploadRoutes(app: FastifyInstance) {
     if (!product) return reply.code(404).send({ error: 'Product not found' })
 
     const currentImages = (product.images as string[]) ?? []
-    for (const oldUrl of currentImages) {
-      try {
-        const match = oldUrl.match(/\/api\/public\/storage\/(.+)$/) ?? oldUrl.match(/\/storehub\/(.+)$/)
-        if (match) await storageClient.removeObject(BUCKET, match[1])
-      } catch {}
-    }
+    await removeProductImageFiles(tenantId, currentImages, request.log, id)
 
     await db.update(products)
       .set({ images: [] })

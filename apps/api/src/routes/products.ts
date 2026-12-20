@@ -5,6 +5,7 @@ import { productSchema } from '@storehub/schemas'
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission, requireAnyPermission } from '../middleware/permissions.js'
 import { owns } from '../lib/owned-ids.js'
+import { checkProductImages, removeProductImageFiles } from '../lib/product-images.js'
 
 export async function productRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate)
@@ -52,6 +53,9 @@ export async function productRoutes(app: FastifyInstance) {
     const body = productSchema.safeParse(request.body)
     if (!body.success) return reply.code(400).send({ error: body.error.flatten() })
     if (!(await owns('categories', body.data.categoryId, request.tenant.id))) return reply.code(400).send({ error: 'Elige una categoría válida.' })
+    const checked = checkProductImages(request.tenant.id, body.data.images)
+    if ('error' in checked) return reply.code(400).send({ error: checked.error })
+    body.data.images = checked.images
 
     const [product] = await db.insert(products).values({ ...body.data, tenantId: request.tenant.id, price: String(body.data.price) }).returning()
     return reply.code(201).send(product)
@@ -72,9 +76,25 @@ export async function productRoutes(app: FastifyInstance) {
 
     if (Object.keys(body.data).length === 0) return reply.code(400).send({ error: 'No hay cambios que guardar.' })
 
+    if (body.data.images !== undefined) {
+      const product = await db.query.products.findFirst({ where: (p, { eq, and }) => and(eq(p.id, id), eq(p.tenantId, request.tenant.id)), columns: { images: true } })
+      if (!product) return reply.code(404).send({ error: 'Not found' })
+      const checked = checkProductImages(request.tenant.id, body.data.images, (product.images as string[]) ?? [])
+      if ('error' in checked) return reply.code(400).send({ error: checked.error })
+      body.data.images = checked.images
+    }
+
     const { price, ...rest } = body.data; const values: Record<string, any> = { ...rest }; if (price !== undefined) values.price = String(price)
+    const [before] = values.images !== undefined
+      ? await db.select({ images: products.images }).from(products).where(and(eq(products.id, id), eq(products.tenantId, request.tenant.id)))
+      : []
     const [updated] = await db.update(products).set(values).where(and(eq(products.id, id), eq(products.tenantId, request.tenant.id))).returning()
     if (!updated) return reply.code(404).send({ error: 'Not found' })
+    // Photos the product no longer lists are removed from storage (own files only).
+    if (before) {
+      const kept = new Set((updated.images as string[]) ?? [])
+      await removeProductImageFiles(request.tenant.id, ((before.images as string[]) ?? []).filter((u) => !kept.has(u)), request.log, id)
+    }
     return updated
   })
 
@@ -84,20 +104,8 @@ export async function productRoutes(app: FastifyInstance) {
       const [deleted] = await db.delete(products).where(and(eq(products.id, id), eq(products.tenantId, request.tenant.id))).returning()
       if (!deleted) return reply.code(404).send({ error: 'Not found' })
 
-      // Remove images from object storage
-      const images = (deleted.images as string[]) ?? []
-      if (images.length > 0) {
-        try {
-          const { storageClient, BUCKET } = await import('../plugins/storage.js')
-          for (const imageUrl of images) {
-            // Extract path from URL: .../storehub/tenants/{id}/products/{file} → tenants/{id}/products/{file}
-            const match = imageUrl.match(/\/storehub\/(.+)$/)
-            if (match) await storageClient.removeObject(BUCKET, match[1])
-          }
-        } catch (e) {
-          request.log.warn({ err: e, productId: id }, 'Failed to remove product images from storage')
-        }
-      }
+      // Remove images from object storage (own files only)
+      await removeProductImageFiles(request.tenant.id, (deleted.images as string[]) ?? [], request.log, id)
 
       return { ok: true }
     } catch (e: any) {
