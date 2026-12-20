@@ -185,7 +185,9 @@ describe('contenido real del pase (filas de la base → .pkpass firmado con cert
     await admin().put(`/api/admin/loyalty/programs/${programId}`, programBody({ enabled: true, message: '' }))
     const on = await passOf()
     expect(off.locations).toBeUndefined()
-    expect(on.locations).toEqual([{ latitude: 19.4326, longitude: -99.1332, relevantText: 'Aquí sumas sellos en tu tarjeta' }])
+    // Default text for a stamps card in progress, with the store's real name (the pass uses tenants.name).
+    const [{ name }] = await sql`select name from tenants where id = ${store().id}`
+    expect(on.locations).toEqual([{ latitude: 19.4326, longitude: -99.1332, relevantText: `Estás cerca de ${name}. ¡Pasa por tu sello!` }])
     expect(strip(on)).toEqual(strip(off))
     expect(notifying(on)).toEqual(notifying(off))
 
