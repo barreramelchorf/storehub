@@ -50,7 +50,7 @@ Requisitos: iPhone real con una tarjeta de staging instalada, un programa de sta
 7. **Apagar y revertir.** Desmarcar «Mostrar la tarjeta…» y Guardar: reemite todas las tarjetas sin `locations` (Apple) y con `merchantLocations: null` (Google). Quitar el punto no está en la interfaz; el aviso apagado ya no lo usa. Revertir completo: desplegar la versión anterior no borra los datos (el campo extra de `notifications` lo ignora cualquier versión previa) y los pases ya emitidos con ubicación se limpian apagando antes de bajar la versión.
 
 ### 0.6 Pruebas corridas
-- API: `tsc` sin errores; `vitest` 723 pruebas antes de esta función, más las nuevas (`nearby-logic`, `nearby-silent-reissue`); ver el resultado final en la entrega.
+- API: `tsc` sin errores; `vitest` 730/730 tras rebase sobre `origin/main` (incluye `nearby-logic` y `nearby-silent-reissue`); web 124/124. e2e y navegador se corrieron antes del rebase.
 - e2e en Docker (imagen de producción de API y worker): `loyalty-nearby.e2e.test.ts` 13/13 (permisos, validación, guardado, reemisión encolada, pase real). Suite completa: todo pasó salvo lo que falló por el entorno local: el límite de inicios de sesión por IP (se reinicia la API) y los archivos que leen Redis con `E2E_REDIS_URL` (puerto 44141).
 - Navegador (`scripts/browser-loyalty-nearby.mjs`, web de producción): 11/11 en 1280 px y 390 px. `browser-mobile-audit.mjs`: todas las rutas a 360 px sin problemas; el paso «Carrito en computadora» no encontró productos en el POS local (no toca Lealtad; no investigado) [NV].
 
