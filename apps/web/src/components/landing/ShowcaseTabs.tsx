@@ -12,7 +12,7 @@ export function ShowcaseTabs({ id, label, items, active, onSelect }: {
   id: string; label: string; items: ShowcaseItem[]; active: number; onSelect: (i: number) => void
 }) {
   const tabs = useRef<Array<HTMLButtonElement | null>>([])
-  const choose = (i: number, focus: boolean) => { onSelect(i); if (focus) tabs.current[i]?.focus() }
+  const choose = (i: number, focus: boolean) => { onSelect(i); if (focus) tabs.current[i]?.focus(); tabs.current[i]?.scrollIntoView({ block: 'nearest', inline: 'nearest' }) }
   const onKey = (e: KeyboardEvent<HTMLButtonElement>) => {
     const n = items.length
     const next = e.key === 'ArrowRight' ? (active + 1) % n : e.key === 'ArrowLeft' ? (active - 1 + n) % n : e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 : null
@@ -23,7 +23,9 @@ export function ShowcaseTabs({ id, label, items, active, onSelect }: {
   const t = items[active]
   return (
     <div className="relative z-20 min-w-0">
-      <div role="tablist" aria-label={label} className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1 [scrollbar-width:none] lg:flex-wrap lg:overflow-visible">
+      {/* On a phone the tabs scroll sideways: a fade on the right edge says there are more (six tabs no longer fit). */}
+      <span aria-hidden="true" className="pointer-events-none absolute right-0 top-0 z-10 h-[44px] w-10 bg-gradient-to-l from-[#0b1020] to-transparent lg:hidden" />
+      <div role="tablist" aria-label={label} className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1 pr-8 [scrollbar-width:none] lg:flex-wrap lg:overflow-visible lg:pr-1">
         {items.map((c, i) => (
           <button
             key={c.key} ref={(el) => { tabs.current[i] = el }} type="button" role="tab" id={`${id}-tab-${c.key}`}
@@ -47,16 +49,18 @@ export function ShowcaseTabs({ id, label, items, active, onSelect }: {
  * A phone frame. Shared by the showcases and the hero. `iphone`: rounded, Dynamic Island. `android`: less rounded,
  * punch-hole camera and gesture bar. `tall` fits the Google Wallet card (longer than Apple's).
  */
-export function Phone({ children, className = '', variant = 'iphone', tall = false }: {
+export function Phone({ children, className = '', variant = 'iphone', tall = false, screenClassName = 'bg-[#16181d]' }: {
   children: React.ReactNode; className?: string; variant?: 'iphone' | 'android'; tall?: boolean
+  /** Screen background (e.g. a lock-screen wallpaper). The frame, camera and size stay the same for every phone. */
+  screenClassName?: string
 }) {
   const android = variant === 'android'
   return (
     <div data-device={variant} className={`w-[260px] bg-[#0b0d12] p-2.5 shadow-2xl ring-1 ring-white/10 ${android ? 'rounded-[1.9rem]' : 'rounded-[2.6rem]'} ${className}`}>
-      <div className={`relative overflow-hidden bg-[#16181d] px-4 pt-10 ${tall ? 'h-[530px]' : 'h-[440px]'} ${android ? 'rounded-[1.4rem]' : 'rounded-[2.1rem]'}`}>
+      <div className={`relative overflow-hidden ${screenClassName} px-4 pt-10 ${tall ? 'h-[530px]' : 'h-[440px]'} ${android ? 'rounded-[1.4rem]' : 'rounded-[2.1rem]'}`}>
         {android
-          ? <div className="absolute left-1/2 top-3 h-3.5 w-3.5 -translate-x-1/2 rounded-full bg-black ring-2 ring-white/5" aria-hidden="true" />
-          : <div className="absolute left-1/2 top-2.5 h-6 w-24 -translate-x-1/2 rounded-full bg-black" aria-hidden="true" />}
+          ? <div className="absolute left-1/2 top-3 z-10 h-3.5 w-3.5 -translate-x-1/2 rounded-full bg-black ring-2 ring-white/5" aria-hidden="true" />
+          : <div className="absolute left-1/2 top-2.5 z-10 h-6 w-24 -translate-x-1/2 rounded-full bg-black" aria-hidden="true" />}
         {children}
         {android && <div className="absolute bottom-2 left-1/2 h-1 w-24 -translate-x-1/2 rounded-full bg-white/30" aria-hidden="true" />}
       </div>

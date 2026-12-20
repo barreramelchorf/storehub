@@ -77,7 +77,7 @@ export function LandingPage({ whatsapp, walletPendingMs, demoConfig }: { whatsap
     customerName: 'Ana', businessName: sample.businessName, points: SAMPLE_POINTS, rewardThreshold: sample.rewardThreshold, rewardDescription: sample.rewardDescription,
   })
   // The lock-screen suggestion says what the system really says for the sample card (shared function, not copied).
-  const nearbyText = defaultNearbyText({ cardType: 'stamps', points: SAMPLE_POINTS, rewardThreshold: sample.rewardThreshold })
+  const nearbyText = defaultNearbyText({ cardType: 'stamps', points: SAMPLE_POINTS, rewardThreshold: sample.rewardThreshold, businessName: sample.businessName })
   const features = FEATURES.map((f) => (f.media.kind === 'nearby' ? { ...f, media: { kind: 'nearby' as const, text: nearbyText } } : f))
   const kicker = 'text-sm font-semibold uppercase tracking-[0.2em] text-[#a5a0ff]'
   const h2 = 'mt-3 max-w-2xl text-3xl font-extrabold tracking-tight text-white md:text-5xl'

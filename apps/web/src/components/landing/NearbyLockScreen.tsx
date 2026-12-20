@@ -8,10 +8,9 @@ import { Phone } from './ShowcaseTabs'
  */
 export function NearbyLockScreen({ text, sample }: { text: string; sample: PassPreviewProps }) {
   return (
-    <Phone className="!w-[280px]">
-      {/* Wallpaper: the Phone screen is dark; this layer paints over it, edge to edge. */}
-      <div aria-hidden="true" className="absolute inset-0 bg-gradient-to-b from-[#3b2a6b] via-[#7a3b5e] to-[#c2561f]" />
-      <div className="relative -mx-4 -mt-6 px-4 text-center text-white">
+    // Same frame, size and camera as every other phone of the page: only the screen background (a wallpaper) changes.
+    <Phone className="!w-[280px]" screenClassName="bg-gradient-to-b from-[#3b2a6b] via-[#7a3b5e] to-[#c2561f]">
+      <div className="relative -mx-4 px-4 text-center text-white">
         <p className="text-[13px] font-medium text-white/80">Martes 9 de diciembre</p>
         <p className="text-[64px] font-semibold leading-none tracking-tight">9:41</p>
       </div>
@@ -24,7 +23,6 @@ export function NearbyLockScreen({ text, sample }: { text: string; sample: PassP
           <div className="origin-top scale-[0.78]"><PassPreview {...sample} bare platform="apple" /></div>
         </div>
       </div>
-      <div aria-hidden="true" className="absolute bottom-2 left-1/2 h-1 w-24 -translate-x-1/2 rounded-full bg-white/70" />
     </Phone>
   )
 }
