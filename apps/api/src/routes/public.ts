@@ -2,20 +2,9 @@ import type { FastifyInstance } from 'fastify'
 import { db, productModifierGroups, categoryModifierGroups } from '@storehub/db'
 import { asc, sql } from 'drizzle-orm'
 import { storeProductsOf } from '@storehub/schemas'
+import { publicTenantConfig } from '../lib/tenant-config.js'
 
-/**
- * Tenant config safe for the public: everything except payment credentials. `payments` holds
- * secrets (Mercado Pago and Point access tokens, terminal id); the public site, the POS and the
- * sales screen only need availability flags. Online checkout stays disabled during security
- * containment. Admins edit the real values through /api/admin/settings (requires settings.manage).
- */
-export function publicTenantConfig(config: unknown): Record<string, unknown> {
-  const c = (config && typeof config === 'object' ? config : {}) as Record<string, unknown>
-  const { payments, ...rest } = c
-  const p = (payments && typeof payments === 'object' ? payments : {}) as Record<string, unknown>
-  const set = (v: unknown) => typeof v === 'string' && v.trim().length > 0
-  return { ...rest, payments: { pointEnabled: set(p.pointTerminalId) && set(p.pointAccessToken), mercadoPagoEnabled: false } }
-}
+export { publicTenantConfig }
 
 export async function publicRoutes(app: FastifyInstance) {
   app.get('/api/public/products', async (request) => {

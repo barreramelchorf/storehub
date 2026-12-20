@@ -11,7 +11,7 @@ import { StickySaveBar } from '@/components/admin/StickySaveBar'
 import { useUnsavedChangesGuard } from '@/components/admin/useUnsavedChangesGuard'
 import { storeProductsOf } from '@storehub/schemas'
 
-type SettingsForm = { name: string; primaryColor: string; secondaryColor: string; address: string; phone: string; whatsapp: string; email: string; hours: string; instagram: string; facebook: string; tiktok: string; website: string; metaTitle: string; metaDescription: string; multicomanda: boolean; modifiers: boolean; requireCashAmount: boolean; tipReminder: boolean; cashSessions: boolean; weekStart: number; mercadoPagoAccessToken: string; pointAccessToken: string; pointTerminalId: string }
+type SettingsForm = { name: string; primaryColor: string; secondaryColor: string; address: string; phone: string; whatsapp: string; email: string; hours: string; instagram: string; facebook: string; tiktok: string; website: string; metaTitle: string; metaDescription: string; multicomanda: boolean; modifiers: boolean; requireCashAmount: boolean; tipReminder: boolean; cashSessions: boolean; weekStart: number; mercadoPagoAccessToken: string; pointAccessToken: string; pointTerminalId: string; clearMercadoPago: boolean; clearPoint: boolean }
 
 /** The form as the saved store has it: the page loads it, and compares against it to know if there are unsaved changes. */
 function formFromInfo(info: any): SettingsForm {
@@ -28,16 +28,27 @@ function formFromInfo(info: any): SettingsForm {
     requireCashAmount: c.modules?.requireCashAmount ?? false, tipReminder: c.modules?.tipReminder ?? false,
     cashSessions: c.modules?.cashSessions ?? false,
     weekStart: c.weekStart ?? 1,
-    mercadoPagoAccessToken: c.payments?.mercadoPagoAccessToken ?? '',
-    pointAccessToken: c.payments?.pointAccessToken ?? '',
+    // The server never sends the tokens: these stay empty unless the admin types a new one.
+    mercadoPagoAccessToken: '', pointAccessToken: '', clearMercadoPago: false, clearPoint: false,
     pointTerminalId: c.payments?.pointTerminalId ?? '',
   }
+}
+
+function tokenPlaceholder(saved: boolean, hint: string | null | undefined, example: string) {
+  return saved ? `Guardado${hint ? ` (termina en ${hint})` : ''}. Escribe uno nuevo para cambiarlo` : example
+}
+
+/** What the admin needs to know about a token that is saved: it is there, and how to remove it. */
+function TokenSavedNote({ saved, cleared, typing, onClear, onUndo }: { saved: boolean; cleared: boolean; typing: boolean; onClear: () => void; onUndo: () => void }) {
+  if (!saved) return null
+  if (cleared) return <p className="text-xs text-amber-700 mt-1">Se quitará al guardar. <button type="button" onClick={onUndo} className="underline">Deshacer</button></p>
+  return <p className="text-xs text-green-700 mt-1">Token guardado ✓ {!typing && <button type="button" onClick={onClear} className="underline text-[var(--color-text)] ml-1">Quitar</button>}</p>
 }
 
 export default function SettingsPage() {
   const params = useParams(); const token = getAuthStore(params.slug as string)(s => s.token)!
   const queryClient = useQueryClient()
-  const [form, setForm] = useState<SettingsForm>({ name: '', primaryColor: '#635BFF', secondaryColor: '#0A2540', address: '', phone: '', whatsapp: '', email: '', hours: '', instagram: '', facebook: '', tiktok: '', website: '', metaTitle: '', metaDescription: '', multicomanda: false, modifiers: false, requireCashAmount: false, tipReminder: false, cashSessions: false, weekStart: 1, mercadoPagoAccessToken: '', pointAccessToken: '', pointTerminalId: '' })
+  const [form, setForm] = useState<SettingsForm>({ name: '', primaryColor: '#635BFF', secondaryColor: '#0A2540', address: '', phone: '', whatsapp: '', email: '', hours: '', instagram: '', facebook: '', tiktok: '', website: '', metaTitle: '', metaDescription: '', multicomanda: false, modifiers: false, requireCashAmount: false, tipReminder: false, cashSessions: false, weekStart: 1, mercadoPagoAccessToken: '', pointAccessToken: '', pointTerminalId: '', clearMercadoPago: false, clearPoint: false })
   // JSON of the saved form (set together with `form`, so there is no flash of "unsaved" while loading).
   const [baseline, setBaseline] = useState<string | null>(null)
 
@@ -49,6 +60,7 @@ export default function SettingsPage() {
 
   // Loyalty-only stores (modules.pos === false) do not see the POS settings: sales modules, week start (Analytics) and online payments.
   const posOn = storeProductsOf(info?.config).pos
+  const savedPayments = info?.config?.payments ?? {}
 
   useEffect(() => {
     if (info) {
@@ -73,7 +85,12 @@ export default function SettingsPage() {
           meta: { title: form.metaTitle, description: form.metaDescription },
           weekStart: form.weekStart,
           modules: { multicomanda: form.multicomanda, modifiers: form.modifiers, requireCashAmount: form.requireCashAmount, tipReminder: form.tipReminder, cashSessions: form.cashSessions },
-          payments: { mercadoPagoAccessToken: form.mercadoPagoAccessToken || undefined, pointAccessToken: form.pointAccessToken || undefined, pointTerminalId: form.pointTerminalId || undefined },
+          // A token that is not sent stays as saved; null removes it.
+          payments: {
+            mercadoPagoAccessToken: form.mercadoPagoAccessToken.trim() || (form.clearMercadoPago ? null : undefined),
+            pointAccessToken: form.pointAccessToken.trim() || (form.clearPoint ? null : undefined),
+            pointTerminalId: form.pointTerminalId,
+          },
         },
       }),
     }),
@@ -168,12 +185,14 @@ export default function SettingsPage() {
           <div className="space-y-3">
             <div>
               <label className="label">Mercado Pago — Access Token</label>
-              <input type="password" value={form.mercadoPagoAccessToken} onChange={e => setForm(f => ({ ...f, mercadoPagoAccessToken: e.target.value }))} className="input" placeholder="TEST-xxxx o APP_USR-xxxx" />
+              <input type="password" autoComplete="off" value={form.mercadoPagoAccessToken} onChange={e => setForm(f => ({ ...f, mercadoPagoAccessToken: e.target.value, clearMercadoPago: false }))} className="input" placeholder={tokenPlaceholder(savedPayments.hasMercadoPagoAccessToken && !form.clearMercadoPago, savedPayments.mercadoPagoAccessTokenHint, 'TEST-xxxx o APP_USR-xxxx')} data-testid="mp-token" />
+              <TokenSavedNote saved={!!savedPayments.hasMercadoPagoAccessToken} cleared={form.clearMercadoPago} typing={!!form.mercadoPagoAccessToken} onClear={() => setForm(f => ({ ...f, mercadoPagoAccessToken: '', clearMercadoPago: true }))} onUndo={() => setForm(f => ({ ...f, clearMercadoPago: false }))} />
               <p className="text-xs text-[var(--color-text)] mt-1">Obténlo en <a href="https://www.mercadopago.com.mx/developers/panel/app" target="_blank" className="text-[var(--color-primary)] hover:underline">mercadopago.com.mx → Desarrolladores → Credenciales</a>. Usa el de prueba (TEST-) para sandbox o el de producción (APP_USR-) para cobros reales.</p>
             </div>
             <div>
               <label className="label">Terminal Point — Access Token</label>
-              <input type="password" value={form.pointAccessToken} onChange={e => setForm(f => ({ ...f, pointAccessToken: e.target.value }))} className="input" placeholder="APP_USR-xxxx (credenciales de Point)" />
+              <input type="password" autoComplete="off" value={form.pointAccessToken} onChange={e => setForm(f => ({ ...f, pointAccessToken: e.target.value, clearPoint: false }))} className="input" placeholder={tokenPlaceholder(savedPayments.hasPointAccessToken && !form.clearPoint, savedPayments.pointAccessTokenHint, 'APP_USR-xxxx (credenciales de Point)')} data-testid="point-token" />
+              <TokenSavedNote saved={!!savedPayments.hasPointAccessToken} cleared={form.clearPoint} typing={!!form.pointAccessToken} onClear={() => setForm(f => ({ ...f, pointAccessToken: '', clearPoint: true }))} onUndo={() => setForm(f => ({ ...f, clearPoint: false }))} />
               <p className="text-xs text-[var(--color-text)] mt-1">Access Token de la aplicación de Point (puede ser diferente al de pagos online).</p>
             </div>
             <div>

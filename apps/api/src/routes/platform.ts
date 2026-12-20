@@ -3,6 +3,7 @@ import { db, tenants, roles, users } from "@storehub/db"
 import { eq, and } from "drizzle-orm"
 import { defaultRolesFor, normalizeUsername, usernameProblem } from '@storehub/schemas'
 import { newTenantModules } from '../lib/store-modules.js'
+import { redactTenant } from '../lib/tenant-config.js'
 import bcrypt from 'bcryptjs'
 import { demoTenantSlug, isDemoTenant } from '../lib/loyalty/demo-logic.js'
 
@@ -70,13 +71,13 @@ export async function platformRoutes(app: FastifyInstance) {
       return { tenant, admin }
     })
 
-    return reply.code(201).send({ tenant, admin: { id: admin.id, email: admin.email, username: admin.username } })
+    return reply.code(201).send({ tenant: redactTenant(tenant), admin: { id: admin.id, email: admin.email, username: admin.username } })
   })
 
   app.get('/api/platform/tenants', async () => {
     const rows = await db.query.tenants.findMany({ columns: { id: true, slug: true, name: true, giro: true, customDomain: true, config: true, createdAt: true } })
     // `demo`: the panel lists it apart and read-only (the server refuses changes anyway, see PUT).
-    return rows.map((t) => ({ ...t, demo: isDemoTenant(t) }))
+    return rows.map((t) => ({ ...redactTenant(t), demo: isDemoTenant(t) }))
   })
 
   app.put('/api/platform/tenants/:id', async (request, reply) => {
@@ -133,7 +134,7 @@ export async function platformRoutes(app: FastifyInstance) {
     })
     if (problem) return reply.code(400).send({ error: problem })
     if (!updated) return reply.code(404).send({ error: 'Tenant not found' })
-    return updated
+    return redactTenant(updated)
   })
 }
 
