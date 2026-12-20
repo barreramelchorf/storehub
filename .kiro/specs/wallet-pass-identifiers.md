@@ -302,3 +302,8 @@ Para el equipo, no para el portal: una **copia de seguridad** del `.key` y del `
 - Las tarjetas de staging instaladas antes del cambio quedaron **huérfanas**: siguen visibles y su QR sirve, pero ya no reciben actualizaciones (Wallet rechaza un pase con otro `passTypeIdentifier`) y los avisos fallan con `DeviceTokenNotForTopic`. Se borraron sus 9 registros de dispositivo en staging; las personas las quitan a mano.
 - **Paso obligatorio si algún día producción cambia de identificador (p. ej. uno por tienda):** ANTES de cambiar, mientras el canal viejo funciona, reemitir las tarjetas que se van a migrar con el certificado viejo (anuladas o con aviso de reinstalar), y solo después cambiar. Si se cambia primero, ya no se les puede hacer llegar nada.
 - Pendiente de código: tratar `DeviceTokenNotForTopic` como token muerto en `apps/api/src/lib/loyalty/apns.ts` (hoy solo 410, `BadDeviceToken`, `Unregistered`).
+
+## Decisión de Fernando (2026-12-19): un solo Pass Type ID en producción, sin identificador por tienda
+- Producción sigue con un solo identificador para todas las tiendas (servicio tipo marca blanca, como los sistemas comparables que Fernando ha usado). No se construye la opción "un identificador por tienda".
+- Comprobado en su iPhone: con identificadores separados por ambiente, la tarjeta de staging quedó en otra pila, los avisos llegan, y la sugerencia de ubicación de Xalli sale correcta.
+- Riesgo aceptado: dos tiendas StoreHub cercanas podrían compartir pila y acoplar su sugerencia de ubicación en el teléfono de un cliente que tenga ambas.
