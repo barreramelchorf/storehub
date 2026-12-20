@@ -296,3 +296,9 @@ Para el equipo, no para el portal: una **copia de seguridad** del `.key` y del `
 - Qué pasa exactamente con una tarjeta instalada cuando se le sirve un pase con otro Pass Type ID.
 - Modelo de certificados de Loopy y PassNinja.
 - Nada se probó en un dispositivo ni en staging; no toqué código, configuración, Pulumi, certificados ni servidores.
+
+## Lección aplicada: staging ya tiene su propio Pass Type ID (2026-12-19)
+- Staging firma con `pass.top.barreramelchorf.storehub.stagin` (error de dedo en el portal; se dejó así: es interno). Producción sigue con `pass.top.barreramelchorf.storehub`.
+- Las tarjetas de staging instaladas antes del cambio quedaron **huérfanas**: siguen visibles y su QR sirve, pero ya no reciben actualizaciones (Wallet rechaza un pase con otro `passTypeIdentifier`) y los avisos fallan con `DeviceTokenNotForTopic`. Se borraron sus 9 registros de dispositivo en staging; las personas las quitan a mano.
+- **Paso obligatorio si algún día producción cambia de identificador (p. ej. uno por tienda):** ANTES de cambiar, mientras el canal viejo funciona, reemitir las tarjetas que se van a migrar con el certificado viejo (anuladas o con aviso de reinstalar), y solo después cambiar. Si se cambia primero, ya no se les puede hacer llegar nada.
+- Pendiente de código: tratar `DeviceTokenNotForTopic` como token muerto en `apps/api/src/lib/loyalty/apns.ts` (hoy solo 410, `BadDeviceToken`, `Unregistered`).
