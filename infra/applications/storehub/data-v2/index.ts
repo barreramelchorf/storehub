@@ -85,13 +85,14 @@ export function createDataV2(args: DataV2Args) {
             ports: [{ containerPort: 5432, name: "postgres" }],
             // Exec probes were killed at the default 1 s timeout whenever the node or the CPU limit stalled them,
             // and 3 liveness failures restart Postgres (2026-12-19 20:01 UTC). Readiness stays quick to pull a
-            // broken Postgres out of the Service (<= ~20 s); liveness only restarts a Postgres that has been
-            // unresponsive for ~3 min (a crashed one exits by itself and is restarted without any probe).
-            startupProbe: { exec: { command: [PG_ISREADY, "-U", "postgres"] }, periodSeconds: 5, timeoutSeconds: 5, failureThreshold: 60 },
+            // broken Postgres out of the Service (~15 s if the probe fails fast, ~40 s if it hangs); liveness only
+            // restarts a Postgres that has been unresponsive for ~3 min (a crashed one exits by itself and is
+            // restarted without any probe). The startup probe polls every second so a restart is not delayed by
+            // the probe period (measured in a lab: pod Ready 2-3 s after creation, 6 s with a 5 s period).
+            startupProbe: { exec: { command: [PG_ISREADY, "-U", "postgres"] }, periodSeconds: 1, timeoutSeconds: 5, failureThreshold: 300 },
             readinessProbe: { exec: { command: [PG_ISREADY, "-U", "postgres", "-d", "storehub"] }, periodSeconds: 5, timeoutSeconds: 5, failureThreshold: 3 },
             livenessProbe: { exec: { command: [PG_ISREADY, "-U", "postgres"] }, periodSeconds: 30, timeoutSeconds: 10, failureThreshold: 6 },
-            // CPU limit 1 core (was 500m): the probe shares the container's CFS quota with Postgres.
-            resources: { requests: { memory: "256Mi", cpu: "100m" }, limits: { memory: "512Mi", cpu: "1000m" } },
+            resources: { requests: { memory: "256Mi", cpu: "100m" }, limits: { memory: "512Mi", cpu: "500m" } },
             securityContext: dropAll,
             volumeMounts: [{ name: "data", mountPath: "/var/lib/postgresql/data" }],
           }],
