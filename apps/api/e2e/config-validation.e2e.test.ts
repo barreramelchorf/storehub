@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import postgres from 'postgres'
-import { call, API_URL, WEB_URL } from './helpers'
+import { call, API_URL, WEB_URL, settleUsers } from './helpers'
 
 // SD-3 / SP-1 / SP-2: Configuración only writes what it edits, links are https only and colors are hex.
 // Real API, real database, real web server (the public store page is fetched and checked as HTML).
@@ -39,6 +39,8 @@ beforeAll(async () => {
   })
   expect(created.status).toBe(201)
   id = created.body.tenant.id
+  // New stores' admins must change their password first (SE-3, enforced by the server): clear it as the other suites do.
+  await settleUsers({ tenantId: id })
   const login = await call('POST', '/api/auth/login', { slug, body: { email: adminEmail, password: PASSWORD } })
   expect(login.status).toBe(200)
   adminToken = login.body.accessToken
