@@ -11,7 +11,7 @@ import crypto from 'node:crypto'
 import { db, loyaltyCards, loyaltyPrograms, loyaltyRecoveryTokens, loyaltyTransactions } from '@storehub/db'
 import { eq, and, gt, desc, isNull, ne, sql } from 'drizzle-orm'
 import { loyaltyAddonsOf, cardTypeAllowed, type LoyaltyAddons, loyaltyEnrollSchema, loyaltyRecoverRequestSchema, loyaltyRecoverCompleteSchema, missingCardData, allowsPublicEnrollment, cardTypeOf, cashbackConfigOf, formatPercentBp, couponConfigOf, couponExpiry, couponClosedReason, couponState, formatShortDate,
-  discountConfigOf, discountText, discountExpired, validityExpiry, validityEnded, cardDeliveryProblem, resolveNearby } from '@storehub/schemas'
+  discountConfigOf, discountText, discountExpired, validityExpiry, validityEnded, cardDeliveryProblem, resolveNearby, validHexColor } from '@storehub/schemas'
 import { ENROLL_IP_LIMIT, RECOVER_IP_LIMIT } from '../lib/rate-limits.js'
 import { duplicateAction, welcomePointsFor, shouldSendRecovery } from '../lib/loyalty/enroll-logic.js'
 import { buildApplePass } from '../lib/loyalty/apple-pass.js'
@@ -176,9 +176,9 @@ export async function loyaltyPublicRoutes(app: FastifyInstance) {
       // "Cerca del local" is on for this program: the page shows the one-line transparency note (NEARBY_PRIVACY_NOTE).
       nearbyEnabled: resolveNearby(program.notifications).enabled,
       branding: {
-        bgColor: pb.bgColor ?? tb.primaryColor,
-        fgColor: pb.fgColor,
-        labelColor: pb.labelColor ?? tb.secondaryColor,
+        bgColor: validHexColor(pb.bgColor) ?? validHexColor(tb.primaryColor) ?? undefined,
+        fgColor: validHexColor(pb.fgColor) ?? undefined,
+        labelColor: validHexColor(pb.labelColor) ?? validHexColor(tb.secondaryColor) ?? undefined,
         logoUrl: pb.logoUrl ?? tb.logoUrl,
       },
       businessName: request.tenant.name,

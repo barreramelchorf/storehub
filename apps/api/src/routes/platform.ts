@@ -3,7 +3,7 @@ import { db, tenants, roles, users } from "@storehub/db"
 import { eq, and } from "drizzle-orm"
 import { defaultRolesFor, normalizeUsername, usernameProblem } from '@storehub/schemas'
 import { newTenantModules } from '../lib/store-modules.js'
-import { redactTenant } from '../lib/tenant-config.js'
+import { redactTenant, parseNewTenantConfig } from '../lib/tenant-config.js'
 import bcrypt from 'bcryptjs'
 import { demoTenantSlug, isDemoTenant } from '../lib/loyalty/demo-logic.js'
 
@@ -50,7 +50,14 @@ export async function platformRoutes(app: FastifyInstance) {
     const userProblem = usernameProblem(adminUser)
     if (userProblem) return reply.code(400).send({ error: userProblem })
 
-    const baseConfig = config ?? {
+    // The platform may choose products and store switches; everything else goes through the same schema as Configuración.
+    let baseConfig: any
+    if (config !== undefined && config !== null) {
+      const parsedConfig = parseNewTenantConfig(config)
+      if (!parsedConfig.ok) return reply.code(400).send({ error: parsedConfig.error })
+      if (parsedConfig.notes.length > 0) request.log.warn({ slug, notes: parsedConfig.notes }, 'platform: config keys dropped')
+      baseConfig = parsedConfig.config
+    } else baseConfig = {
       branding: { primaryColor: '#635BFF', secondaryColor: '#0A2540' },
       contact: {}, social: {},
       modules: { pos: true, inventory: true, analytics: true },

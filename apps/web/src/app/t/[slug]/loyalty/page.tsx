@@ -1,4 +1,5 @@
 import { api } from '@/lib/api'
+import { hexColorOr } from '@storehub/schemas/safe-values'
 import { LoyaltyEnrollClient } from './LoyaltyEnrollClient'
 import type { Metadata } from 'next'
 import { walletPendingMs } from '@/lib/wallet-config'
@@ -39,8 +40,8 @@ export default async function LoyaltyEnrollPage({ params, searchParams }: { para
     )
   }
 
-  const bg = program.branding?.bgColor || '#1f2937'
-  const fg = program.branding?.fgColor || '#ffffff'
+  const bg = hexColorOr(program.branding?.bgColor, '#1f2937')
+  const fg = hexColorOr(program.branding?.fgColor, '#ffffff')
 
   return (
     <main className="min-h-screen bg-gray-50">

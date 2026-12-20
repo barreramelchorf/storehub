@@ -1,4 +1,5 @@
 'use client'
+import { hexColorOr } from '@storehub/schemas/safe-values'
 import { useEffect, useRef, useState } from 'react'
 import { useParams } from 'next/navigation'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
@@ -1570,7 +1571,7 @@ function ProgramForm({ token, program, onDone, onCancel }: { token: string; prog
             <p className="text-sm font-medium text-gray-700 mb-2">Logo</p>
             <LogoUploader
               value={current.branding?.logoUrl || undefined} token={token} endpoint="/api/admin/loyalty/logo" trimEndpoint="/api/admin/loyalty/logo/trim"
-              previewColor={current.branding?.bgColor || info?.config?.branding?.primaryColor || '#1f2937'}
+              previewColor={hexColorOr(current.branding?.bgColor, '') || hexColorOr(info?.config?.branding?.primaryColor, '#1f2937')}
               unsaved={(current.branding?.logoUrl || '') !== (program?.branding?.logoUrl || '')}
               onChange={(url) => brand({ logoUrl: url })}
               help={info?.config?.branding?.logoUrl ? 'Si no subes uno, la tarjeta usa el logo de tu tienda.' : 'Si no subes uno, la tarjeta mostrará el dibujo de sellos.'}

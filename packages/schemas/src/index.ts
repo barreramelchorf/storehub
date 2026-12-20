@@ -6,10 +6,12 @@ export * from './loyalty-nearby'
 export * from './loyalty-card-types'
 export * from './money'
 export * from './cash-movements'
+export * from './safe-values'
 import { loyaltyNotificationsSchema } from './loyalty-notifications'
 import { CARD_TYPES } from './loyalty-card-types'
 import { STAMP_ICON_IDS } from './stamp-icons'
 import { normalizeMemberCode } from './loyalty-stamps'
+import { normalizeHexColor, normalizeHref } from './safe-values'
 import { z } from 'zod'
 
 // Auth
@@ -34,35 +36,57 @@ export const loginSchema = z.object({
 })
 
 // Tenant
+/**
+ * What Configuración (and the platform when it creates a store) may write into `tenants.config`.
+ *  - Every key is optional: a save that does not send a section keeps what is stored.
+ *  - Unknown keys are DROPPED (zod strips them), so `demo`, add-on flags or anything new never reach the database.
+ *    The routes refuse `demo` and plan keys in `modules` explicitly, with a message, before parsing.
+ *  - Colors become `#rrggbb`; links become https links (`facebook.com/x` -> `https://facebook.com/x`); anything else is refused.
+ *  - `branding.logoUrl` and `payments` are NOT here: the logo has its own ownership check and payments go through
+ *    `mergePaymentsConfig` (a save without the token keeps the stored one).
+ *  - `modules` here only describes the store-controlled switches; the route merges them with `mergeStoreModules`.
+ */
+const text = (label: string, max: number) =>
+  z.string({ invalid_type_error: `${label} no es válido.` }).trim().max(max, `${label} es demasiado largo (máximo ${max} caracteres).`)
+const colorField = (label: string) =>
+  z.string({ invalid_type_error: `${label} no es válido.` }).transform((v, ctx) => {
+    if (v.trim() === '') return undefined
+    const hex = normalizeHexColor(v)
+    if (!hex) ctx.addIssue({ code: 'custom', message: `${label} no es válido. Elígelo con el selector de color.` })
+    return hex ?? z.NEVER
+  })
+const linkField = (label: string) =>
+  z.string({ invalid_type_error: `${label} no es válido.` }).transform((v, ctx) => {
+    if (v.trim() === '') return ''
+    const href = normalizeHref(v)
+    if (!href) ctx.addIssue({ code: 'custom', message: `${label} no es válido. Escribe la dirección completa, por ejemplo facebook.com/mi-negocio.` })
+    return href ?? z.NEVER
+  })
+const handleField = (label: string) => text(label, 100).refine((v) => !/[\u0000-\u001f\u007f<>"'`\\]/.test(v), `${label} no es válido.`)
+
 export const tenantConfigSchema = z.object({
   branding: z.object({
-    logoUrl: z.string().url().optional(),
-    primaryColor: z.string().regex(/^#[0-9a-fA-F]{6}$/),
-    secondaryColor: z.string().regex(/^#[0-9a-fA-F]{6}$/),
-  }),
+    primaryColor: colorField('El color primario'),
+    secondaryColor: colorField('El color secundario'),
+  }).partial().optional(),
   contact: z.object({
-    address: z.string().optional(),
-    phone: z.string().optional(),
-    whatsapp: z.string().optional(),
-    email: z.string().email().optional(),
-    hours: z.string().optional(),
-  }),
+    address: text('La dirección', 500),
+    phone: text('El teléfono', 50),
+    whatsapp: text('El WhatsApp', 50),
+    email: text('El correo', 200).refine((v) => v === '' || z.string().email().safeParse(v).success, 'El correo de contacto no es válido.'),
+    hours: text('El horario', 500),
+  }).partial().optional(),
   social: z.object({
-    instagram: z.string().optional(),
-    facebook: z.string().optional(),
-    tiktok: z.string().optional(),
-    website: z.string().url().optional(),
-  }),
-  modules: z.object({
-    pos: z.boolean(),
-    inventory: z.boolean(),
-    analytics: z.boolean(),
-  }),
+    instagram: handleField('El usuario de Instagram'),
+    facebook: linkField('El enlace de Facebook'),
+    tiktok: handleField('El usuario de TikTok'),
+    website: linkField('El sitio web'),
+  }).partial().optional(),
   meta: z.object({
-    title: z.string().optional(),
-    description: z.string().optional(),
-    ogImage: z.string().url().optional(),
-  }),
+    title: text('El título', 200),
+    description: text('La descripción', 500),
+  }).partial().optional(),
+  weekStart: z.number({ invalid_type_error: 'El inicio de semana no es válido.' }).int().min(0, 'El inicio de semana no es válido.').max(1, 'El inicio de semana no es válido.').optional(),
 })
 
 // Category

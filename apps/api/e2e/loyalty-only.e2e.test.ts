@@ -147,10 +147,15 @@ describe('flujo completo de Lealtad sin POS', () => {
 })
 
 describe('Configuración no toca las banderas de plan (PUT /api/admin/settings)', () => {
-  it('una petición armada a mano no enciende add-ons ni vuelve a encender POS', async () => {
+  it('una petición armada a mano no enciende add-ons ni vuelve a encender POS: se rechaza y no cambia nada', async () => {
     const cur = (await admin().get('/api/admin/settings')).body
+    const before = await modulesOf()
     const r = await admin().put('/api/admin/settings', { name: cur.name, config: { ...cur.config, modules: { ...cur.config.modules, pos: true, inventory: true, analytics: true, loyaltyCardTypes: true, loyaltyMultiProgram: true, tipReminder: true } } })
-    expect(r.status).toBe(200)
+    expect(r.status).toBe(400)
+    expect(await modulesOf()).toEqual(before)
+    // Only the store's own switches: saved, and the plan stays as it was.
+    const ok = await admin().put('/api/admin/settings', { name: cur.name, config: { ...cur.config, modules: { tipReminder: true } } })
+    expect(ok.status).toBe(200)
     const m = await modulesOf()
     expect(m).toMatchObject({ pos: false, inventory: false, analytics: false, loyalty: true, tipReminder: true })
     expect(m.loyaltyCardTypes).toBeUndefined()

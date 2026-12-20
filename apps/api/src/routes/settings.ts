@@ -7,7 +7,7 @@ import { managedLogoProblem } from '../lib/branding/logo-store.js'
 import { onStoreLogoChanged, pruneLogosSafely } from '../lib/branding/logo-events.js'
 import { parseManagedLogoUrl, logoFileUrl } from '../lib/branding/logo-image.js'
 import { mergeStoreModules } from '../lib/store-modules.js'
-import { redactTenant, mergePaymentsConfig } from '../lib/tenant-config.js'
+import { redactTenant, mergePaymentsConfig, parseConfigUpdate } from '../lib/tenant-config.js'
 
 export async function settingsRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate)
@@ -20,7 +20,10 @@ export async function settingsRoutes(app: FastifyInstance) {
     const { name, config } = request.body as { name?: string; config?: any }
     const tenantId = request.tenant.id
     const updates: any = {}
-    if (name) updates.name = name
+    if (name !== undefined && name !== null && typeof name !== 'string') return reply.code(400).send({ error: 'El nombre del negocio no es válido.' })
+    if (typeof name === 'string' && name.trim().length > 100) return reply.code(400).send({ error: 'El nombre del negocio es demasiado largo (máximo 100 caracteres).' })
+    if (name && name.trim()) updates.name = name.trim()
+    if (config !== undefined && config !== null && (typeof config !== 'object' || Array.isArray(config))) return reply.code(400).send({ error: 'La configuración no es válida.' })
 
     // The store logo is not part of the form's own fields: the form replaces `config` as a whole, so
     // without this rule every save of Configuración would drop it. Rules for `config.branding.logoUrl`:
@@ -39,6 +42,10 @@ export async function settingsRoutes(app: FastifyInstance) {
       const currentLogo: string | undefined = (current?.config as any)?.branding?.logoUrl || undefined
 
       if (config) {
+        // Only what Configuración edits is taken from the browser; the rest of the stored config stays as it is.
+        const parsed = parseConfigUpdate(config, current?.config)
+        if (!parsed.ok) return { error: parsed.error }
+        if (parsed.notes.length > 0) request.log.warn({ tenantId, notes: parsed.notes }, 'settings: config keys dropped or cleared')
         let nextLogo: string | undefined
         if (incomingLogo === undefined) nextLogo = currentLogo
         else if (incomingLogo === null || incomingLogo.trim() === '') nextLogo = undefined
@@ -52,13 +59,21 @@ export async function settingsRoutes(app: FastifyInstance) {
           const m = parseManagedLogoUrl(incomingLogo)!
           nextLogo = logoFileUrl(m.tenantId, m.hash, 'master')
         }
-        const { logoUrl: _ignored, ...branding } = (config.branding ?? {}) as Record<string, unknown>
         // `modules` is merged against the stored value: plan keys (loyalty*, pos, ...) are never taken from the browser.
-        const modules = mergeStoreModules((current?.config as any)?.modules, config.modules)
+        const modules = mergeStoreModules((current?.config as any)?.modules, parsed.modules)
         // Credentials: the browser never has them (GET is redacted), so a save that does not send a token keeps the stored one.
         const payments = mergePaymentsConfig((current?.config as any)?.payments, config.payments)
-        const { payments: _p, ...configRest } = config
-        updates.config = { ...configRest, ...(payments ? { payments } : {}), modules, ...(Object.keys(branding).length > 0 || nextLogo ? { branding: { ...branding, ...(nextLogo ? { logoUrl: nextLogo } : {}) } } : {}) }
+        // `sections.branding` is already the stored branding with the form's values on top (and unsafe leftovers removed).
+        const { logoUrl: _old, ...branding } = (parsed.sections.branding ?? (current?.config as any)?.branding ?? {}) as Record<string, unknown>
+        // Start from the stored config: keys this form does not edit survive, and new unknown keys never get in.
+        updates.config = {
+          ...((current?.config as object) ?? {}),
+          ...parsed.sections,
+          ...(parsed.weekStart !== undefined ? { weekStart: parsed.weekStart } : {}),
+          ...(payments ? { payments } : {}),
+          modules,
+          ...(Object.keys(branding).length > 0 || nextLogo ? { branding: { ...branding, ...(nextLogo ? { logoUrl: nextLogo } : {}) } } : {}),
+        }
         const logoChanged = (nextLogo ?? '') !== (currentLogo ?? '')
         if (logoChanged) {
           await tx.insert(auditLog).values({

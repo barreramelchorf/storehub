@@ -7,6 +7,9 @@
  */
 export const STORE_CONTROLLED_MODULES = ['multicomanda', 'modifiers', 'requireCashAmount', 'tipReminder', 'cashSessions'] as const
 
+/** Plan keys: the products and add-ons a store contracts. Written by the platform only. */
+export const PLAN_MODULES = ['pos', 'inventory', 'analytics', 'loyalty', 'loyaltyMultiProgram', 'loyaltyCardTypes'] as const
+
 /** Keeps every stored key as it is and takes only the allow-listed boolean keys from the incoming value. */
 export function mergeStoreModules(stored: unknown, incoming: unknown): Record<string, unknown> {
   const current = stored && typeof stored === 'object' && !Array.isArray(stored) ? (stored as Record<string, unknown>) : {}

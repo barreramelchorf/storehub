@@ -5,6 +5,7 @@
  */
 
 import { getStampIcon } from './stamp-icons'
+import { validHexColor } from './safe-values'
 
 /** Programs with a reward threshold above this show only the number (no stamps). */
 export const MAX_STAMPS = 10
@@ -79,9 +80,10 @@ export function earnedPrizeNow(before: number, after: number, threshold: number 
   return !!a && !!b && after > before && a.prizes > b.prizes
 }
 
-const HEX = /^#[0-9a-fA-F]{6}$/
+/** Pass background when nothing valid is set (same neutral slate as the API's DEFAULT_BRANDING.bgColor). */
+const DEFAULT_PASS_BACKGROUND = '#1f2937'
 function color(value: string | undefined, fallback: string): string {
-  return value && HEX.test(value) ? value : fallback
+  return validHexColor(value) ?? fallback
 }
 
 export function resolveStampColors(
@@ -89,7 +91,8 @@ export function resolveStampColors(
   passBackground: string,
 ): StampColors {
   return {
-    background: color(branding.stampBgColor, color(branding.bgColor, passBackground)),
+    // `passBackground` is the fallback of a chain that ends in SVG/PNG: it is checked too, never trusted.
+    background: color(branding.stampBgColor, color(branding.bgColor, color(passBackground, DEFAULT_PASS_BACKGROUND))),
     circle: color(branding.stampCircleColor, DEFAULT_STAMP_COLORS.circle),
     filled: color(branding.stampFilledColor, DEFAULT_STAMP_COLORS.filled),
     empty: color(branding.stampEmptyColor, DEFAULT_STAMP_COLORS.empty),

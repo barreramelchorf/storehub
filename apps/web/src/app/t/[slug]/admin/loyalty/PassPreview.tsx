@@ -1,4 +1,5 @@
 'use client'
+import { hexColorOr } from '@storehub/schemas/safe-values'
 import { useEffect, useState } from 'react'
 import { logoBackdropHex } from '@storehub/schemas/logo-backdrop'
 import { SAMPLE_CODE, SAMPLE_QR } from '@/lib/sample-qr'
@@ -118,9 +119,9 @@ function useLogoBackdrop(src: string, fallback: string): string {
 export function PassPreview(p: PassPreviewProps) {
   const [picked, setPlatform] = useState<'apple' | 'google'>('apple')
   const platform = p.platform ?? picked
-  const bg = p.programBranding.bgColor || p.tenantBranding.primaryColor || DEFAULTS.bg
-  const fg = p.programBranding.fgColor || DEFAULTS.fg
-  const label = p.programBranding.labelColor || p.tenantBranding.secondaryColor || DEFAULTS.label
+  const bg = hexColorOr(p.programBranding.bgColor, '') || hexColorOr(p.tenantBranding.primaryColor, DEFAULTS.bg)
+  const fg = hexColorOr(p.programBranding.fgColor, DEFAULTS.fg)
+  const label = hexColorOr(p.programBranding.labelColor, '') || hexColorOr(p.tenantBranding.secondaryColor, DEFAULTS.label)
   // Logo chain: program logo -> store logo -> none (text-only, like the real pass).
   const logo = p.programBranding.logoUrl || p.tenantBranding.logoUrl || ''
   const name = p.businessName || 'Tu negocio'

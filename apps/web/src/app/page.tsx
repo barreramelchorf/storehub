@@ -1,4 +1,5 @@
 import { headers } from 'next/headers'
+import { hexColorOr, safeHref } from '@storehub/schemas/safe-values'
 import { api } from '@/lib/api'
 import { StoreClient } from '@/components/StoreClient'
 import type { Metadata } from 'next'
@@ -52,8 +53,8 @@ export default async function RootPage() {
 
       // A Loyalty-only store has no catalog: its public page is the loyalty sign-up.
       if (!storeProductsOf(info.config).pos && info.slug) redirect(`/t/${info.slug}/loyalty`)
-      const primaryColor = info.config?.branding?.primaryColor || '#635BFF'
-      const secondaryColor = info.config?.branding?.secondaryColor || '#0A2540'
+      const primaryColor = hexColorOr(info.config?.branding?.primaryColor, '#635BFF')
+      const secondaryColor = hexColorOr(info.config?.branding?.secondaryColor, '#0A2540')
 
       return (
         <main className="min-h-screen bg-white" style={{ '--color-primary': primaryColor, '--color-secondary': secondaryColor, '--color-text-dark': secondaryColor } as React.CSSProperties}>
@@ -81,8 +82,8 @@ export default async function RootPage() {
               </div>
               <div>
                 <h3 className="font-semibold text-[var(--color-text-dark)] mb-2">Redes</h3>
-                {info.config?.social?.instagram && <a href={`https://instagram.com/${info.config.social.instagram}`} className="text-[var(--color-primary)] hover:underline block">Instagram</a>}
-                {info.config?.social?.facebook && <a href={info.config.social.facebook} className="text-[var(--color-primary)] hover:underline block">Facebook</a>}
+                {info.config?.social?.instagram && <a href={`https://instagram.com/${encodeURIComponent(String(info.config.social.instagram).replace(/^@/, ''))}`} className="text-[var(--color-primary)] hover:underline block">Instagram</a>}
+                {safeHref(info.config?.social?.facebook) && <a href={safeHref(info.config.social.facebook)} className="text-[var(--color-primary)] hover:underline block">Facebook</a>}
               </div>
             </div>
           </footer>

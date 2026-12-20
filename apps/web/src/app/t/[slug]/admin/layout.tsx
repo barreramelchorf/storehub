@@ -1,4 +1,5 @@
 'use client'
+import { hexColorOr } from '@storehub/schemas/safe-values'
 import { useHydrated, getAuthStore } from '@/lib/store'
 import { useRouter, usePathname, useParams } from 'next/navigation'
 import { useEffect, useRef, useState } from 'react'
@@ -128,8 +129,8 @@ export default function TenantAdminLayout({ children }: { children: React.ReactN
 
   useEffect(() => { setMenuOpen(false) }, [pathname])
 
-  const primaryColor = tenantConfig?.config?.branding?.primaryColor || '#635BFF'
-  const secondaryColor = tenantConfig?.config?.branding?.secondaryColor || '#0A2540'
+  const primaryColor = hexColorOr(tenantConfig?.config?.branding?.primaryColor, '#635BFF')
+  const secondaryColor = hexColorOr(tenantConfig?.config?.branding?.secondaryColor, '#0A2540')
   const tenantName = tenantConfig?.config?.meta?.title || tenantConfig?.name || slug
 
   // Pending approvals badge (only for admin/manager). Polls periodically.

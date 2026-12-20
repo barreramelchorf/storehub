@@ -16,7 +16,7 @@
 import { SignJWT, importPKCS8 } from 'jose'
 import { getGoogleConfig, getWebServiceBaseUrl } from './config.js'
 import { type PassData, DEFAULT_BRANDING } from './pass-data.js'
-import { stampState, rewardProgress, isMoneyType, formatMoneyShort, formatPercentBp, formatShortDate, cardTypeOf } from '@storehub/schemas'
+import { validHexColor, stampState, rewardProgress, isMoneyType, formatMoneyShort, formatPercentBp, formatShortDate, cardTypeOf } from '@storehub/schemas'
 import type { ProgramPassData } from './pass-builder.js'
 import { googleFallbackLogoUrl, googleHeroUrl } from './wallet-assets.js'
 import { googleManagedLogoUrl } from './logo-images.js'
@@ -106,7 +106,7 @@ export function buildClassPayload(data: ClassData, issuerId: string, programId: 
     issuerName: data.businessName,
     programName: data.programName,
     reviewStatus: 'UNDER_REVIEW',
-    hexBackgroundColor: data.branding.bgColor ?? DEFAULT_BRANDING.bgColor,
+    hexBackgroundColor: validHexColor(data.branding.bgColor) ?? DEFAULT_BRANDING.bgColor,
     // programLogo is REQUIRED by Google. Without a logo: one pending stamp of the program
     // (same fallback as the Apple pass), a content-addressed file (see resolveClassImages).
     programLogo: { sourceUri: { uri: images.logoUri } },

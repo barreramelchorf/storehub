@@ -5,7 +5,7 @@
 import { db } from '@storehub/db'
 import type { PassData, PassBranding } from './pass-data.js'
 import { isRedactedDemoCard, isDemoTenant } from './demo-logic.js'
-import { earnedPrizeNow, resolveNotifications, renderNotification, cardTypeOf, cashbackConfigOf, couponConfigOf, couponState, formatShortDate, discountConfigOf, discountText, formatPercentBp, resolveNearby, nearbyForPass } from '@storehub/schemas'
+import { validHexColor, earnedPrizeNow, resolveNotifications, renderNotification, cardTypeOf, cashbackConfigOf, couponConfigOf, couponState, formatShortDate, discountConfigOf, discountText, formatPercentBp, resolveNearby, nearbyForPass } from '@storehub/schemas'
 
 const TZ = process.env.BUSINESS_TIMEZONE ?? 'America/Mexico_City'
 
@@ -38,23 +38,25 @@ export function resolveProgramPassData(
   // neutral defaults (applied downstream in apple/google builders).
   const programBranding = (program.branding ?? {}) as PassBranding
   const tenantBranding = (tenant?.config as any)?.branding ?? {}
+  // Colors reach SVG/PNG images, Apple's rgb() and Google's class: only valid hex colors pass, anything else counts as unset.
+  const hex = (v: unknown) => validHexColor(v) ?? undefined
   return {
     programName: program.name,
     businessName: tenant?.name ?? program.name,
     branding: {
       // Pass background ← program.bgColor OR tenant primary color.
-      bgColor: programBranding.bgColor ?? tenantBranding.primaryColor,
+      bgColor: hex(programBranding.bgColor) ?? hex(tenantBranding.primaryColor),
       // Foreground: program override, else white (tenant primary is a vivid color,
       // so white text reads best on it).
-      fgColor: programBranding.fgColor,
+      fgColor: hex(programBranding.fgColor),
       // Labels ← program.labelColor OR tenant secondary color.
-      labelColor: programBranding.labelColor ?? tenantBranding.secondaryColor,
+      labelColor: hex(programBranding.labelColor) ?? hex(tenantBranding.secondaryColor),
       // Logo: program override, else the tenant store logo.
       logoUrl: programBranding.logoUrl ?? tenantBranding.logoUrl,
-      stampBgColor: programBranding.stampBgColor,
-      stampCircleColor: programBranding.stampCircleColor,
-      stampFilledColor: programBranding.stampFilledColor,
-      stampEmptyColor: programBranding.stampEmptyColor,
+      stampBgColor: hex(programBranding.stampBgColor),
+      stampCircleColor: hex(programBranding.stampCircleColor),
+      stampFilledColor: hex(programBranding.stampFilledColor),
+      stampEmptyColor: hex(programBranding.stampEmptyColor),
       stampIcon: programBranding.stampIcon,
     },
   }
