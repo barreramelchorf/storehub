@@ -1,7 +1,7 @@
 'use client'
 import { useState } from 'react'
 import { PassPreview, type PassPreviewProps } from '@/app/t/[slug]/admin/loyalty/PassPreview'
-import { Phone, ShowcaseTabs, type ShowcaseItem } from './ShowcaseTabs'
+import { Phone, ShowcaseTabs, useShowcaseAutoplay, type ShowcaseItem } from './ShowcaseTabs'
 import { NearbyLockScreen } from './NearbyLockScreen'
 
 /**
@@ -30,9 +30,10 @@ function Browser({ shot }: { shot: Shot }) {
 
 export function FeaturesShowcase({ features, sample }: { features: Feature[]; sample: PassPreviewProps }) {
   const [active, setActive] = useState(0)
+  const { rootProps, autoplay, userSelect } = useShowcaseAutoplay(features, active, setActive)
   return (
-    <div className="grid grid-cols-1 items-center gap-10 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
-      <ShowcaseTabs id="funcion" label="Funciones" items={features} active={active} onSelect={setActive} />
+    <div {...rootProps} className="grid grid-cols-1 items-center gap-10 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
+      <ShowcaseTabs id="funcion" label="Funciones" items={features} active={active} onSelect={userSelect} autoplay={autoplay} />
       <div className="grid min-w-0 grid-cols-1 place-items-center" data-testid="features-gallery">
         {features.map((f, i) => {
           const on = i === active

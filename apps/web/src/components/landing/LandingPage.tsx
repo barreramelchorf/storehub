@@ -37,7 +37,7 @@ const FEATURES: Feature[] = [
   },
   {
     key: 'campaigns', title: 'Ofertas', heading: 'Ofertas que llegan al celular',
-    text: 'Escribe tu mensaje y llega como notificación en la tarjeta. Usa {nombre}, {progreso} o {premio} para que cada cliente lo vea con sus datos.',
+    text: 'Escribe tu mensaje y llega como notificación en la tarjeta, al momento o programado para el día y la hora que elijas. Usa {nombre}, {progreso} o {premio} para que cada cliente lo vea con sus datos.',
     media: { kind: 'browser', shot: SHOTS.campaigns },
   },
   {

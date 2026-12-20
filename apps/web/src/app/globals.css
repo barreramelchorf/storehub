@@ -63,3 +63,9 @@ body {
   0%, 100% { transform: translateY(0); }
   50% { transform: translateY(-10px); }
 }
+
+/* Landing: the fill of the active tab while the showcase advances by itself (the animation is the clock: its end moves on). */
+@keyframes tabFill {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}

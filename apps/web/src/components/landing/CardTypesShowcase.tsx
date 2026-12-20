@@ -1,7 +1,7 @@
 'use client'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { PassPreview, type PassPreviewProps } from '@/app/t/[slug]/admin/loyalty/PassPreview'
-import { Phone, ShowcaseTabs, type ShowcaseItem } from './ShowcaseTabs'
+import { Phone, ShowcaseTabs, useShowcaseAutoplay, type ShowcaseItem } from './ShowcaseTabs'
 
 /**
  * "Una tarjeta para cada promoción": the five card types (Lealtad only) as a fixed text panel with tabs next to a
@@ -9,7 +9,7 @@ import { Phone, ShowcaseTabs, type ShowcaseItem } from './ShowcaseTabs'
  * tabs go on top and the gallery is swiped (scroll-snap); swiping changes the tab.
  *
  * Every card is PassPreview, the panel's preview of the real pass (same component and rules), with example values.
- * No automatic rotation: the visitor drives it (tabs, arrow keys, a tap on a phone, or a swipe).
+ * It moves on by itself while in view (useShowcaseAutoplay) until the visitor drives it (tabs, arrow keys, a tap on a phone, or a swipe).
  */
 
 export interface CardType extends ShowcaseItem { card: Partial<PassPreviewProps> }
@@ -52,6 +52,8 @@ export function CardTypesShowcase({ sample }: { sample: PassPreviewProps }) {
   const track = useRef<HTMLDivElement>(null)
   // While a tab tap scrolls the phone gallery, the scroll observer must not switch the tab back mid-way.
   const scrollingTo = useRef<number | null>(null)
+  const activeRef = useRef(0)
+  const stopRef = useRef<() => void>(() => {})
 
   // Phone layout: the item closest to the center of the swipe track is the active one.
   useEffect(() => {
@@ -63,6 +65,7 @@ export function CardTypesShowcase({ sample }: { sample: PassPreviewProps }) {
       let best = 0, dist = Infinity
       ;[...el.children].forEach((c, i) => { const h = c as HTMLElement; const d = Math.abs(h.offsetLeft + h.offsetWidth / 2 - mid); if (d < dist) { dist = d; best = i } })
       if (scrollingTo.current !== null) { if (best === scrollingTo.current) scrollingTo.current = null; return }
+      if (best !== activeRef.current) stopRef.current() // a swipe by the visitor (ours are guarded above): autoplay is over
       setActive(best)
     }
     el.addEventListener('scroll', onScroll, { passive: true })
@@ -70,6 +73,7 @@ export function CardTypesShowcase({ sample }: { sample: PassPreviewProps }) {
   }, [])
 
   const select = useCallback((i: number) => {
+    activeRef.current = i
     setActive(i)
     const el = track.current
     if (el && getComputedStyle(el).overflowX === 'auto') {
@@ -82,9 +86,12 @@ export function CardTypesShowcase({ sample }: { sample: PassPreviewProps }) {
     }
   }, [])
 
+  const { rootProps, autoplay, userSelect, stop } = useShowcaseAutoplay(CARD_TYPES, active, select)
+  stopRef.current = stop
+  activeRef.current = active
   return (
-    <div className="grid grid-cols-1 items-center gap-10 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
-      <ShowcaseTabs id="tipo" label="Tipos de tarjeta" items={CARD_TYPES} active={active} onSelect={select} />
+    <div {...rootProps} className="grid grid-cols-1 items-center gap-10 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
+      <ShowcaseTabs id="tipo" label="Tipos de tarjeta" items={CARD_TYPES} active={active} onSelect={userSelect} autoplay={autoplay} />
 
       {/* Gallery. Phone: a swipe track (scroll-snap). Desktop: a fan in perspective, the active phone in front and the
           others behind it, turned and smaller (positions come from the distance to the active one). */}
@@ -97,7 +104,7 @@ export function CardTypesShowcase({ sample }: { sample: PassPreviewProps }) {
           const on = d === 0
           return (
             <div
-              key={c.key} onClick={() => select(i)} data-active={on} aria-hidden={!on}
+              key={c.key} onClick={() => userSelect(i)} data-active={on} aria-hidden={!on}
               style={{ ['--x' as string]: `${d * 92}px`, ['--r' as string]: `${d * -24}deg`, ['--s' as string]: String(1 - Math.min(Math.abs(d), 3) * 0.1), zIndex: 10 - Math.abs(d) }}
               className={`relative shrink-0 snap-center cursor-pointer transition-[transform,opacity] duration-500 ease-out motion-reduce:transition-none
                 lg:absolute lg:left-1/2 lg:top-0 lg:-ml-[130px] lg:[transform:translateX(var(--x))_rotateY(var(--r))_scale(var(--s))]
