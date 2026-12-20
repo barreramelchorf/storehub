@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   nearbyLocationProblem, nearbyLocationBodySchema, nearbyEligible, defaultNearbyText, nearbyText, nearbyForPass, resolveNearby,
-  nearbyMessageProblem, nearbyInputSchema, loyaltyProgramSchema, NEARBY_MESSAGE_MAX, resolveNotifications,
+  nearbyMessageProblem, parseCoordinate, nearbyInputSchema, loyaltyProgramSchema, NEARBY_MESSAGE_MAX, resolveNotifications,
   type NearbyCardState, type NearbySettings,
 } from '@storehub/schemas'
 import { mergeNearby, nearbyPassChanged } from '../lib/loyalty/nearby-store.js'
@@ -42,6 +42,15 @@ describe('validación del punto del local', () => {
     expect(nearbyLocationBodySchema.safeParse({ lat: '19.4', lng: -99.1, confirmed: true }).success).toBe(false)
     expect(nearbyLocationBodySchema.safeParse({ lat: 0, lng: 0, confirmed: true }).success).toBe(false)
     expect(nearbyLocationBodySchema.safeParse({ lat: 19.4, lng: -99.1, confirmed: true }).success).toBe(true)
+  })
+})
+
+describe('parseCoordinate', () => {
+  it('acepta punto o coma; vacío y basura no son 0', () => {
+    expect(parseCoordinate('19.4326')).toBe(19.4326)
+    expect(parseCoordinate(' -99,1332 ')).toBe(-99.1332)
+    for (const bad of ['', '   ', 'abc', 'NaN', 'Infinity', '1e999']) expect(parseCoordinate(bad)).toBeNull()
+    expect(nearbyLocationProblem(parseCoordinate(''), parseCoordinate(''))).toMatch(/números/) // nunca se vuelve (0, 0) en silencio
   })
 })
 

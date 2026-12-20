@@ -20,6 +20,14 @@ import { renderNotification, NEARBY_MESSAGE_MAX, type NotificationContext } from
 /** Rough box around Mexico. A point outside it is almost surely a typo (lat/lng swapped, missing minus sign). */
 export const MEXICO_BOUNDS = { latMin: 14, latMax: 33, lngMin: -119, lngMax: -86 } as const
 
+/** "19,4326" and "19.4326" both work; an empty box is "nothing typed" (Number('') would be 0, the classic wrong point). */
+export function parseCoordinate(raw: string): number | null {
+  const t = raw.trim().replace(',', '.')
+  if (!t) return null
+  const n = Number(t)
+  return Number.isFinite(n) ? n : null
+}
+
 /** Why a point cannot be the store's location (Spanish, for the owner), or null when it is valid. */
 export function nearbyLocationProblem(lat: unknown, lng: unknown): string | null {
   if (typeof lat !== 'number' || typeof lng !== 'number' || !Number.isFinite(lat) || !Number.isFinite(lng)) return 'Escribe la latitud y la longitud como números.'

@@ -13,19 +13,11 @@ import { api } from '@/lib/api'
 import { useConfirmDialog } from '@/components/ConfirmDialog'
 import { inputClass, primaryBtn, secondaryBtn } from './MoneyCardUi'
 import {
-  NEARBY_MESSAGE_MAX, NEARBY_VARIABLES, NEARBY_PRIVACY_NOTE, nearbyLocationProblem, nearbyText, defaultNearbyText, nearbyMessageProblem, cardTypeOf,
+  NEARBY_MESSAGE_MAX, NEARBY_VARIABLES, NEARBY_PRIVACY_NOTE, nearbyLocationProblem, parseCoordinate, nearbyText, defaultNearbyText, nearbyMessageProblem, cardTypeOf,
   type CardType, type NotificationContext, type NearbyLocation,
 } from '@storehub/schemas'
 
 export interface NearbyValue { enabled: boolean; message: string }
-
-/** "19,4326" and "19.4326" both work; an empty box is "nothing typed" (Number('') would be 0). */
-export function parseCoordinate(raw: string): number | null {
-  const t = raw.trim().replace(',', '.')
-  if (!t) return null
-  const n = Number(t)
-  return Number.isFinite(n) ? n : null
-}
 
 const mapUrl = (lat: number, lng: number) => `https://www.google.com/maps?q=${lat},${lng}`
 
