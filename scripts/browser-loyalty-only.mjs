@@ -194,6 +194,8 @@ try {
     await clickText(panel, 'Crear tenant')
     await panel.waitForSelector('[data-testid="tenant-created"]', { timeout: 15000 })
     await waitText(panel, 'Tienda creada (Solo Lealtad)')
+    // The banner shows before the list refetch ends: wait for the new row instead of reading it right away.
+    await panel.waitForSelector(`[data-testid="products-${slug}"]`, { timeout: 10000 })
     const cell = await panel.$eval(`[data-testid="products-${slug}"]`, (e) => e.textContent.trim())
     assert(cell === 'Solo Lealtad', `La tabla dice "${cell}"`)
     await shot(panel, '02-panel-tienda-creada')
