@@ -11,7 +11,7 @@ config:
   storehub:nextPublicApiUrl: ""
   storehub:logLevel: debug
   storehub:pointMock: "true"
-  storehub:runSeed: "true"
+  storehub:runSeed: "false"
   storehub:useWildcardTls: "false"
   storehub:jwtSecret:
     secure: AAABAKNsnPUdOVQru4zGLnGaAcwEPNQCxzb7I9E2fRJpSirTgKG1jXDlE9jw8s+lSsyqKEEw7cwNUYkLq1cL+Jpdv9xGHw4D69KK1P1d12JgZexE6PLwks7ugrqhOLrW
