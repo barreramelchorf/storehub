@@ -147,9 +147,9 @@ await app.register(async (tenantApp) => {
     await posApp.register(cashMovementRoutes)
     await posApp.register(analyticsRoutes)
     await posApp.register(uploadRoutes) // product images
+    await posApp.register(documentRoutes) // PDFs (menus, price lists): part of the POS product
     await posApp.register(posLoyaltyRoutes) // the POS + Loyalty integration
   })
-  await tenantApp.register(documentRoutes)
   await tenantApp.register(userRoutes)
   await tenantApp.register(profileRoutes)
   await tenantApp.register(auditRoutes)

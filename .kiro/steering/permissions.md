@@ -90,7 +90,7 @@ quien no tiene `loyalty.manage`, máx. 300 tarjetas distintas en 10 minutos; sol
 | Inventario | `inventory.view` |
 | Analytics | `analytics.view` |
 | Aprobaciones | `users.manage` |
-| Documentos | `documents.manage` |
+| Documentos | `documents.manage` (+ producto POS: no aparece en tiendas de solo Lealtad) |
 | Usuarios | `users.manage` |
 | Auditoría | `audit.view` |
 | Configuración | `settings.manage` |

@@ -26,7 +26,7 @@ describe('defaultRolesFor', () => {
     expect(names(false)).toEqual(['administrador', 'gerente', 'cajero'])
     expect(defaultRolesFor(false).find((r) => r.name === 'cajero')!.permissions).toEqual(['loyalty.scan'])
     for (const r of defaultRolesFor(false)) {
-      expect(r.permissions.filter((p) => /^(sales|inventory|analytics|cash)\./.test(p)), r.name).toEqual([])
+      expect(r.permissions.filter((p) => /^(sales|inventory|analytics|cash|documents)\./.test(p)), r.name).toEqual([])
     }
     const admin = defaultRolesFor(false).find((r) => r.name === 'administrador')!.permissions
     expect(admin).toEqual(expect.arrayContaining(['loyalty.scan', 'loyalty.manage', 'users.manage', 'settings.manage']))

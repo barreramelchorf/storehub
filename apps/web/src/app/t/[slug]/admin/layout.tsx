@@ -78,7 +78,7 @@ export default function TenantAdminLayout({ children }: { children: React.ReactN
     { href: `${base}/loyalty`, label: 'Lealtad', icon: '🎟️', permission: 'loyalty.manage', alsoPermissions: ['loyalty.scan'], module: 'loyalty' },
     { href: `${base}/analytics`, label: 'Analytics', icon: '📈', permission: 'analytics.view', pos: true },
     { href: `${base}/approvals`, label: 'Aprobaciones', icon: '✅', permission: 'users.manage', pos: true },
-    { href: `${base}/documents`, label: 'Documentos', icon: '📄', permission: 'documents.manage' },
+    { href: `${base}/documents`, label: 'Documentos', icon: '📄', permission: 'documents.manage', pos: true },
     { href: `${base}/users`, label: 'Usuarios', icon: '👤', permission: 'users.manage' },
     { href: `${base}/audit`, label: 'Auditoría', icon: '🔍', permission: 'audit.view' },
     { href: `${base}/settings`, label: 'Configuración', icon: '⚙️', permission: 'settings.manage' },

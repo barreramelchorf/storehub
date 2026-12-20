@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify'
 import { db, productModifierGroups, categoryModifierGroups } from '@storehub/db'
 import { asc, sql } from 'drizzle-orm'
+import { storeProductsOf } from '@storehub/schemas'
 
 /**
  * Tenant config safe for the public: everything except payment credentials. `payments` holds
@@ -91,6 +92,8 @@ export async function publicRoutes(app: FastifyInstance) {
   })
 
   app.get('/:slug.pdf', async (request, reply) => {
+    // Documents (PDFs) belong to the POS product: a Loyalty-only store has no way to manage them, so none is served.
+    if (!storeProductsOf(request.tenant.config).pos) return reply.code(404).send({ error: 'Document not found' })
     const { slug } = request.params as { slug: string }
     const doc = await db.query.documents.findFirst({
       where: (d, { eq, and }) => and(eq(d.tenantId, request.tenant.id), eq(d.slug, slug), eq(d.active, true)),
@@ -101,6 +104,8 @@ export async function publicRoutes(app: FastifyInstance) {
   })
 
   app.get('/api/public/docs/:slug', async (request, reply) => {
+    // Documents (PDFs) belong to the POS product: a Loyalty-only store has no way to manage them, so none is served.
+    if (!storeProductsOf(request.tenant.config).pos) return reply.code(404).send({ error: 'Document not found' })
     const { slug } = request.params as { slug: string }
     const doc = await db.query.documents.findFirst({
       where: (d, { eq, and }) => and(eq(d.tenantId, request.tenant.id), eq(d.slug, slug), eq(d.active, true)),
@@ -112,6 +117,8 @@ export async function publicRoutes(app: FastifyInstance) {
 
   // Serve PDF file directly (streamed from object storage)
   app.get('/api/public/docs/:slug/file', async (request, reply) => {
+    // Documents (PDFs) belong to the POS product: a Loyalty-only store has no way to manage them, so none is served.
+    if (!storeProductsOf(request.tenant.config).pos) return reply.code(404).send({ error: 'Document not found' })
     const { slug } = request.params as { slug: string }
     const doc = await db.query.documents.findFirst({
       where: (d, { eq, and }) => and(eq(d.tenantId, request.tenant.id), eq(d.slug, slug), eq(d.active, true)),

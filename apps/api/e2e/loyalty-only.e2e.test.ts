@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import postgres from 'postgres'
-import { call, as, fakeCustomer, publicOf, world } from './helpers'
+import { call, as, fakeCustomer, publicOf, world, API_URL } from './helpers'
 import type { Store } from './helpers'
 
 // A store that only bought Loyalty (config.modules.pos === false): created with the platform API the way the platform
@@ -86,6 +86,7 @@ describe('las rutas de POS responden 403 con código y mensaje en español', () 
     ['GET', '/api/admin/products'], ['GET', '/api/admin/categories'], ['GET', '/api/admin/sales'], ['GET', '/api/admin/analytics'],
     ['GET', '/api/admin/campaigns'], ['GET', '/api/admin/cash-session/current'], ['POST', '/api/admin/inventory/restock'], ['GET', '/api/admin/modifiers'],
     ['POST', '/api/admin/sales'], ['POST', '/api/admin/pos/loyalty/scan'],
+    ['GET', '/api/admin/documents'], ['POST', '/api/admin/documents'],
   ]
   it.each(posRoutes)('%s %s', async (method, path) => {
     const r = await call(method, path, { slug, token: store.adminToken, body: method === 'POST' ? {} : undefined })
@@ -93,7 +94,7 @@ describe('las rutas de POS responden 403 con código y mensaje en español', () 
     expect(r.body).toEqual({ error: 'Esta tienda no tiene contratado el punto de venta.', code: 'pos_not_contracted' })
   })
   it('lo que no es POS sigue abierto: perfil, usuarios, configuración, auditoría, información pública', async () => {
-    for (const path of ['/api/admin/profile', '/api/admin/users', '/api/admin/settings', '/api/admin/audit', '/api/admin/documents', '/api/public/info']) {
+    for (const path of ['/api/admin/profile', '/api/admin/users', '/api/admin/settings', '/api/admin/audit', '/api/public/info']) {
       expect((await admin().get(path)).status, path).toBe(200)
     }
     expect((await publicOf(store).get('/api/public/info')).body).toMatchObject({ slug, config: { modules: { pos: false, loyalty: true } } })
@@ -196,6 +197,9 @@ describe('cambiar de plan desde la plataforma', () => {
     expect((await admin().get('/api/admin/products')).status).toBe(200)
     expect((await admin().get('/api/admin/analytics')).status).toBe(200)
     expect((await cashier().get('/api/admin/products')).status).toBe(200)
+    // Documents (PDF) come back with POS: the default admin and manager roles get documents.manage again.
+    expect(await rolePerms('administrador')).toContain('documents.manage')
+    expect((await admin().get('/api/admin/documents')).status).toBe(200)
   })
   it('con POS puede vender; una venta registrada se conserva al bajar de plan y vuelve al subir', async () => {
     const cat = await admin().post('/api/admin/categories', { name: 'Bebidas' })
@@ -235,5 +239,36 @@ describe('tiendas existentes (sin la clave pos) no cambian', () => {
     } finally {
       await sql`update tenants set config = jsonb_set(config, '{modules,pos}', 'true') where id = ${a.id}`
     }
+  })
+})
+
+describe('documentos (PDF): solo con POS', () => {
+  const docSlug = `menu-${Date.now().toString(36)}`
+  const pdf = Buffer.from('%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n')
+  const upload = () => {
+    const form = new FormData()
+    form.append('name', 'Menú'); form.append('slug', docSlug)
+    form.append('file', new Blob([pdf], { type: 'application/pdf' }), 'doc.pdf')
+    return fetch(`${API_URL}/api/admin/documents`, { method: 'POST', body: form, headers: { authorization: `Bearer ${store.adminToken}`, 'x-tenant-slug': slug } })
+  }
+  it('con POS se sube y se sirve; al quitar POS el admin recibe 403 y la parte pública responde 404 (sin borrar nada); al volver, todo sigue', async () => {
+    await platform('PUT', `/api/platform/tenants/${tenantId}`, { posEnabled: true })
+    expect((await upload()).status).toBe(201)
+    expect((await call('GET', `/api/public/docs/${docSlug}/file`, { slug })).status).toBe(200)
+    expect((await call('GET', `/${docSlug}.pdf`, { slug })).status).toBe(200) // fetch follows the redirect to the file
+
+    await platform('PUT', `/api/platform/tenants/${tenantId}`, { posEnabled: false })
+    const adminList = await admin().get('/api/admin/documents')
+    expect(adminList.status).toBe(403)
+    expect(adminList.body.code).toBe('pos_not_contracted')
+    expect((await upload()).status).toBe(403)
+    for (const path of [`/api/public/docs/${docSlug}/file`, `/api/public/docs/${docSlug}`, `/${docSlug}.pdf`]) {
+      expect((await call('GET', path, { slug })).status, path).toBe(404)
+    }
+    expect((await sql`select count(*)::int as n from documents where tenant_id = ${tenantId}`)[0].n).toBe(1)
+
+    await platform('PUT', `/api/platform/tenants/${tenantId}`, { posEnabled: true })
+    expect((await call('GET', `/api/public/docs/${docSlug}/file`, { slug })).status).toBe(200)
+    await platform('PUT', `/api/platform/tenants/${tenantId}`, { posEnabled: false })
   })
 })

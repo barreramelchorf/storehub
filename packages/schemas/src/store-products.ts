@@ -14,7 +14,7 @@ export function storeProductsOf(tenantConfig: unknown): StoreProducts {
 export const POS_NOT_CONTRACTED = 'Esta tienda no tiene contratado el punto de venta.'
 export const POS_NOT_CONTRACTED_CODE = 'pos_not_contracted'
 
-/** Permissions of the default roles. Loyalty-only stores get no sales, inventory, analytics or cash permissions. */
+/** Permissions of the default roles. Loyalty-only stores get no sales, inventory, analytics, cash or documents (PDF) permissions. */
 export const ROLE_PERMISSIONS = {
   pos: {
     administrador: ['sales.create','sales.view','sales.delete','sales.override_price','sales.backdate','inventory.view','inventory.manage','inventory.restock','analytics.view','audit.view','settings.manage','users.manage','documents.manage','cash.view','loyalty.scan','loyalty.manage'],
@@ -24,8 +24,8 @@ export const ROLE_PERMISSIONS = {
     cajero_almacenista: ['sales.create','sales.delete','inventory.view','inventory.restock','loyalty.scan'],
   },
   loyaltyOnly: {
-    administrador: ['settings.manage','users.manage','audit.view','documents.manage','loyalty.scan','loyalty.manage'],
-    gerente: ['audit.view','documents.manage','loyalty.scan','loyalty.manage'],
+    administrador: ['settings.manage','users.manage','audit.view','loyalty.scan','loyalty.manage'],
+    gerente: ['audit.view','loyalty.scan','loyalty.manage'],
     cajero: ['loyalty.scan'],
   },
 } as const satisfies Record<string, Record<string, readonly string[]>>
