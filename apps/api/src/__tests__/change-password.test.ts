@@ -11,8 +11,8 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('@storehub/db', async () => {
-  const { pgTable, uuid } = await import('drizzle-orm/pg-core')
-  const users = pgTable('users', { id: uuid('id') })
+  const { pgTable, uuid, integer } = await import('drizzle-orm/pg-core')
+  const users = pgTable('users', { id: uuid('id'), sessionVersion: integer('session_version') })
   return {
     db: {
       query: { users: { findFirst: mocks.findUser } },
@@ -40,6 +40,7 @@ function dbUser(overrides: Record<string, unknown> = {}) {
     tenantId: 'tenant-a',
     passwordHash: bcrypt.hashSync(CURRENT_PASSWORD, 10),
     mustChangePassword: false,
+    sessionVersion: 0,
     role: { permissions: ['sales.create'] },
     ...overrides,
   }
@@ -64,10 +65,10 @@ describe('POST /api/auth/change-password (SEC-022)', () => {
     vi.clearAllMocks()
     mocks.verifyToken.mockImplementation(async (token: string) => {
       if (token !== 'good-refresh') throw new Error('invalid')
-      return { userId: 'user-1', tenantId: 'tenant-a' }
+      return { userId: 'user-1', tenantId: 'tenant-a', pv: 0 }
     })
     mocks.signTokens.mockResolvedValue({ accessToken: 'new-access', refreshToken: 'new-refresh' })
-    mocks.updateWhere.mockResolvedValue(undefined)
+    mocks.updateWhere.mockReturnValue({ returning: async () => [{ sessionVersion: 1 }] })
     mocks.update.mockImplementation(() => ({ set: () => ({ where: mocks.updateWhere }) }))
   })
 
@@ -99,7 +100,9 @@ describe('POST /api/auth/change-password (SEC-022)', () => {
     expect(response.statusCode).toBe(200)
     expect(response.json()).toEqual({ accessToken: 'new-access' })
     expect(mocks.update).toHaveBeenCalled()
-    expect(mocks.verifyToken).toHaveBeenCalledWith('good-refresh')
+    // D-14: the new tokens carry the bumped session version.
+    expect(mocks.signTokens).toHaveBeenCalledWith(expect.objectContaining({ pv: 1 }))
+    expect(mocks.verifyToken).toHaveBeenCalledWith('good-refresh', 'refresh')
   })
 
   it('flujo mustChangePassword sin contraseña actual: permitido solo con esa bandera', async () => {
@@ -110,6 +113,15 @@ describe('POST /api/auth/change-password (SEC-022)', () => {
     expect(response.statusCode).toBe(200)
     expect(response.json()).toEqual({ accessToken: 'new-access' })
     expect(mocks.update).toHaveBeenCalled()
+  })
+
+  it('cookie de antes de un cambio de contraseña (versión distinta): 401 y sin cambio', async () => {
+    mocks.findUser.mockResolvedValue(dbUser({ sessionVersion: 1 }))
+
+    const response = await postChangePassword({ newPassword: NEW_PASSWORD, currentPassword: CURRENT_PASSWORD }, 'good-refresh')
+
+    expect(response.statusCode).toBe(401)
+    expect(mocks.update).not.toHaveBeenCalled()
   })
 
   it('sin cookie de sesión: 401', async () => {

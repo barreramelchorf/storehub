@@ -4,10 +4,13 @@ import { useState } from 'react'
 import { api } from '@/lib/api'
 import { getAuthStore } from '@/lib/store'
 import { useParams } from 'next/navigation'
+import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { passwordRequirements } from '@storehub/schemas'
 
 export default function ProfilePage() {
-  const params = useParams(); const token = getAuthStore(params.slug as string)(s => s.token)!
+  const params = useParams(); const authStore = getAuthStore(params.slug as string); const token = authStore(s => s.token)!
+  const setToken = authStore(s => s.setToken)
+  const [confirmLogoutAll, setConfirmLogoutAll] = useState(false)
   const queryClient = useQueryClient()
   const [currentPassword, setCurrentPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
@@ -24,10 +27,18 @@ export default function ProfilePage() {
       method: 'PUT', token,
       body: JSON.stringify({ currentPassword, newPassword }),
     }),
-    onSuccess: () => {
+    onSuccess: (res: { accessToken?: string }) => {
+      // Changing the password ends the sessions on other devices; this one continues with the new token.
+      if (res?.accessToken) setToken(res.accessToken)
       setCurrentPassword(''); setNewPassword(''); setConfirmPassword(''); setSuccess(true)
       setTimeout(() => setSuccess(false), 5000)
     },
+  })
+
+  const logoutAllMutation = useMutation({
+    mutationFn: () => api('/api/admin/profile/logout-all', { method: 'POST', token }),
+    // The server also clears this device's cookie; dropping the token sends the layout to the login screen.
+    onSuccess: () => { setConfirmLogoutAll(false); setToken(null) },
   })
 
   const allMet = passwordRequirements.every(r => r.test(newPassword))
@@ -92,7 +103,25 @@ export default function ProfilePage() {
             {changeMutation.isError && <p className="text-red-500 text-xs text-center">{(changeMutation.error as Error).message}</p>}
           </form>
         </div>
+
+        {/* Sessions */}
+        <div className="card p-5">
+          <h2 className="text-sm font-semibold text-[var(--color-text-dark)] mb-1">Sesiones</h2>
+          <p className="text-xs text-[var(--color-text)] mb-4">Cierra tu sesión en este y en todos los demás dispositivos donde la tengas abierta.</p>
+          <button type="button" onClick={() => setConfirmLogoutAll(true)} className="btn-secondary w-full">Cerrar todas mis sesiones</button>
+        </div>
       </div>
+
+      <ConfirmDialog
+        open={confirmLogoutAll}
+        title="¿Cerrar todas tus sesiones?"
+        message="Tendrás que volver a entrar con tu usuario y contraseña en cada dispositivo, incluido este."
+        confirmLabel="Cerrar todas"
+        loading={logoutAllMutation.isPending}
+        onConfirm={() => logoutAllMutation.mutate()}
+        onCancel={() => setConfirmLogoutAll(false)}
+      />
+      {logoutAllMutation.isError && <p className="text-red-500 text-xs text-center mt-2">No se pudieron cerrar las sesiones. Intenta de nuevo.</p>}
     </div>
   )
 }

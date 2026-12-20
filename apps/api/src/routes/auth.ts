@@ -1,14 +1,21 @@
-import type { FastifyInstance } from 'fastify'
+import type { FastifyInstance, FastifyReply } from 'fastify'
 import { db, users, roles } from '@storehub/db'
 import { eq, sql } from 'drizzle-orm'
 import bcrypt from 'bcryptjs'
 import { loginSchema, passwordSchema } from '@storehub/schemas'
-import { signTokens, verifyToken } from '../plugins/jwt.js'
+import { signTokens, verifyToken, isLegacyToken } from '../plugins/jwt.js'
+import { revokeRefreshToken, isRefreshTokenRevoked } from '../lib/session-revocation.js'
 import {
   LOGIN_LIMIT, LOGIN_IP_LIMIT, loginRateLimitKey, createWindowLimiter, ipLimitHook,
 } from '../lib/rate-limits.js'
 
 const loginIpLimiter = createWindowLimiter(LOGIN_IP_LIMIT)
+
+export function setRefreshCookie(reply: FastifyReply, refreshToken: string) {
+  reply.setCookie('refreshToken', refreshToken, {
+    httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax', path: '/api/auth',
+  })
+}
 
 export async function authRoutes(app: FastifyInstance) {
   app.post('/api/auth/login', {
@@ -41,11 +48,9 @@ export async function authRoutes(app: FastifyInstance) {
     }
 
     const permissions = (user as any).role.permissions as string[]
-    const { accessToken, refreshToken } = await signTokens({ userId: user.id, tenantId, permissions, mustChangePassword: user.mustChangePassword })
+    const { accessToken, refreshToken } = await signTokens({ userId: user.id, tenantId, permissions, mustChangePassword: user.mustChangePassword, pv: user.sessionVersion })
 
-    reply.setCookie('refreshToken', refreshToken, {
-      httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax', path: '/api/auth',
-    })
+    setRefreshCookie(reply, refreshToken)
     return { accessToken, mustChangePassword: user.mustChangePassword }
   })
 
@@ -61,13 +66,17 @@ export async function authRoutes(app: FastifyInstance) {
     if (!token) return reply.code(401).send({ error: 'Unauthorized' })
 
     let payload: any
-    try { payload = await verifyToken(token) } catch { return reply.code(401).send({ error: 'Unauthorized' }) }
+    try { payload = await verifyToken(token, 'refresh') } catch { return reply.code(401).send({ error: 'Unauthorized' }) }
 
     const user = await db.query.users.findFirst({
       where: (u, { eq }) => eq(u.id, payload.userId),
       with: { role: { columns: { permissions: true } } },
     })
-    if (!user) return reply.code(401).send({ error: 'Unauthorized' })
+    // SEC-015: a cookie from before a password change/reset, a deactivation or a logout is dead, even if the
+    // stolen cookie's owner knows nothing about the account.
+    if (!user || (payload.pv ?? 0) !== user.sessionVersion || await isRefreshTokenRevoked(payload.jti)) {
+      return reply.code(401).send({ error: 'Unauthorized' })
+    }
 
     // SEC-022: a stolen session alone must not be enough to take over the
     // account — prove possession of the current password. Exempt only the
@@ -81,15 +90,16 @@ export async function authRoutes(app: FastifyInstance) {
     }
 
     const passwordHash = await bcrypt.hash(newPassword, 10)
-    await db.update(users).set({ passwordHash, mustChangePassword: false }).where(eq(users.id, payload.userId))
+    // D-14: a password change ends every session of the user (all devices); this one continues with the new tokens.
+    const [{ sessionVersion }] = await db.update(users)
+      .set({ passwordHash, mustChangePassword: false, sessionVersion: sql`${users.sessionVersion} + 1` })
+      .where(eq(users.id, payload.userId)).returning({ sessionVersion: users.sessionVersion })
 
     // Re-issue tokens with mustChangePassword = false
     const permissions = (user as any).role.permissions as string[]
-    const { accessToken, refreshToken: newRefreshToken } = await signTokens({ userId: user.id, tenantId: payload.tenantId, permissions, mustChangePassword: false })
+    const { accessToken, refreshToken: newRefreshToken } = await signTokens({ userId: user.id, tenantId: payload.tenantId, permissions, mustChangePassword: false, pv: sessionVersion })
 
-    reply.setCookie('refreshToken', newRefreshToken, {
-      httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax', path: '/api/auth',
-    })
+    setRefreshCookie(reply, newRefreshToken)
     return { accessToken }
   })
 
@@ -98,19 +108,25 @@ export async function authRoutes(app: FastifyInstance) {
     if (!token) return reply.code(401).send({ error: 'Unauthorized' })
 
     try {
-      const payload = await verifyToken(token)
+      const payload = await verifyToken(token, 'refresh')
       const user = await db.query.users.findFirst({
         where: (u, { eq, and }) => and(eq(u.id, payload.userId), eq(u.active, true)),
         with: { role: { columns: { permissions: true } } },
       })
-      if (!user) return reply.code(401).send({ error: 'Unauthorized' })
+      if (!user || (payload.pv ?? 0) !== user.sessionVersion || await isRefreshTokenRevoked(payload.jti)) {
+        return reply.code(401).send({ error: 'Unauthorized' })
+      }
 
-      const { accessToken } = await signTokens({
+      const { accessToken, refreshToken: upgraded } = await signTokens({
         userId: payload.userId,
         tenantId: payload.tenantId,
         permissions: (user as any).role.permissions as string[],
         mustChangePassword: user.mustChangePassword,
-      })
+        pv: user.sessionVersion,
+      }, { refreshExp: payload.exp })
+      // Cookie issued before SEC-015 (no type, no id): replace it once with a typed one that keeps the SAME expiry,
+      // so refreshing never extends the session. Typed cookies are left alone (not rotated).
+      if (isLegacyToken(payload)) setRefreshCookie(reply, upgraded)
       return { accessToken }
     } catch {
       return reply.code(401).send({ error: 'Unauthorized' })
@@ -118,6 +134,14 @@ export async function authRoutes(app: FastifyInstance) {
   })
 
   app.post('/api/auth/logout', async (request, reply) => {
+    // This device only: clear its cookie and deny-list its refresh token. Other devices keep their sessions.
+    const token = (request.cookies as Record<string, string>)?.refreshToken
+    if (token) {
+      try {
+        const payload = await verifyToken(token, 'refresh')
+        await revokeRefreshToken(payload.jti, payload.exp)
+      } catch { /* expired or invalid: nothing to revoke */ }
+    }
     reply.clearCookie('refreshToken', { path: '/api/auth' })
     return { ok: true }
   })

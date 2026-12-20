@@ -37,6 +37,8 @@ export const users = pgTable('users', {
   roleId: uuid('role_id').notNull().references(() => roles.id),
   active: boolean('active').notNull().default(true),
   mustChangePassword: boolean('must_change_password').notNull().default(true),
+  // Added 1 to end every session of the user (password change/reset, deactivation, "cerrar todas"). Migration 0050.
+  sessionVersion: integer('session_version').notNull().default(0),
   createdAt: timestamp('created_at').notNull().defaultNow(),
 }, (t) => [
   unique('users_tenant_email_unique').on(t.tenantId, t.email),

@@ -13,15 +13,18 @@ export async function authenticate(request: FastifyRequest, reply: FastifyReply)
   if (!auth?.startsWith('Bearer ')) return reply.code(401).send({ error: 'No autorizado' })
 
   try {
-    const payload = await verifyToken(auth.slice(7))
+    const payload = await verifyToken(auth.slice(7), 'access')
 
     const result = await db.query.users.findFirst({
       where: (u, { eq, and }) => and(eq(u.id, payload.userId), eq(u.active, true)),
       with: { role: { columns: { permissions: true } } },
-      columns: { id: true, tenantId: true, email: true },
+      columns: { id: true, tenantId: true, email: true, sessionVersion: true },
     })
 
     if (!result) return reply.code(401).send({ error: 'No autorizado' })
+    // Session version (SEC-015): a password change/reset, a deactivation or "cerrar todas" ended this session.
+    // Tokens from before the column existed have no `pv` and count as 0, like the column's default.
+    if ((payload.pv ?? 0) !== (result.sessionVersion ?? 0)) return reply.code(401).send({ error: 'No autorizado' })
     if (!request.tenant || result.tenantId !== request.tenant.id) {
       request.log.warn(
         { userId: result.id, userTenantId: result.tenantId, requestedTenantId: request.tenant?.id },

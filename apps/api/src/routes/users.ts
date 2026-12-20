@@ -5,6 +5,8 @@ import bcrypt from 'bcryptjs'
 import { passwordSchema, normalizeUsername, usernameProblem, USERNAME_TAKEN_TEXT } from '@storehub/schemas'
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission } from '../middleware/permissions.js'
+import { signTokens } from '../plugins/jwt.js'
+import { setRefreshCookie } from './auth.js'
 import { owns } from '../lib/owned-ids.js'
 import { isUsernameTakenError } from '../lib/username-errors.js'
 import { sendWelcomeEmail, sendPasswordChangedEmail } from '../lib/email.js'
@@ -128,6 +130,8 @@ export async function userRoutes(app: FastifyInstance) {
       const passwordResult = passwordSchema.safeParse(password)
       if (!passwordResult.success) return reply.code(400).send({ error: passwordResult.error.errors[0].message })
       updates.passwordHash = await bcrypt.hash(password, 10)
+      // D-14: an admin reset ends every session of that user (the reason to reset is often a suspected leak).
+      updates.sessionVersion = sql`${users.sessionVersion} + 1`
     }
 
     if (Object.keys(updates).length === 0) return reply.code(400).send({ error: 'No hay cambios que guardar.' })
@@ -160,7 +164,19 @@ export async function userRoutes(app: FastifyInstance) {
       }).catch(() => {})
     }
 
-    return { id: updated.id, email: updated.email, username: updated.username, roleId: updated.roleId, active: updated.active }
+    // An admin who changes THEIR OWN password through this form would otherwise end their own session: this device
+    // continues with new tokens (the web refreshes from the new cookie on its next 401).
+    let accessToken: string | undefined
+    if (password && updated.id === request.user.id) {
+      const tokens = await signTokens({
+        userId: updated.id, tenantId: updated.tenantId, permissions: request.user.permissions,
+        mustChangePassword: updated.mustChangePassword, pv: updated.sessionVersion,
+      })
+      setRefreshCookie(reply, tokens.refreshToken)
+      accessToken = tokens.accessToken
+    }
+
+    return { id: updated.id, email: updated.email, username: updated.username, roleId: updated.roleId, active: updated.active, ...(accessToken && { accessToken }) }
   })
 
   app.delete('/api/admin/users/:id', { preHandler: requirePermission('users.manage') }, async (request, reply) => {
@@ -171,7 +187,7 @@ export async function userRoutes(app: FastifyInstance) {
     if (id === request.user.id) {
       return reply.code(409).send({ error: 'No puedes desactivar tu propia cuenta. Pide a otro administrador que lo haga.' })
     }
-    const [deleted] = await db.update(users).set({ active: false }).where(and(eq(users.id, id), eq(users.tenantId, request.tenant.id))).returning()
+    const [deleted] = await db.update(users).set({ active: false, sessionVersion: sql`${users.sessionVersion} + 1` }).where(and(eq(users.id, id), eq(users.tenantId, request.tenant.id))).returning()
     if (!deleted) return reply.code(404).send({ error: 'User not found' })
     await db.insert(auditLog).values({
       tenantId: request.tenant.id, userId: request.user.id, eventType: 'user_deactivated',

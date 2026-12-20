@@ -1,9 +1,11 @@
 import type { FastifyInstance } from 'fastify'
 import { db, users } from '@storehub/db'
-import { eq } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import bcrypt from 'bcryptjs'
 import { passwordSchema } from '@storehub/schemas'
 import { authenticate } from '../middleware/auth.js'
+import { signTokens } from '../plugins/jwt.js'
+import { setRefreshCookie } from './auth.js'
 
 export async function profileRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate)
@@ -30,7 +32,8 @@ export async function profileRoutes(app: FastifyInstance) {
     // Verify current password
     const user = await db.query.users.findFirst({
       where: (u, { eq }) => eq(u.id, request.user.id),
-      columns: { id: true, passwordHash: true },
+      columns: { id: true, passwordHash: true, tenantId: true },
+      with: { role: { columns: { permissions: true } } },
     })
     if (!user) return reply.code(401).send({ error: 'Unauthorized' })
 
@@ -39,8 +42,23 @@ export async function profileRoutes(app: FastifyInstance) {
 
     // Update password
     const passwordHash = await bcrypt.hash(newPassword, 10)
-    await db.update(users).set({ passwordHash, mustChangePassword: false }).where(eq(users.id, request.user.id))
+    // D-14: ends every session of the user. This device continues with new tokens (access in the body, refresh cookie).
+    const [{ sessionVersion }] = await db.update(users)
+      .set({ passwordHash, mustChangePassword: false, sessionVersion: sql`${users.sessionVersion} + 1` })
+      .where(eq(users.id, request.user.id)).returning({ sessionVersion: users.sessionVersion })
+    const { accessToken, refreshToken } = await signTokens({
+      userId: user.id, tenantId: user.tenantId, permissions: (user as any).role.permissions as string[],
+      mustChangePassword: false, pv: sessionVersion,
+    })
+    setRefreshCookie(reply, refreshToken)
 
+    return { ok: true, accessToken }
+  })
+
+  // "Cerrar todas mis sesiones": ends the sessions of this user on every device, this one included.
+  app.post('/api/admin/profile/logout-all', async (request, reply) => {
+    await db.update(users).set({ sessionVersion: sql`${users.sessionVersion} + 1` }).where(eq(users.id, request.user.id))
+    reply.clearCookie('refreshToken', { path: '/api/auth' })
     return { ok: true }
   })
 }
