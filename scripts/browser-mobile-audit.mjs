@@ -121,6 +121,10 @@ try {
     await page.setViewport({ width: w, height: 800, deviceScaleFactor: 1 })
     await page.goto(`${WEB}/t/${SLUG}/admin/pos`, { waitUntil: 'networkidle2' }).catch(() => {})
     await sleep(1500)
+    // A Loyalty-only store has no POS (the route goes back to Lealtad), and a store without products cannot fill a cart:
+    // skip the check and say so, instead of failing for something that is not a layout problem.
+    let skipped = !page.url().includes('/admin/pos')
+    if (skipped) { console.log(`  - ${w} px: la tienda no tiene POS; se omite`); continue }
     await page.evaluate(() => { localStorage.removeItem('storehub-cart'); localStorage.removeItem('storehub-comandas') })
     for (let n = 0; n < 2; n++) {
       // The price of the n-th product on the left (the click bubbles up to the card; with modifiers on, a dialog follows).
@@ -128,11 +132,12 @@ try {
         const prices = [...document.querySelectorAll('*')].filter((e) => e.children.length === 0 && /^\$[\d,.]+$/.test(e.textContent.trim()) && e.getBoundingClientRect().left < 700 && e.getBoundingClientRect().top > 120)
         prices[n]?.click(); return !!prices[n]
       }, n)
-      if (!clicked) throw new Error('No encontré productos en el POS para armar el carrito')
+      if (!clicked) { skipped = true; break }
       await sleep(900)
       await page.evaluate(() => [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Agregar sin extras')?.click())
       await sleep(700)
     }
+    if (skipped) { console.log(`  - ${w} px: la tienda no tiene productos en el POS; se omite`); continue }
     const m = await page.evaluate(() => {
       const actions = [...document.querySelectorAll('[data-testid^="cart-actions"]')].find((e) => e.getBoundingClientRect().width > 0)
       const card = actions?.closest('.card')
