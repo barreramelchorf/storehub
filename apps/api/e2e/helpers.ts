@@ -1,4 +1,5 @@
 import { inject } from 'vitest'
+import postgres from 'postgres'
 import { call, API_URL, WEB_URL, type Store, type World } from './client'
 
 export { call, API_URL, WEB_URL }
@@ -47,4 +48,17 @@ export function fakeCustomer(tag: string) {
 
 export function lastSegment(url: string): string {
   return url.split('/').filter(Boolean).pop()!
+}
+
+/**
+ * New users start with must_change_password = true and the API enforces it (SE-3). Fixtures that act as a user created
+ * on purpose through the API (or as a store's first admin) settle it here, like a person who already changed the
+ * temporary password. The forced-change flow itself is tested in must-change-password.e2e.test.ts.
+ */
+export async function settleUsers(where: { email?: string; tenantId?: string }) {
+  const sql = postgres(process.env.E2E_DATABASE_URL ?? 'postgres://storehub:storehub@localhost:5432/storehub', { max: 1 })
+  try {
+    if (where.email) await sql`update users set must_change_password = false where email = ${where.email}`
+    if (where.tenantId) await sql`update users set must_change_password = false where tenant_id = ${where.tenantId}`
+  } finally { await sql.end() }
 }

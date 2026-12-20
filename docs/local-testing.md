@@ -14,7 +14,7 @@ curl localhost:3001/health        # {"status":"ok","db":"connected"}
 - API: http://localhost:3001 · Web: http://localhost:3000 · Postgres: localhost:5432 (usuario, clave y base `storehub`)
   · Garage S3: localhost:9000.
 - `migrate` aplica todas las migraciones y, con `RUN_SEED=true`, crea la tienda `demo-cafe`
-  (`admin@demo-cafe.com`; la clave está en `packages/db/src/seed.ts`). El seed es idempotente.
+  (`admin@demo-cafe.com`; la clave está en `packages/db/src/seed.ts`). El seed es idempotente. Ese usuario nace con el cambio de contraseña pendiente y la API lo exige (SE-3): para usarlo en pruebas, cambia la clave desde el panel o ejecuta `update users set must_change_password = false where email = 'admin@demo-cafe.com'`.
 - La API corre con `POINT_MOCK=true` (simulador de Point) y `PLATFORM_API_KEY=dev-platform-key-not-a-secret`
   (valor falso, permitido en `.gitleaks.toml`).
 - `api` y `web` montan el código de tu Mac y recargan solos al guardar. `node_modules` va en volúmenes

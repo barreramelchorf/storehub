@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import postgres from 'postgres'
 import sharp from 'sharp'
-import { API_URL, as, call, fakeCustomer, publicOf, world } from './helpers'
+import { API_URL, as, call, fakeCustomer, publicOf, world, settleUsers } from './helpers'
 
 // Logo de la tienda: subida, validación, permisos, herencia programa → tienda y re-emisión de tarjetas.
 
@@ -78,6 +78,7 @@ beforeAll(async () => {
   const email = `gerente@${a.slug}.invalid`
   const created = await as(a).post('/api/admin/users', { email, password: PASSWORD, roleId: roles.find((r) => r.name === 'gerente').id })
   expect(created.status).toBeLessThan(300)
+  await settleUsers({ email })
   const login = await call('POST', '/api/auth/login', { slug: a.slug, body: { email, password: PASSWORD } })
   managerToken = login.body.accessToken
 

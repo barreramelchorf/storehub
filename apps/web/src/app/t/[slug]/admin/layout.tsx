@@ -31,6 +31,14 @@ export default function TenantAdminLayout({ children }: { children: React.ReactN
       return JSON.parse(atob(padded)).userId as string
     } catch { return null }
   })()
+  // Pending forced password change (the server enforces it too: every other route answers 403 must_change_password).
+  const mustChangePassword = (() => {
+    if (!token) return false
+    try {
+      const payload = token.split('.')[1]
+      return JSON.parse(atob(payload + '='.repeat((4 - payload.length % 4) % 4))).mustChangePassword ?? false
+    } catch { return false }
+  })()
   const cacheIdentity = token ? `${slug}:${tokenUserId ?? 'unknown'}` : null
   const previousCacheIdentity = useRef<string | null>(cacheIdentity)
 
@@ -122,6 +130,7 @@ export default function TenantAdminLayout({ children }: { children: React.ReactN
         onRefreshed: (t) => setToken(t),
         onExpired: () => { setToken(null); router.push(`${base}/login?expired=1`) },
         getToken: () => store.getState().token,
+        onMustChangePassword: () => router.push(`${base}/change-password`),
       })
       return startProactiveRefresh()
     }
@@ -138,20 +147,20 @@ export default function TenantAdminLayout({ children }: { children: React.ReactN
   const { data: pendingApprovalData } = useQuery({
     queryKey: ['nav-pending-approval'],
     queryFn: () => api('/api/admin/sales?status=pending_approval', { token: token! }),
-    enabled: !!token && canApprove && !!tenantConfig && posOn,
+    enabled: !!token && !mustChangePassword && canApprove && !!tenantConfig && posOn,
     refetchInterval: 60000,
   })
   const { data: pendingDeleteData } = useQuery({
     queryKey: ['nav-pending-delete'],
     queryFn: () => api('/api/admin/sales?status=pending_delete', { token: token! }),
-    enabled: !!token && canApprove && !!tenantConfig && posOn,
+    enabled: !!token && !mustChangePassword && canApprove && !!tenantConfig && posOn,
     refetchInterval: 60000,
   })
   const loyaltyOnForNav = tenantConfig?.config?.modules?.loyalty === true
   const { data: cardRequestsData } = useQuery({
     queryKey: ['nav-loyalty-card-requests'],
     queryFn: () => api('/api/admin/sales/loyalty-requests', { token: token! }),
-    enabled: !!token && canApprove && !!tenantConfig && posOn && loyaltyOnForNav,
+    enabled: !!token && !mustChangePassword && canApprove && !!tenantConfig && posOn && loyaltyOnForNav,
     refetchInterval: 60000,
   })
   const pendingCount = !posOn ? 0 : (pendingApprovalData?.items?.length ?? 0) + (pendingDeleteData?.items?.length ?? 0) + (cardRequestsData?.items?.length ?? 0)
@@ -178,14 +187,6 @@ export default function TenantAdminLayout({ children }: { children: React.ReactN
 
   // Check if user must change password
   const isChangePasswordPage = pathname.endsWith('/change-password')
-
-  const mustChangePassword = (() => {
-    try {
-      const payload = token.split('.')[1]
-      const padded = payload + '='.repeat((4 - payload.length % 4) % 4)
-      return JSON.parse(atob(padded)).mustChangePassword ?? false
-    } catch { return false }
-  })()
 
   if (mustChangePassword && !isChangePasswordPage) {
     router.push(`${base}/change-password`)

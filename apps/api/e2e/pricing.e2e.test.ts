@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import postgres from 'postgres'
-import { as, call, world } from './helpers'
+import { as, call, world, settleUsers } from './helpers'
 
 const DATABASE_URL = process.env.E2E_DATABASE_URL ?? 'postgres://storehub:storehub@localhost:5432/storehub'
 const PASSWORD = 'E2e-Test-Pass1!'
@@ -147,6 +147,7 @@ describe('descuento manual (SEC-024)', () => {
     const created: any = await as(a).post('/api/admin/users', { email, password: PASSWORD, roleId })
     expect(created.status).toBe(201)
     userId = created.body.id
+    await settleUsers({ email })
     const login: any = await call('POST', '/api/auth/login', { slug: a.slug, body: { email, password: PASSWORD } })
     expect(login.status).toBe(200)
     token = login.body.accessToken

@@ -86,6 +86,8 @@ try {
   assert(t.status === 201 || t.status === 200, `crear tienda ${t.status}`)
   tenantId = t.body.tenant.id
   await api('PUT', `/api/platform/tenants/${tenantId}`, { platform: true, body: { loyaltyEnabled: true } })
+  // New users start with a pending password change, which the API enforces (SE-3): settle the store's admin first.
+  psql(`update users set must_change_password=false where tenant_id='${tenantId}'`)
   const adminToken = (await api('POST', '/api/auth/login', { body: { email: adminEmail, password: PASSWORD } })).body.accessToken
   const roles = (await api('GET', '/api/admin/roles', { token: adminToken })).body
   await api('POST', '/api/admin/users', { token: adminToken, body: { email: cashierEmail, password: PASSWORD, roleId: roles.find((r) => r.name === 'cajero').id } })

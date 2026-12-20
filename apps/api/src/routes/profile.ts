@@ -1,11 +1,12 @@
 import type { FastifyInstance } from 'fastify'
 import { db, users } from '@storehub/db'
-import { eq, sql } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import bcrypt from 'bcryptjs'
 import { passwordSchema } from '@storehub/schemas'
 import { authenticate } from '../middleware/auth.js'
 import { signTokens } from '../plugins/jwt.js'
 import { setRefreshCookie } from './auth.js'
+import { currentPasswordLimited } from '../lib/rate-limits.js'
 
 export async function profileRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate)
@@ -31,12 +32,13 @@ export async function profileRoutes(app: FastifyInstance) {
 
     // Verify current password
     const user = await db.query.users.findFirst({
-      where: (u, { eq }) => eq(u.id, request.user.id),
+      where: (u, { eq, and }) => and(eq(u.id, request.user.id), eq(u.tenantId, request.tenant.id), eq(u.active, true)),
       columns: { id: true, passwordHash: true, tenantId: true },
       with: { role: { columns: { permissions: true } } },
     })
     if (!user) return reply.code(401).send({ error: 'Unauthorized' })
 
+    if (currentPasswordLimited(user.id, reply)) return reply
     const valid = await bcrypt.compare(currentPassword, user.passwordHash)
     if (!valid) return reply.code(400).send({ error: 'Contraseña actual incorrecta' })
 
@@ -45,7 +47,7 @@ export async function profileRoutes(app: FastifyInstance) {
     // D-14: ends every session of the user. This device continues with new tokens (access in the body, refresh cookie).
     const [{ sessionVersion }] = await db.update(users)
       .set({ passwordHash, mustChangePassword: false, sessionVersion: sql`${users.sessionVersion} + 1` })
-      .where(eq(users.id, request.user.id)).returning({ sessionVersion: users.sessionVersion })
+      .where(and(eq(users.id, user.id), eq(users.tenantId, user.tenantId), eq(users.active, true))).returning({ sessionVersion: users.sessionVersion })
     const { accessToken, refreshToken } = await signTokens({
       userId: user.id, tenantId: user.tenantId, permissions: (user as any).role.permissions as string[],
       mustChangePassword: false, pv: sessionVersion,

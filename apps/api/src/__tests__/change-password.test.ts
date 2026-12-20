@@ -64,8 +64,8 @@ describe('POST /api/auth/change-password (SEC-022)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.verifyToken.mockImplementation(async (token: string) => {
-      if (token !== 'good-refresh') throw new Error('invalid')
-      return { userId: 'user-1', tenantId: 'tenant-a', pv: 0 }
+      if (token !== 'good-refresh' && token !== 'good-refresh-brute') throw new Error('invalid')
+      return { userId: token === 'good-refresh' ? 'user-1' : 'user-brute', tenantId: 'tenant-a', pv: 0 }
     })
     mocks.signTokens.mockResolvedValue({ accessToken: 'new-access', refreshToken: 'new-refresh' })
     mocks.updateWhere.mockReturnValue({ returning: async () => [{ sessionVersion: 1 }] })
@@ -121,6 +121,19 @@ describe('POST /api/auth/change-password (SEC-022)', () => {
     const response = await postChangePassword({ newPassword: NEW_PASSWORD, currentPassword: CURRENT_PASSWORD }, 'good-refresh')
 
     expect(response.statusCode).toBe(401)
+    expect(mocks.update).not.toHaveBeenCalled()
+  })
+
+  it('contraseña actual: el sexto intento en 15 minutos da 429 aunque sea la correcta (límite por cuenta)', async () => {
+    mocks.findUser.mockResolvedValue(dbUser({ id: 'user-brute' }))
+
+    for (let i = 0; i < 5; i++) {
+      const r = await postChangePassword({ newPassword: NEW_PASSWORD, currentPassword: 'Wrong-Pass9!' }, 'good-refresh-brute')
+      expect(r.statusCode).toBe(400)
+    }
+    const blocked = await postChangePassword({ newPassword: NEW_PASSWORD, currentPassword: CURRENT_PASSWORD }, 'good-refresh-brute')
+    expect(blocked.statusCode).toBe(429)
+    expect(blocked.json().error).toMatch(/^Demasiados intentos con la contraseña actual\./)
     expect(mocks.update).not.toHaveBeenCalled()
   })
 

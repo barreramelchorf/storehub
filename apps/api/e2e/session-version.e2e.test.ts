@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { SignJWT } from 'jose'
-import { API_URL, as, call, world, type Store } from './helpers'
+import { API_URL, as, call, world, settleUsers, type Store } from './helpers'
 
 // SEC-015 / D-14: session version (`pv`) and token types. HTTP against the production image, real database and Redis.
 // Logins are limited per IP (30 / 15 min) and the whole e2e suite is close to that limit, so only the flows where the
@@ -202,7 +202,8 @@ describe('cambio y restablecimiento de contraseña, desactivación', () => {
 
   it('un administrador que cambia su propia contraseña desde Usuarios sigue con sesión', async () => {
     const store = world().a
-    const { id } = await createUser(store, 'administrador')
+    const { id, email } = await createUser(store, 'administrador')
+    await settleUsers({ email }) // an admin editing users is past the forced change
     const d = await forgedDevice(store, id)
     const res = await call('PUT', `/api/admin/users/${id}`, { slug: store.slug, token: d.token, body: { password: NEW_PASSWORD } })
     expect(res.status).toBe(200)

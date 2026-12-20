@@ -7,11 +7,13 @@ type FetchOptions = RequestInit & { token?: string; host?: string; _retry?: bool
 let onTokenRefreshed: ((token: string) => void) | null = null
 let onSessionExpired: (() => void) | null = null
 let getToken: (() => string | null) | null = null
+let onMustChangePassword: (() => void) | null = null
 
-export function setAuthCallbacks(callbacks: { onRefreshed: (t: string) => void; onExpired: () => void; getToken: () => string | null }) {
+export function setAuthCallbacks(callbacks: { onRefreshed: (t: string) => void; onExpired: () => void; getToken: () => string | null; onMustChangePassword?: () => void }) {
   onTokenRefreshed = callbacks.onRefreshed
   onSessionExpired = callbacks.onExpired
   getToken = callbacks.getToken
+  onMustChangePassword = callbacks.onMustChangePassword ?? null
 }
 
 let refreshPromise: Promise<string | null> | null = null
@@ -78,6 +80,8 @@ export async function api<T = any>(path: string, opts: FetchOptions = {}): Promi
 
   if (!res.ok) {
     const body = await res.json().catch(() => ({ error: res.statusText }))
+    // The server enforces the forced password change (SEC-022): send the user to the change screen.
+    if (res.status === 403 && body.code === 'must_change_password' && !isServer) onMustChangePassword?.()
     // status/code let callers distinguish transient failures (retry) from
     // definitive rejections (show the server message and stop).
     throw Object.assign(new Error(body.error ?? 'Request failed'), { status: res.status, code: body.code })

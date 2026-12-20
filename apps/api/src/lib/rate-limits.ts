@@ -139,6 +139,23 @@ export function createWindowLimiter(opts: {
   }
 }
 
+/**
+ * Attempts to prove the CURRENT password when changing it (routes/auth.ts and routes/profile.ts share this one counter).
+ * Keyed by account, so a stolen session cannot be used to guess the password, from any IP. Per API replica, like the
+ * other window limiters (SEC-019).
+ */
+export const CURRENT_PASSWORD_LIMIT = { max: 5, windowMs: 15 * 60_000 } as const
+const currentPasswordLimiter = createWindowLimiter(CURRENT_PASSWORD_LIMIT)
+
+/** Counts one current-password attempt for `userId`. When over the limit, answers 429 in Spanish and returns true. */
+export function currentPasswordLimited(userId: string, reply: FastifyReply): boolean {
+  const r = currentPasswordLimiter.hit(`current-password:${userId}`)
+  if (r.allowed) return false
+  reply.header('retry-after', Math.ceil(r.retryAfterMs / 1000))
+  reply.code(429).send({ error: `Demasiados intentos con la contraseña actual. Intenta de nuevo en ${formatWait(r.retryAfterMs)}.` })
+  return true
+}
+
 /** Fastify hook that rejects with a Spanish 429 once `request.ip` exceeds the limiter. */
 export function ipLimitHook(limiter: WindowLimiter) {
   return async (request: FastifyRequest, reply: FastifyReply) => {

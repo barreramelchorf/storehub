@@ -50,6 +50,13 @@ async function createStore(label: string): Promise<Store> {
     const r: any = await must(`login ${email}`, call('POST', '/api/auth/login', { slug, body: { email, password: PASSWORD } }))
     return r.accessToken as string
   }
+  // New users start with must_change_password = true and the API enforces it (SE-3). The suite's fixtures act as
+  // already-settled users; the forced-change flow has its own tests (must-change-password.e2e.test.ts).
+  const settle = async (where: string) => {
+    const sql = postgres(DATABASE_URL, { max: 1 })
+    try { await sql`update users set must_change_password = false where tenant_id = ${id} and email = ${where}` } finally { await sql.end() }
+  }
+  await settle(adminEmail)
   const adminToken = await login(adminEmail)
   const admin = { slug, token: adminToken }
 
@@ -59,6 +66,7 @@ async function createStore(label: string): Promise<Store> {
   const cashier: any = await must('create cashier', call('POST', '/api/admin/users', {
     ...admin, body: { email: cashierEmail, password: PASSWORD, roleId: cashierRole.id },
   }))
+  await settle(cashierEmail)
   const cashierToken = await login(cashierEmail)
 
   const category: any = await must('category', call('POST', '/api/admin/categories', { ...admin, body: { name: 'Bebidas' } }))

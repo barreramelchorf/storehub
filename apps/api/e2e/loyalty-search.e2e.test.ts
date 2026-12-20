@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import postgres from 'postgres'
 import { Redis } from 'ioredis'
-import { as, call, world } from './helpers'
+import { as, call, world, settleUsers } from './helpers'
 
 // Live card search and the cashier's Cards tab (.kiro/specs/loyalty-search.md). Cards are inserted directly (names with
 // accents, legacy phone formats, thousands of rows). Everything uses @loyalty-test.invalid emails and is deleted at the end.
@@ -45,6 +45,7 @@ async function newCashier() {
   const created = await admin().post('/api/admin/users', { email, password: PASSWORD, roleId: roles.find((r) => r.name === 'cajero').id })
   expect(created.status, JSON.stringify(created.body)).toBe(201)
   extraUsers.push(created.body.id)
+  await settleUsers({ email })
   const login = await call('POST', '/api/auth/login', { slug: A().slug, body: { email, password: PASSWORD } })
   expect(login.status).toBe(200)
   return { id: created.body.id as string, who: { get: (p: string) => call('GET', p, { slug: A().slug, token: login.body.accessToken }), post: (p: string, b: unknown = {}) => call('POST', p, { slug: A().slug, token: login.body.accessToken, body: b }) } as unknown as ReturnType<typeof as> }
@@ -193,6 +194,7 @@ describe('el permiso se revisa antes del límite de 60 por minuto', () => {
     const created = await admin().post('/api/admin/users', { email, password: PASSWORD, roleId: roles.find((r) => r.name === 'almacenista').id })
     expect(created.status, JSON.stringify(created.body)).toBe(201)
     extraUsers.push(created.body.id)
+  await settleUsers({ email })
     const login = await call('POST', '/api/auth/login', { slug: A().slug, body: { email, password: PASSWORD } })
     const token = login.body.accessToken
     const statuses = new Set<number>()

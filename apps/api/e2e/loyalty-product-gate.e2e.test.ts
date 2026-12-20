@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import postgres from 'postgres'
 import { randomUUID } from 'node:crypto'
-import { call, as, fakeCustomer, publicOf } from './helpers'
+import { call, as, fakeCustomer, publicOf, settleUsers } from './helpers'
 import type { Store } from './helpers'
 
 // MO-1 / PV-1: the Loyalty panel needs the Loyalty product, checked by the real API (production image) on every
@@ -29,6 +29,7 @@ async function makeStore(tag: string, products: string[]): Promise<TestStore> {
   const r = await platform('POST', '/api/platform/tenants', { name: `E2E gate ${tag}`, slug, adminEmail, adminPassword: PASSWORD, products })
   expect(r.status, `create ${tag}`).toBe(201)
   created.push(r.body.tenant.id)
+  await settleUsers({ tenantId: r.body.tenant.id })
   const login = async (email: string) => {
     const l = await call('POST', '/api/auth/login', { slug, body: { email, password: PASSWORD } })
     expect(l.status, `login ${email}`).toBe(200)
@@ -39,6 +40,7 @@ async function makeStore(tag: string, products: string[]): Promise<TestStore> {
   const cashierEmail = `cashier@${slug}.invalid`
   const c = await call('POST', '/api/admin/users', { slug, token: adminToken, body: { email: cashierEmail, password: PASSWORD, roleId: roles.body.find((x: any) => x.name === 'cajero').id } })
   expect(c.status).toBe(201)
+  await settleUsers({ email: cashierEmail })
   return { id: r.body.tenant.id, slug, adminToken, cashierToken: await login(cashierEmail), cashierEmail } as TestStore
 }
 const setModules = (id: string, modules: unknown) => sql`update tenants set config = jsonb_set(config, '{modules}', ${JSON.stringify(modules)}::jsonb) where id = ${id}`

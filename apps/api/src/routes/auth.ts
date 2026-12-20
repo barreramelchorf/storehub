@@ -1,12 +1,12 @@
 import type { FastifyInstance, FastifyReply } from 'fastify'
 import { db, users, roles } from '@storehub/db'
-import { eq, sql } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import bcrypt from 'bcryptjs'
 import { loginSchema, passwordSchema } from '@storehub/schemas'
 import { signTokens, verifyToken, isLegacyToken } from '../plugins/jwt.js'
 import { revokeRefreshToken, isRefreshTokenRevoked } from '../lib/session-revocation.js'
 import {
-  LOGIN_LIMIT, LOGIN_IP_LIMIT, loginRateLimitKey, createWindowLimiter, ipLimitHook,
+  LOGIN_LIMIT, LOGIN_IP_LIMIT, loginRateLimitKey, createWindowLimiter, ipLimitHook, currentPasswordLimited,
 } from '../lib/rate-limits.js'
 
 const loginIpLimiter = createWindowLimiter(LOGIN_IP_LIMIT)
@@ -69,7 +69,9 @@ export async function authRoutes(app: FastifyInstance) {
     try { payload = await verifyToken(token, 'refresh') } catch { return reply.code(401).send({ error: 'Unauthorized' }) }
 
     const user = await db.query.users.findFirst({
-      where: (u, { eq }) => eq(u.id, payload.userId),
+      // Same filter as /api/auth/refresh plus the store of this request: a deactivated user, or a cookie from
+      // another store of the same domain, cannot change a password or get tokens.
+      where: (u, { eq, and }) => and(eq(u.id, payload.userId), eq(u.tenantId, request.tenant.id), eq(u.active, true)),
       with: { role: { columns: { permissions: true } } },
     })
     // SEC-015: a cookie from before a password change/reset, a deactivation or a logout is dead, even if the
@@ -84,6 +86,7 @@ export async function authRoutes(app: FastifyInstance) {
     // is all the user has.
     if (!user.mustChangePassword) {
       if (!currentPassword) return reply.code(400).send({ error: 'Escribe tu contraseña actual.' })
+      if (currentPasswordLimited(user.id, reply)) return reply
       if (!await bcrypt.compare(currentPassword, user.passwordHash)) {
         return reply.code(400).send({ error: 'La contraseña actual no es correcta.' })
       }
@@ -93,11 +96,11 @@ export async function authRoutes(app: FastifyInstance) {
     // D-14: a password change ends every session of the user (all devices); this one continues with the new tokens.
     const [{ sessionVersion }] = await db.update(users)
       .set({ passwordHash, mustChangePassword: false, sessionVersion: sql`${users.sessionVersion} + 1` })
-      .where(eq(users.id, payload.userId)).returning({ sessionVersion: users.sessionVersion })
+      .where(and(eq(users.id, user.id), eq(users.tenantId, user.tenantId), eq(users.active, true))).returning({ sessionVersion: users.sessionVersion })
 
     // Re-issue tokens with mustChangePassword = false
     const permissions = (user as any).role.permissions as string[]
-    const { accessToken, refreshToken: newRefreshToken } = await signTokens({ userId: user.id, tenantId: payload.tenantId, permissions, mustChangePassword: false, pv: sessionVersion })
+    const { accessToken, refreshToken: newRefreshToken } = await signTokens({ userId: user.id, tenantId: user.tenantId, permissions, mustChangePassword: false, pv: sessionVersion })
 
     setRefreshCookie(reply, newRefreshToken)
     return { accessToken }

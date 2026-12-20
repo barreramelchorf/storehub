@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import postgres from 'postgres'
-import { call, API_URL } from './helpers'
+import { call, API_URL, settleUsers } from './helpers'
 
 // SD-1 / SD-2: no response shows a store's credentials, and saving Configuración without re-sending a token keeps it.
 // Runs against the real API and database; the store is created through the platform API like the panel does.
@@ -60,6 +60,7 @@ beforeAll(async () => {
   })
   expect(created.status).toBe(201)
   id = created.body.tenant.id
+  await settleUsers({ tenantId: id })
   // The creation response itself must not carry the credentials.
   for (const c of TOKENS) expect(has(created.body, c), `POST platform muestra ${c}`).toBe(false)
   const login = await call('POST', '/api/auth/login', { slug, body: { email: adminEmail, password: PASSWORD } })
@@ -188,6 +189,7 @@ describe('SD-2: plataforma y Configuración no devuelven tokens', () => {
     const other = `e2e-cfg2-${Date.now().toString(36)}`
     const created = await platform('POST', '/api/platform/tenants', { name: 'E2E Sin Pagos', slug: other, adminEmail: `admin@${other}.invalid`, adminPassword: PASSWORD })
     expect(created.status).toBe(201)
+    await settleUsers({ tenantId: created.body.tenant.id })
     try {
       const login = await call('POST', '/api/auth/login', { slug: other, body: { email: `admin@${other}.invalid`, password: PASSWORD } })
       const token = login.body.accessToken

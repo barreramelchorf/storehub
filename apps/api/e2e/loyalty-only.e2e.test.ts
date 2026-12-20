@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import postgres from 'postgres'
-import { call, as, fakeCustomer, publicOf, world, API_URL } from './helpers'
+import { call, as, fakeCustomer, publicOf, world, API_URL, settleUsers } from './helpers'
 import type { Store } from './helpers'
 
 // A store that only bought Loyalty (config.modules.pos === false): created with the platform API the way the platform
@@ -33,6 +33,7 @@ beforeAll(async () => {
   const created = await platform('POST', '/api/platform/tenants', { name: 'E2E Solo Lealtad', slug, adminEmail, adminPassword: PASSWORD, products: ['loyalty'] })
   expect(created.status).toBe(201)
   tenantId = created.body.tenant.id
+  await settleUsers({ tenantId })
   let adminToken = await login(adminEmail)
   // The first login asks to change the temporary password; the change endpoint also needs the new password to differ.
   const roles = await call('GET', '/api/admin/roles', { slug, token: adminToken })
@@ -40,6 +41,7 @@ beforeAll(async () => {
   const cashierEmail = `cashier@${slug}.invalid`
   const c = await call('POST', '/api/admin/users', { slug, token: adminToken, body: { email: cashierEmail, password: PASSWORD, roleId: cashierRole.id } })
   expect(c.status).toBe(201)
+  await settleUsers({ email: cashierEmail })
   store = { id: tenantId, slug, adminToken, cashierToken: await login(cashierEmail), cashierEmail } as any
 })
 
