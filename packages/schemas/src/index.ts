@@ -386,12 +386,8 @@ export const loyaltyAdjustSchema = z.object({
   note: z.string().min(1, 'La nota es requerida para ajustes manuales').max(300),
 })
 
-// Offer campaign (admin) — updates the "Oferta" field on all active cards
-export const loyaltyCampaignSchema = z.object({
-  message: z.string().min(1, 'El mensaje es requerido').max(200),
-  expiresAt: z.string().datetime().nullable().optional(),
-  programId: z.string().uuid().optional(),
-})
+// Offer campaign (admin): schemas and scheduling rules live in loyalty-campaigns.ts
+export * from './loyalty-campaigns'
 export * from './store-logo'
 export * from './logo-backdrop'
 export * from './store-products'

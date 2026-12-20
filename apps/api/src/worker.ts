@@ -5,6 +5,7 @@
  *  - scheduled loyalty notices (birthday, last visit, balance expiring) — see .kiro/specs/loyalty-scheduled-notices.md;
  *  - balance expiry of gift / cashback cards (same tick) — lib/loyalty/balance-expiry.ts;
  *  - campaign broadcasts and program re-issues (queued by the API) — lib/loyalty/campaigns.ts;
+ *  - scheduled campaigns: a tick every minute queues the due ones — lib/loyalty/scheduled-campaigns.ts;
  *  - Google Wallet install reconcile (hourly) — lib/loyalty/google-reconcile.ts.
  *  - Landing demo cards: void after 24 h, delete later (every 10 minutes) — lib/loyalty/demo-expire.ts.
  */
@@ -12,6 +13,7 @@ import { createPgBossQueue } from './lib/jobs/queue.js'
 import { JOBS, QUEUES } from './lib/jobs/definitions.js'
 import { runNoticesTick, deliverNotice, EXPIRY_NOTICE_KINDS, type NoticeJob } from './lib/loyalty/scheduled-notices.js'
 import { processCampaign, failCampaign, refreshProgramCards } from './lib/loyalty/campaigns.js'
+import { runCampaignsTick } from './lib/loyalty/scheduled-campaigns.js'
 import { reconcileGoogleInstalls } from './lib/loyalty/google-reconcile.js'
 import { expireDemoCards } from './lib/loyalty/demo-expire.js'
 import { sweepExpiredBalances } from './lib/loyalty/balance-expiry.js'
@@ -55,6 +57,10 @@ await queue.work<{ campaignId: string }>(JOBS.campaignSend, async ({ campaignId 
     throw err
   }
 })
+await queue.work<Record<string, never>>(JOBS.campaignsTick, async () => {
+  // The send job has the campaign id as job id: queueing a campaign twice creates one job.
+  await runCampaignsTick({ enqueue: (campaignId) => queue.send(JOBS.campaignSend, { campaignId }, { id: campaignId }), log })
+})
 await queue.work<{ programId: string }>(JOBS.programRefresh, async ({ programId }) => {
   if (await refreshProgramCards(programId, { shouldStop }) === 'stopped') throw new Error('worker stopping; the re-issue repeats on retry')
   log('loyalty program refreshed', { programId })
@@ -66,6 +72,7 @@ await queue.work<Record<string, never>>(JOBS.demoExpire, async () => {
   await expireDemoCards({ log, shouldStop })
 })
 await queue.schedule(JOBS.noticesTick, process.env.LOYALTY_NOTICES_CRON ?? '*/15 * * * *')
+await queue.schedule(JOBS.campaignsTick, process.env.LOYALTY_CAMPAIGNS_CRON ?? '* * * * *')
 await queue.schedule(JOBS.googleReconcile, process.env.LOYALTY_GOOGLE_RECONCILE_CRON ?? '7 * * * *')
 await queue.schedule(JOBS.demoExpire, process.env.LOYALTY_DEMO_EXPIRE_CRON ?? '*/10 * * * *')
 // First reconcile right away (backfill after migration 0037 without waiting for the hour).

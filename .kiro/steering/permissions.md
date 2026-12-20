@@ -13,6 +13,7 @@
 `loyalty.scan` = escáner de lealtad (sumar visita, buscar por nombre o celular) y, en la pestaña Tarjetas, solo el buscador
 y "Entregar tarjeta" de sellos, cupón y descuento (regalo y cashback solo admin/gerente: 403 en el servidor);
 `loyalty.manage` = lista de tarjetas, bloquear/anular/ajustar/recargar/vender, campañas y programa.
+Campañas (`/api/admin/loyalty/campaigns`: crear, enviar ahora o programar, editar y cancelar las programadas) son solo `loyalty.manage`; ver `.kiro/specs/loyalty-scheduled-campaigns.md`.
 Los cajeros ven las pestañas Escáner y Tarjetas (migración 0034; búsqueda central: `.kiro/specs/loyalty-search.md`).
 Búsqueda: `GET /api/admin/loyalty/cards/search?q=` (`loyalty.scan`): máx. 10 resultados, 60 por minuto por usuario y, para
 quien no tiene `loyalty.manage`, máx. 300 tarjetas distintas en 10 minutos; solo nombre y últimos 4 dígitos del celular.

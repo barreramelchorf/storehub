@@ -330,6 +330,13 @@
       "when": 1796530000000,
       "tag": "0046_users_unique_username",
       "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1796540000000,
+      "tag": "0047_loyalty_scheduled_campaigns",
+      "breakpoints": true
     }
   ]
 }

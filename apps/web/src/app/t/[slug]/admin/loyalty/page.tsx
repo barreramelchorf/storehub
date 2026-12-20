@@ -14,6 +14,7 @@ import { CardSearch, programUsable, balanceHidden, type CardSearchResult } from 
 import { CouponScanPanel, DiscountScanPanel, IssueDiscountCardModal } from './CouponUi'
 import { ExpiryApplySection, EXPIRY_LEGAL_WARNING } from './ExpiryUi'
 import { NearbySection } from './NearbyUi'
+import { CampaignsTab } from './CampaignsUi'
 import { useConfirmDialog } from '@/components/ConfirmDialog'
 import { GiftScanPanel, CashbackScanPanel, SellGiftCardModal, BalanceActionModal, VoidWithBalanceModal, cashNotice, cashbackNotice, type BalanceAction } from './MoneyCardUi'
 import { formatMoney, parseMoneyToCents, parsePercentToBp, formatPercentBp, cashbackConfigOf, giftConfigOf, couponConfigOf, couponState, cardDeliveryProblem, handoffNeedsManager, formatShortDate, COUPON_STATE_LABELS, discountConfigOf, discountText, discountExpired, isMoneyType, cardTypeOf, CARD_TYPE_LABELS, IMPLEMENTED_CARD_TYPES, defaultNotificationsFor, notificationVariablesFor, type CardType, loyaltyAddonsOf, storeProductsOf, cardTypeAllowed, programCreationProblem, type LoyaltyAddons } from '@storehub/schemas'
@@ -831,121 +832,6 @@ function CardsTab({ token }: { token: string }) {
       />
     </div>
   )
-}
-
-// ─── Campaigns tab ───────────────────────────────────────────────────────────
-function CampaignsTab({ token }: { token: string }) {
-  const qc = useQueryClient()
-  const [message, setMessage] = useState('')
-  const [programId, setProgramId] = useState('')
-  const { data: campaigns } = useQuery({
-    queryKey: ['loyalty-campaigns'],
-    queryFn: () => api('/api/admin/loyalty/campaigns', { token }),
-    refetchInterval: 5000,
-  })
-  const { data: programs } = useQuery({
-    queryKey: ['loyalty-programs'],
-    queryFn: () => api('/api/admin/loyalty/programs', { token }),
-  })
-  const activePrograms = (programs ?? []).filter((p: any) => p.active)
-  // Auto-select when there's exactly one program.
-  const effectiveProgramId = programId || (activePrograms.length === 1 ? activePrograms[0].id : '')
-  const { data: info } = useQuery({
-    queryKey: ['tenant-config'],
-    queryFn: () => api('/api/public/info', { token }),
-  })
-  const selectedProgram = activePrograms.find((p: any) => p.id === effectiveProgramId)
-  // Same example card as the notices section, so the preview reads the same way.
-  const example = {
-    customerName: 'Ana López',
-    businessName: info?.config?.meta?.title || info?.name || 'Tu negocio',
-    points: Math.max(0, Math.min(selectedProgram?.rewardThreshold || 3, 3)),
-    rewardThreshold: selectedProgram?.rewardThreshold || null,
-    rewardDescription: selectedProgram?.rewardDescription || null,
-  }
-  const { data: audience } = useQuery<{ reachable: number; total: number }>({
-    queryKey: ['loyalty-campaign-audience', effectiveProgramId],
-    queryFn: () => api(`/api/admin/loyalty/campaigns/audience?program=${effectiveProgramId}`, { token }),
-    enabled: !!effectiveProgramId,
-  })
-
-  const create = useMutation({
-    mutationFn: () => api('/api/admin/loyalty/campaigns', { method: 'POST', token, body: JSON.stringify({ message, programId: effectiveProgramId || undefined }) }),
-    onSuccess: () => { setMessage(''); qc.invalidateQueries({ queryKey: ['loyalty-campaigns'] }); qc.invalidateQueries({ queryKey: ['loyalty-campaign-audience'] }) },
-  })
-
-  return (
-    <div className="space-y-6">
-      <div className="bg-white rounded-xl border border-gray-100 p-5">
-        <h3 className="font-bold text-gray-800 mb-1">Nueva oferta</h3>
-        <p className="text-sm text-gray-500 mb-3">
-          {audience
-            ? <>Se enviará a <strong>{audience.reachable}</strong> de {audience.total} {audience.total === 1 ? 'tarjeta' : 'tarjetas'}: las que están instaladas en un celular.
-                {audience.total > audience.reachable ? ` Las otras ${audience.total - audience.reachable} no tienen dónde recibirla; verán la oferta si instalan su tarjeta.` : ''}</>
-            : 'Se enviará a las tarjetas instaladas en un celular.'}
-          {' '}Llega como notificación discreta en el pase.
-        </p>
-        {activePrograms.length > 1 && (
-          <select
-            value={effectiveProgramId} onChange={(e) => setProgramId(e.target.value)}
-            className="w-full border border-gray-300 rounded-lg px-3 py-2 mb-3 focus:outline-none focus:ring-2 focus:ring-gray-400">
-            <option value="">Elige el programa…</option>
-            {activePrograms.map((p: any) => <option key={p.id} value={p.id}>{p.name}</option>)}
-          </select>
-        )}
-        <textarea
-          value={message} onChange={(e) => setMessage(e.target.value)} maxLength={200} rows={2}
-          placeholder="Ej. 2x1 en cafés hoy 🎉"
-          className="w-full border border-gray-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-gray-400"
-        />
-        <p className="text-xs text-gray-400 mt-1">
-          Puedes usar{' '}
-          {NOTIFICATION_VARIABLES.map((v, i) => (
-            <span key={v.key} title={v.help}><code className="text-gray-600">{v.key}</code>{i < NOTIFICATION_VARIABLES.length - 1 ? ', ' : '.'}</span>
-          ))}{' '}
-          Cada cliente recibe su texto: {'{nombre}'} es el primer nombre registrado.
-        </p>
-        {/\{\w+\}/.test(message) && (
-          <p className="text-xs text-gray-400 mt-1">Ejemplo: <span className="text-gray-600">{renderNotification(message, example)}</span></p>
-        )}
-        <div className="flex items-center justify-between mt-2">
-          <span className="text-xs text-gray-400">{message.length}/200</span>
-          <button
-            onClick={() => create.mutate()} disabled={!message.trim() || !effectiveProgramId || create.isPending}
-            className="bg-gray-900 text-white rounded-lg px-4 py-2 text-sm font-medium hover:bg-gray-800 disabled:opacity-50">
-            {create.isPending ? 'Enviando…' : 'Enviar oferta'}
-          </button>
-        </div>
-        {create.isError && <p className="text-sm text-red-600 mt-2">{(create.error as Error).message}</p>}
-      </div>
-
-      <div>
-        <h3 className="font-bold text-gray-800 mb-2">Historial</h3>
-        {campaigns?.length === 0 && <p className="text-gray-400 text-center py-6">Sin campañas todavía.</p>}
-        <div className="space-y-2">
-          {campaigns?.map((c: any) => (
-            <div key={c.id} className="bg-white rounded-xl border border-gray-100 p-4">
-              <p className="text-gray-800">{c.message}</p>
-              <div className="flex items-center justify-between mt-2 text-xs">
-                <span className={`rounded-full px-2 py-0.5 font-medium ${statusStyle(c.status)}`}>{statusLabel(c.status)}</span>
-                <span className="text-gray-400">{c.sentCount}/{c.targetCount} enviadas</span>
-              </div>
-            </div>
-          ))}
-        </div>
-      </div>
-    </div>
-  )
-}
-
-function statusLabel(s: string) {
-  return { pending: 'Pendiente', sending: 'Enviando…', sent: 'Enviada', failed: 'Error' }[s] ?? s
-}
-function statusStyle(s: string) {
-  return {
-    pending: 'bg-gray-100 text-gray-600', sending: 'bg-blue-50 text-blue-600',
-    sent: 'bg-green-50 text-green-700', failed: 'bg-red-50 text-red-600',
-  }[s] ?? 'bg-gray-100 text-gray-600'
 }
 
 // ─── Program tab ─────────────────────────────────────────────────────────────

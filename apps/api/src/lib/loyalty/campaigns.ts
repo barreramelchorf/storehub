@@ -85,7 +85,8 @@ export type RunResult = 'done' | 'stopped'
 export async function processCampaign(campaignId: string, opts: { shouldStop?: () => boolean } = {}): Promise<RunResult> {
   const { pushRateMax, pushRateMs } = getRateConfig()
   const campaign = await db.query.loyaltyCampaigns.findFirst({ where: (c, { eq }) => eq(c.id, campaignId) })
-  if (!campaign || campaign.status === 'sent' || campaign.status === 'failed') return 'done'
+  // scheduled / cancelled: not claimed by the tick (or cancelled): a stray job must not send them.
+  if (!campaign || campaign.status === 'sent' || campaign.status === 'failed' || campaign.status === 'scheduled' || campaign.status === 'cancelled') return 'done'
 
   if (campaign.status === 'pending') {
     await saveRenderedOffers(campaign)

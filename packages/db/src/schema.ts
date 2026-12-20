@@ -289,7 +289,7 @@ export const loyaltyCardStatusEnum = pgEnum('loyalty_card_status', ['active', 'b
 // earn/redeem/adjust: stamps. topup/spend/cashback/reversal/expire: money (gift, cashback). coupon_use, discount_use: coupon
 // and discount cards (migration 0041, .kiro/specs/loyalty-card-types.md).
 export const loyaltyTxTypeEnum = pgEnum('loyalty_tx_type', ['earn', 'redeem', 'adjust', 'topup', 'spend', 'cashback', 'coupon_use', 'discount_use', 'reversal', 'expire'])
-export const loyaltyCampaignStatusEnum = pgEnum('loyalty_campaign_status', ['pending', 'sending', 'sent', 'failed'])
+export const loyaltyCampaignStatusEnum = pgEnum('loyalty_campaign_status', ['pending', 'sending', 'sent', 'failed', 'scheduled', 'cancelled'])
 
 // Loyalty Programs (uno por tenant en v1)
 export const loyaltyPrograms = pgTable('loyalty_programs', {
@@ -459,8 +459,16 @@ export const loyaltyCampaigns = pgTable('loyalty_campaigns', {
   cursorCardId: uuid('cursor_card_id'),
   createdBy: uuid('created_by').notNull().references(() => users.id),
   createdAt: timestamp('created_at').notNull().defaultNow(),
+  // Scheduled sends (migration 0047). scheduled_at: UTC instant to send (null = sent right away). claimed_at: when the
+  // worker took it ('scheduled' -> 'pending'). A campaign leaves 'scheduled' only by being claimed or cancelled.
+  scheduledAt: timestamp('scheduled_at'),
+  claimedAt: timestamp('claimed_at'),
+  cancelledAt: timestamp('cancelled_at'),
+  cancelledBy: uuid('cancelled_by').references(() => users.id),
+  cancelReason: text('cancel_reason'),
 }, (t) => [
   index('loyalty_campaigns_tenant_status_idx').on(t.tenantId, t.status),
+  index('loyalty_campaigns_due_idx').on(t.status, t.scheduledAt),
 ])
 
 // Loyalty Recovery Tokens (single-use, 30-min links to recover an existing card

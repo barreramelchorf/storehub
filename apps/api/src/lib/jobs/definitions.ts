@@ -15,6 +15,8 @@ export const JOBS = {
   // a minute and the retry resumes after the campaign's cursor (no customer is notified twice, except at most the
   // batch that was in flight). expire 6 h bounds a stuck send.
   campaignSend: 'loyalty-campaign-send',
+  // Every minute: queue the scheduled campaigns that are due (lib/loyalty/scheduled-campaigns.ts).
+  campaignsTick: 'loyalty-campaigns-tick',
   // Re-issue every reachable card of a program after its look changed. Idempotent (no notification), safe to repeat.
   programRefresh: 'loyalty-program-refresh',
   // Ask Google which cards are really on Android (display only; backfills cards from before migration 0037).
@@ -28,6 +30,7 @@ export const QUEUES: QueueDefinition[] = [
   { name: JOBS.noticeSend, retryLimit: 3, retryDelaySeconds: 60 },
   { name: JOBS.expiryNoticeSend, retryLimit: 3, retryDelaySeconds: 60 },
   { name: JOBS.campaignSend, retryLimit: 10, retryDelaySeconds: 15, heartbeatSeconds: 60, expireInSeconds: 6 * 3600 },
+  { name: JOBS.campaignsTick, retryLimit: 0, expireInSeconds: 120 },
   { name: JOBS.programRefresh, retryLimit: 3, retryDelaySeconds: 30, heartbeatSeconds: 60, expireInSeconds: 3600 },
   { name: JOBS.googleReconcile, retryLimit: 0, heartbeatSeconds: 60, expireInSeconds: 3600 },
   { name: JOBS.demoExpire, retryLimit: 0, heartbeatSeconds: 60, expireInSeconds: 1800 },

@@ -10,6 +10,8 @@
  *  - POST     /api/admin/loyalty/cards/:id/adjust   loyalty.manage
  *  - GET|POST /api/admin/loyalty/campaigns          loyalty.manage
  *  - GET      /api/admin/loyalty/campaigns/:id      loyalty.manage
+ *  - PUT      /api/admin/loyalty/campaigns/:id      loyalty.manage (scheduled only)
+ *  - POST     /api/admin/loyalty/campaigns/:id/cancel loyalty.manage (scheduled only)
  */
 import type { FastifyInstance } from 'fastify'
 import { getWebServiceBaseUrl, getGoogleConfig } from '../lib/loyalty/config.js'
@@ -25,7 +27,7 @@ import { checkSearchLock, recordSeenCards } from '../lib/loyalty/search-guard.js
 import { SEARCH_LIMIT } from '../lib/rate-limits.js'
 import crypto from 'node:crypto'
 import { HANDOFF_TTL_MS, handoffStatus, handoffBlockedReason } from '../lib/loyalty/card-handoff.js'
-import { handoffNeedsManager, loyaltyProgramSchema, loyaltyScanSchema, loyaltyRedeemSchema, loyaltyAdjustSchema, loyaltyCampaignSchema, normalizeMxPhone, normalizeMemberCode, cardTypeOf, isMoneyType, giftConfigOf, cashbackConfigOf, balanceExpiryMonthsOf, couponConfigOf, couponState, discountConfigOf, discountExpired, discountText, loyaltyVoidSchema, formatMoney, loyaltyAddonsOf, programCreationProblem, programTakesNew, cardTypeAllowed, CARD_TYPES_ADDON_REACTIVATE, CARD_TYPES_ADDON_REQUIRED, resolveNearby, nearbyLocationBodySchema, roundCoordinate, type NearbyLocation } from '@storehub/schemas'
+import { handoffNeedsManager, loyaltyProgramSchema, loyaltyScanSchema, loyaltyRedeemSchema, loyaltyAdjustSchema, loyaltyCampaignSchema, loyaltyCampaignUpdateSchema, scheduleProblem, campaignChangeable, normalizeMxPhone, normalizeMemberCode, cardTypeOf, isMoneyType, giftConfigOf, cashbackConfigOf, balanceExpiryMonthsOf, couponConfigOf, couponState, discountConfigOf, discountExpired, discountText, loyaltyVoidSchema, formatMoney, loyaltyAddonsOf, programCreationProblem, programTakesNew, cardTypeAllowed, CARD_TYPES_ADDON_REACTIVATE, CARD_TYPES_ADDON_REQUIRED, resolveNearby, nearbyLocationBodySchema, roundCoordinate, type NearbyLocation } from '@storehub/schemas'
 import { adjustBalance, expireIfDue } from '../lib/loyalty/movements.js'
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission } from '../middleware/permissions.js'
@@ -33,6 +35,7 @@ import { hasReachedReward, pointsToReward } from '../lib/loyalty/scan-logic.js'
 import { addStamp, dailyLimitReached, redeemPrize } from '../lib/loyalty/movements.js'
 import { pushDispatcher } from '../lib/loyalty/push-dispatcher.js'
 import { countReachable } from '../lib/loyalty/campaigns.js'
+import { lockProgramCampaigns, campaignClash, clashMessage, campaignLockedMessage } from '../lib/loyalty/scheduled-campaigns.js'
 import { installView } from '../lib/loyalty/install-state.js'
 import { scanCardView } from '../lib/loyalty/card-view.js'
 import { resolveProgramType } from '../lib/loyalty/program-type.js'
@@ -934,8 +937,37 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
     if (!program) return reply.code(409).send({ error: 'Especifica el programa de la campaña' })
 
     // Target = active cards a notice can reach (an iPhone registered, or Android not ruled out). The worker counts
-    // again when it starts sending.
+    // again when it starts sending (and, for a scheduled campaign, at its send time: this number is only a preview).
     const { reachable } = await countReachable(program.id)
+
+    // ── Scheduled: stored as 'scheduled' and sent by the worker's tick when its time comes (lib/loyalty/scheduled-campaigns.ts).
+    if (parsed.data.scheduledAt) {
+      const scheduledAt = new Date(parsed.data.scheduledAt)
+      const expiresAt = parsed.data.expiresAt ? new Date(parsed.data.expiresAt) : null
+      if (!program.active) return reply.code(409).send({ error: 'Este programa está desactivado. Actívalo para programar ofertas.' })
+      const problem = scheduleProblem(scheduledAt, new Date(), expiresAt)
+      if (problem) return reply.code(400).send({ error: problem.message })
+      const result = await db.transaction(async (tx) => {
+        await lockProgramCampaigns(tx, program.id)
+        const clash = await campaignClash(tx, program.id, scheduledAt, { includeSent: true })
+        if (clash) return { clash }
+        const [row] = await tx.insert(loyaltyCampaigns).values({
+          tenantId, programId: program.id, message: parsed.data.message, expiresAt, status: 'scheduled', scheduledAt,
+          targetCount: reachable, createdBy: request.user.id,
+        }).returning()
+        await tx.insert(auditLog).values({
+          tenantId, userId: request.user.id, eventType: 'loyalty_campaign_scheduled', entityType: 'loyalty_campaign', entityId: row.id,
+          payload: { programId: program.id, scheduledAt: scheduledAt.toISOString(), expiresAt: expiresAt?.toISOString() ?? null },
+        })
+        return { row }
+      })
+      if ('clash' in result) return reply.code(409).send({ error: clashMessage(result.clash!) })
+      return reply.code(201).send(result.row)
+    }
+
+    // ── Right away. An offer already scheduled within the next hour of the same program would overwrite this one.
+    const clash = await campaignClash(db, program.id, new Date(), { includeSent: false })
+    if (clash) return reply.code(409).send({ error: clashMessage(clash) })
 
     const [campaign] = await db.insert(loyaltyCampaigns).values({
       tenantId,
@@ -957,6 +989,71 @@ export async function loyaltyAdminRoutes(app: FastifyInstance) {
     }
 
     return reply.code(201).send(campaign)
+  })
+
+  // Edit a scheduled campaign (message, validity, date). Only while it is still 'scheduled': the UPDATE is guarded by that
+  // status, the same guard the worker's claim uses, so an edit that loses the race to the worker answers 409.
+  app.put('/api/admin/loyalty/campaigns/:id', { preHandler: requirePermission('loyalty.manage') }, async (request, reply) => {
+    const { id } = request.params as { id: string }
+    const parsed = loyaltyCampaignUpdateSchema.safeParse(request.body)
+    if (!parsed.success) return reply.code(400).send({ error: parsed.error.errors[0]?.message ?? 'Datos inválidos' })
+    const tenantId = request.tenant.id
+    const current = await db.query.loyaltyCampaigns.findFirst({ where: (c, { eq, and }) => and(eq(c.id, id), eq(c.tenantId, tenantId)) })
+    if (!current) return reply.code(404).send({ error: 'Campaña no encontrada' })
+    if (!campaignChangeable(current.status)) return reply.code(409).send({ error: campaignLockedMessage(current.status, 'editar') })
+
+    const scheduledAt = parsed.data.scheduledAt ? new Date(parsed.data.scheduledAt) : current.scheduledAt!
+    const expiresAt = parsed.data.expiresAt !== undefined ? (parsed.data.expiresAt ? new Date(parsed.data.expiresAt) : null) : current.expiresAt
+    const dateChanged = !!parsed.data.scheduledAt && scheduledAt.getTime() !== current.scheduledAt!.getTime()
+    // The lead time, hours and range apply to a NEW date; an edit of the text a few minutes before the send keeps the old one.
+    const problem = dateChanged ? scheduleProblem(scheduledAt, new Date(), expiresAt)
+      : (expiresAt && expiresAt.getTime() <= scheduledAt.getTime() ? { message: 'La vigencia debe ser después de la hora de envío.' } : null)
+    if (problem) return reply.code(400).send({ error: problem.message })
+
+    const result = await db.transaction(async (tx) => {
+      await lockProgramCampaigns(tx, current.programId)
+      if (dateChanged) {
+        const clash = await campaignClash(tx, current.programId, scheduledAt, { includeSent: true, exceptId: id })
+        if (clash) return { clash }
+      }
+      const [row] = await tx.update(loyaltyCampaigns).set({
+        ...(parsed.data.message !== undefined ? { message: parsed.data.message } : {}),
+        expiresAt, scheduledAt,
+      }).where(and(eq(loyaltyCampaigns.id, id), eq(loyaltyCampaigns.tenantId, tenantId), eq(loyaltyCampaigns.status, 'scheduled'))).returning()
+      if (!row) return { started: true as const }
+      await tx.insert(auditLog).values({
+        tenantId, userId: request.user.id, eventType: 'loyalty_campaign_updated', entityType: 'loyalty_campaign', entityId: id,
+        payload: {
+          changed: [...(parsed.data.message !== undefined && parsed.data.message !== current.message ? ['message'] : []), ...(dateChanged ? ['scheduledAt'] : []),
+            ...(parsed.data.expiresAt !== undefined ? ['expiresAt'] : [])],
+          scheduledAt: scheduledAt.toISOString(), previousScheduledAt: current.scheduledAt!.toISOString(),
+        },
+      })
+      return { row }
+    })
+    if ('clash' in result) return reply.code(409).send({ error: clashMessage(result.clash!) })
+    if ('started' in result) return reply.code(409).send({ error: campaignLockedMessage('pending', 'editar') })
+    return result.row
+  })
+
+  // Cancel a scheduled campaign (same status guard as the edit and the worker's claim).
+  app.post('/api/admin/loyalty/campaigns/:id/cancel', { preHandler: requirePermission('loyalty.manage') }, async (request, reply) => {
+    const { id } = request.params as { id: string }
+    const tenantId = request.tenant.id
+    const result = await db.transaction(async (tx) => {
+      const [row] = await tx.update(loyaltyCampaigns).set({ status: 'cancelled', cancelledAt: new Date(), cancelledBy: request.user.id, cancelReason: 'owner' })
+        .where(and(eq(loyaltyCampaigns.id, id), eq(loyaltyCampaigns.tenantId, tenantId), eq(loyaltyCampaigns.status, 'scheduled'))).returning()
+      if (!row) return null
+      await tx.insert(auditLog).values({
+        tenantId, userId: request.user.id, eventType: 'loyalty_campaign_cancelled', entityType: 'loyalty_campaign', entityId: id,
+        payload: { programId: row.programId, scheduledAt: row.scheduledAt?.toISOString() ?? null },
+      })
+      return row
+    })
+    if (result) return result
+    const existing = await db.query.loyaltyCampaigns.findFirst({ where: (c, { eq, and }) => and(eq(c.id, id), eq(c.tenantId, tenantId)), columns: { status: true } })
+    if (!existing) return reply.code(404).send({ error: 'Campaña no encontrada' })
+    return reply.code(409).send({ error: campaignLockedMessage(existing.status, 'cancelar') })
   })
 
   // How many cards a campaign of this program would reach now (shown before sending).
