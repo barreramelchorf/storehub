@@ -25,6 +25,16 @@ export interface ApnsResult {
 }
 
 /**
+ * True when APNs says this token will never work for this pass, so the registration can be deleted.
+ * Per Apple's "Handling notification responses from APNs": 410 (Unregistered, ExpiredToken), BadDeviceToken and
+ * DeviceTokenNotForTopic (token belongs to another topic, e.g. an old Pass Type ID) are not to be retried.
+ * Transient errors (429, 5xx) and certificate/topic errors (403, BadTopic, TopicDisallowed) must NOT match.
+ */
+export function isDeadTokenResponse(status: number | undefined, reason: string | undefined): boolean {
+  return status === 410 || reason === 'BadDeviceToken' || reason === 'Unregistered' || reason === 'DeviceTokenNotForTopic'
+}
+
+/**
  * Send empty-payload pushes to a set of device push tokens for a pass.
  * Returns per-token results so the caller can prune invalid registrations.
  * No-op (returns []) if Apple is not configured.
@@ -69,8 +79,7 @@ export async function sendApplePushes(pushTokens: string[]): Promise<ApnsResult[
                 ok: status === 200,
                 status,
                 reason,
-                // 410 Gone or BadDeviceToken => token is dead.
-                invalidToken: status === 410 || reason === 'BadDeviceToken' || reason === 'Unregistered',
+                invalidToken: isDeadTokenResponse(status, reason),
               })
               resolve()
             })

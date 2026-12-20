@@ -68,6 +68,11 @@ touches these flows, say so explicitly.
 4. **Migrations:** hand-written, idempotent SQL in `packages/db/migrations/NNNN_name.sql`, registered by
    hand in `packages/db/migrations/meta/_journal.json`. Do not use `drizzle-kit generate`. Before adding a
    constraint (unique, not null, FK), state the query that proves production data satisfies it.
+   Never change a schema by hand in any environment (staging or production): every index, column, type or
+   constraint goes through a migration. Before promoting to production run `node scripts/schema-drift.mjs prod`
+   (and `staging` after a deploy there); it compares the schema the migrations build against the live one, read
+   only, and exits 1 on any difference. Migrations pending to deploy show up as "FALTA en la base"; anything else
+   must be explained or fixed with a migration before promoting.
 5. **Infra:** never branch on the stack name (`getStack() === "prod"`). Per-environment behavior is a
    config value in `Pulumi.<stack>.yaml` with a default in code.
 6. **No secrets anywhere in the repo** (code, docs, tests, fixtures, commit messages): no tokens, keys,

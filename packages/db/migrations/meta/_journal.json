@@ -337,6 +337,13 @@
       "when": 1796540000000,
       "tag": "0047_loyalty_scheduled_campaigns",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1796550000000,
+      "tag": "0048_drop_manual_username_index",
+      "breakpoints": true
     }
   ]
 }
