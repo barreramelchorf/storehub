@@ -170,6 +170,38 @@ try {
     check((await panel()) === 'Tarjeta de sellos', 'Inicio debe volver a Sellos')
     check(await d.evaluate(() => document.querySelectorAll('[data-testid="card-types"] [data-testid="pass-counter"]').length) === 5, 'cada tipo debe mostrar su tarjeta')
   })
+  await test('"Cerca de tu local": pestaña, iPhone con pantalla bloqueada y texto del sistema; sin "notificación" ni rastreo; cabe en 360 px', async () => {
+    await d.goto(`${WEB}/`, { waitUntil: 'networkidle0' })
+    const tabs = await d.evaluate(() => [...document.querySelectorAll('[data-testid="features"] [role="tab"]')].map((h) => h.textContent))
+    check(JSON.stringify(tabs) === JSON.stringify(['Tu tarjeta', 'Escáner', 'Ofertas', 'Avisos automáticos', 'Cerca de tu local', 'Alcance']), `pestañas: ${JSON.stringify(tabs)}`)
+    await d.evaluate(() => document.querySelector('#funcion-tab-nearby').scrollIntoView({ block: 'center' }))
+    await d.click('#funcion-tab-nearby'); await sleep(800)
+    const info = await d.evaluate(() => ({
+      heading: document.querySelector('[data-testid="funcion-panel"] h3')?.textContent,
+      panel: document.querySelector('[data-testid="funcion-panel"]')?.textContent ?? '',
+      sugg: document.querySelector('[data-active="true"] [data-testid="nearby-text"]')?.textContent ?? '',
+      card: document.querySelector('[data-active="true"] [data-testid="nearby-suggestion"] [data-testid="pass-counter"]')?.textContent,
+    }))
+    check(info.heading === 'Te recuerda que pases cuando está cerca', `título: ${info.heading}`)
+    // Sample card is 3 of 5: the shared defaultNearbyText says this (the unit test pins it to the function itself).
+    check(info.sugg === 'Aquí sumas sellos en tu tarjeta', `texto de la sugerencia: ${info.sugg}`)
+    check(info.card === '3 de 5', `tarjeta de ejemplo: ${info.card}`)
+    check(!/notificaci|rastre|ubicación del cliente|sabrás/i.test(info.panel + info.sugg), 'texto con palabras que no debe llevar')
+    await d.screenshot({ path: `${SHOTS}/desktop-nearby.png` })
+    const m = await newPage(browser, { mobile: true, ua: IPHONE })
+    await m.setViewport({ width: 360, height: 780, isMobile: true, hasTouch: true, deviceScaleFactor: 2 })
+    await m.goto(`${WEB}/`, { waitUntil: 'networkidle0' })
+    await m.evaluate(() => document.querySelector('#funcion-tab-nearby').click())
+    await sleep(800)
+    await m.evaluate(() => document.querySelector('[data-active="true"] [data-testid="nearby-suggestion"]').scrollIntoView({ block: 'center' }))
+    const box = await m.evaluate(() => {
+      const r = document.querySelector('[data-active="true"] [data-testid="nearby-suggestion"]').getBoundingClientRect()
+      return { l: r.left, r: r.right, sw: document.documentElement.scrollWidth, iw: window.innerWidth }
+    })
+    check(box.l >= 0 && box.r <= box.iw && box.sw <= box.iw, `se sale de la pantalla a 360 px: ${JSON.stringify(box)}`)
+    await m.screenshot({ path: `${SHOTS}/mobile360-nearby.png` })
+    await m.close()
+  })
   await test('sin número de WhatsApp configurado no hay botón de WhatsApp', async () => {
     check(!(await text(d)).includes('WhatsApp') || process.env.EXPECT_WHATSAPP === '1', 'aparece WhatsApp sin configuración')
   })

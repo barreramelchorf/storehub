@@ -2,7 +2,7 @@ import { LandingDemo } from './LandingDemo'
 import { CardTypesShowcase } from './CardTypesShowcase'
 import { FeaturesShowcase, type Feature } from './FeaturesShowcase'
 import { Phone } from './ShowcaseTabs'
-import { renderNotification, resolveNotifications } from '@storehub/schemas'
+import { renderNotification, resolveNotifications, defaultNearbyText } from '@storehub/schemas'
 import { PassPreview } from '@/app/t/[slug]/admin/loyalty/PassPreview'
 import { demoCardProps, type DemoConfig } from '@/lib/landing-demo'
 import { PRIVACY_FOOTER, whatsappUrl } from '@/lib/landing-demo'
@@ -46,6 +46,12 @@ const FEATURES: Feature[] = [
     media: { kind: 'browser', shot: SHOTS.notices },
   },
   {
+    key: 'nearby', title: 'Cerca de tu local', heading: 'Te recuerda que pases cuando está cerca',
+    text: 'Cuando tu cliente pasa cerca de tu negocio, su celular le muestra tu tarjeta con un mensaje para que entre. Tú marcas tu local una vez y listo.',
+    // `text` is replaced in LandingPage with the shared defaultNearbyText.
+    media: { kind: 'nearby', text: '' },
+  },
+  {
     key: 'reach', title: 'Alcance', heading: 'Sabes a cuántos llegas',
     text: 'Las ofertas se envían solo a las tarjetas que están instaladas en un celular. Antes de enviar ves a cuántas personas van a llegar.',
     media: { kind: 'browser', shot: SHOTS.cards },
@@ -70,6 +76,9 @@ export function LandingPage({ whatsapp, walletPendingMs, demoConfig }: { whatsap
   const notice = renderNotification(resolveNotifications(null).earn.message, {
     customerName: 'Ana', businessName: sample.businessName, points: SAMPLE_POINTS, rewardThreshold: sample.rewardThreshold, rewardDescription: sample.rewardDescription,
   })
+  // The lock-screen suggestion says what the system really says for the sample card (shared function, not copied).
+  const nearbyText = defaultNearbyText({ cardType: 'stamps', points: SAMPLE_POINTS, rewardThreshold: sample.rewardThreshold })
+  const features = FEATURES.map((f) => (f.media.kind === 'nearby' ? { ...f, media: { kind: 'nearby' as const, text: nearbyText } } : f))
   const kicker = 'text-sm font-semibold uppercase tracking-[0.2em] text-[#a5a0ff]'
   const h2 = 'mt-3 max-w-2xl text-3xl font-extrabold tracking-tight text-white md:text-5xl'
 
@@ -154,7 +163,7 @@ export function LandingPage({ whatsapp, walletPendingMs, demoConfig }: { whatsap
           <p className={kicker}>Lo que puedes hacer hoy</p>
           <h2 id="funciones" className={h2}>Todo lo que necesitas para que regresen</h2>
           <p className="mt-4 max-w-xl text-lg text-white/70">Estas pantallas son del sistema real, con datos de ejemplo.</p>
-          <div className="mt-12"><FeaturesShowcase features={FEATURES} sample={sample} /></div>
+          <div className="mt-12"><FeaturesShowcase features={features} sample={sample} /></div>
         </div>
       </section>
 

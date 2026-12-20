@@ -2,6 +2,7 @@
 import { useState } from 'react'
 import { PassPreview, type PassPreviewProps } from '@/app/t/[slug]/admin/loyalty/PassPreview'
 import { Phone, ShowcaseTabs, type ShowcaseItem } from './ShowcaseTabs'
+import { NearbyLockScreen } from './NearbyLockScreen'
 
 /**
  * "Lo que puedes hacer hoy" (Lealtad only: nothing here needs the point of sale). Same pattern as the card types: the
@@ -11,7 +12,7 @@ import { Phone, ShowcaseTabs, type ShowcaseItem } from './ShowcaseTabs'
  */
 
 export interface Shot { src: string; w: number; h: number; alt: string }
-type Media = { kind: 'cards' } | { kind: 'phone'; shot: Shot } | { kind: 'browser'; shot: Shot }
+type Media = { kind: 'cards' } | { kind: 'nearby'; text: string } | { kind: 'phone'; shot: Shot } | { kind: 'browser'; shot: Shot }
 export interface Feature extends ShowcaseItem { media: Media }
 
 function Browser({ shot }: { shot: Shot }) {
@@ -61,6 +62,7 @@ export function FeaturesShowcase({ features, sample }: { features: Feature[]; sa
                   </div>
                 </div>
               )}
+              {f.media.kind === 'nearby' && <NearbyLockScreen text={f.media.text} sample={sample} />}
               {f.media.kind === 'phone' && (
                 <Phone className="!w-[280px]">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
