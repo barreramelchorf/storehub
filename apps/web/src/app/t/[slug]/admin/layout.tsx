@@ -177,14 +177,14 @@ export default function TenantAdminLayout({ children }: { children: React.ReactN
     refetchInterval: 60000,
   })
   const pendingCount = !posOn ? 0 : (pendingApprovalData?.items?.length ?? 0) + (pendingDeleteData?.items?.length ?? 0) + (cardRequestsData?.items?.length ?? 0)
-  // Point alerts and cashier discounts nobody has marked as seen yet (POS stores only, same permission as approvals).
+  // Point alerts nobody has marked as seen yet (they need action, so they join the bell and the badge; cashier discounts do not).
   const { data: notifSummary } = useQuery({
     queryKey: ['nav-notifications-summary'],
     queryFn: () => api('/api/admin/notifications/summary', { token: token! }),
     enabled: !!token && !mustChangePassword && canApprove && !!tenantConfig && posOn,
     refetchInterval: 60000,
   })
-  const unreadCount = pendingCount + (!posOn ? 0 : (notifSummary?.total ?? 0))
+  const unreadCount = pendingCount + (!posOn ? 0 : (notifSummary?.alerts ?? 0))
 
   // Dynamic page title - update on every navigation
   useEffect(() => {

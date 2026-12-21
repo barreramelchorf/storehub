@@ -18,7 +18,7 @@ describe('stack', () => {
 
   it('Point simulator is on (POINT_MOCK=true)', async () => {
     const r = await as(world().a).get('/api/admin/point/mock-status')
-    expect(r.body).toEqual({ mockEnabled: true })
+    expect(r.body).toEqual({ mockEnabled: true, serverOrder: false })
   })
 
   it('product image: sharp converts it, Garage stores it, the public URL serves it', async () => {

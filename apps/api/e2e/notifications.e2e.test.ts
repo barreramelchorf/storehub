@@ -15,6 +15,7 @@ const tag = Date.now().toString(36)
 let discountToken = ''
 let discountUserId = ''
 let roleId = ''
+let noDiscountToken = ''
 let productId = ''
 let stockBefore = 0
 const admin = () => as(world().a)
@@ -23,12 +24,14 @@ const list = async (group: string, query = '', who: 'admin' | 'cashier' = 'admin
   as(store, who).get(`/api/admin/notifications?group=${group}${query}`)
 const summary = async () => (await admin().get('/api/admin/notifications/summary')).body as { alerts: number; discounts: number; total: number }
 
+// Whoever charges here has NO sales.discount (the default cashier role has it since the cashier limit): a discount is ignored.
+const noDiscount = () => ({ post: (path: string, body?: unknown) => call('POST', path, { slug: world().a.slug, token: noDiscountToken, body: body ?? {} }) })
 async function pointPay(paid: number, body: Record<string, unknown>) {
-  const c = await cashier().post('/api/admin/point/charge', { amount: paid })
+  const c = await noDiscount().post('/api/admin/point/charge', { amount: paid })
   expect(c.status).toBe(200)
   const orderId = c.body.orderId as string
-  expect((await cashier().post(`/api/admin/point/mock-resolve/${orderId}`, { outcome: 'paid' })).status).toBe(200)
-  const r = await cashier().post('/api/admin/point/register-sale', { orderId, total: paid, items: [{ productId: world().a.plainProductId, name: 'Galleta E2E', price: 40, quantity: 2 }], ...body })
+  expect((await noDiscount().post(`/api/admin/point/mock-resolve/${orderId}`, { outcome: 'paid' })).status).toBe(200)
+  const r = await noDiscount().post('/api/admin/point/register-sale', { orderId, total: paid, items: [{ productId: world().a.plainProductId, name: 'Galleta E2E', price: 40, quantity: 2 }], ...body })
   return { orderId, r }
 }
 
@@ -45,8 +48,16 @@ beforeAll(async () => {
   const login: any = await call('POST', '/api/auth/login', { slug: a.slug, body: { email, password: PASSWORD } })
   expect(login.status).toBe(200)
   discountToken = login.body.accessToken
+  const [plain] = await sql`INSERT INTO roles (tenant_id, name, permissions) VALUES (${a.id}, ${'e2e-notif-sin-descuento-' + tag}, ${sql.json(['sales.create'])}) RETURNING id`
+  const plainEmail = `notif-plain-${tag}@${a.slug}.invalid`
+  expect((await admin().post('/api/admin/users', { email: plainEmail, password: PASSWORD, roleId: plain.id })).status).toBe(201)
+  await settleUsers({ email: plainEmail })
+  noDiscountToken = ((await call('POST', '/api/auth/login', { slug: a.slug, body: { email: plainEmail, password: PASSWORD } })) as any).body.accessToken
   const p: any = await admin().post('/api/admin/products', { categoryId: a.categoryId, name: `Notif ${tag}`, price: 100, stock: 1000 })
   productId = p.body.id
+  // Earlier suites leave unseen alerts behind: start from an empty list so the first page holds only what these tests create.
+  await admin().post('/api/admin/notifications/seen-all', { group: 'alerts' })
+  await as(world().b).post('/api/admin/notifications/seen-all', { group: 'alerts' })
 })
 afterAll(async () => {
   await sql`update products set stock = ${stockBefore} where id = ${world().a.plainProductId}`
@@ -143,7 +154,8 @@ describe('cobros de Point con algo raro', () => {
     const ofA = (await list('alerts', '&state=all&pageSize=50')).body.items.map((i: any) => i.id)
     expect(ofA).not.toContain(row.id)
     const ofB = (await list('alerts', '&state=all&pageSize=50', 'admin', b)).body.items.map((i: any) => i.id)
-    expect(ofB).toEqual([row.id])
+    expect(ofB).toContain(row.id)
+    expect(ofB.filter((id: string) => ofA.includes(id))).toEqual([])
     // B's admin cannot mark A's rows as seen (and A's admin cannot mark B's).
     expect((await as(b).post('/api/admin/notifications/seen', { ids: [paidNotRegisteredId] })).body.marked).toBe(0)
     expect((await admin().post('/api/admin/notifications/seen', { ids: [row.id] })).body.marked).toBe(0)
@@ -227,21 +239,88 @@ describe('descuentos de cajeros', () => {
     const { a } = world()
     const r = await sell(discountToken, 25)
     const [row] = await sql`select id, payload from audit_log where entity_id = ${r.body.id} and event_type = 'manual_discount'`
-    expect(row.payload.percent).toBeUndefined()
+    // The route stores the percent; an older row did not: remove it to read what the panel computes from the sale.
+    const { percent: _p, ...withoutPercent } = row.payload as Record<string, any>
+    await sql`update audit_log set payload = ${sql.json(withoutPercent)} where id = ${row.id}`
     const computed = (await list('discounts')).body.items.find((i: any) => i.id === row.id)
     expect(computed.percent).toBe(25)
-    await sql`update audit_log set payload = ${sql.json({ ...row.payload, percent: 12.5 })} where id = ${row.id}`
+    await sql`update audit_log set payload = ${sql.json({ ...withoutPercent, percent: 12.5 })} where id = ${row.id}`
     expect((await list('discounts')).body.items.find((i: any) => i.id === row.id).percent).toBe(12.5)
     void a
   })
 
-  it('al darle el permiso de cambiar precios al rol, sus descuentos dejan de listarse; al quitarlo vuelven', async () => {
+  it('se juzga por el rol que tenía quien lo dio: el cajero que luego es ascendido a administrador conserva sus descuentos viejos como de cajero', async () => {
+    const { a } = world()
     const before = (await list('discounts', '&state=all&pageSize=50')).body.total
     expect(before).toBeGreaterThan(0)
-    await sql`update roles set permissions = ${sql.json(['sales.create', 'sales.discount', 'sales.override_price'])} where id = ${roleId}`
-    expect((await list('discounts', '&state=all&pageSize=50')).body.total).toBe(0)
-    await sql`update roles set permissions = ${sql.json(['sales.create', 'sales.discount'])} where id = ${roleId}`
-    expect((await list('discounts', '&state=all&pageSize=50')).body.total).toBe(before)
+    const old = await sell(discountToken, 7)
+    expect(old.status).toBe(201)
+    const [oldRow] = await sql`select id, payload from audit_log where entity_id = ${old.body.id} and event_type = 'manual_discount'`
+    expect(typeof oldRow.payload.limitPercent).toBe('number') // Kiro 29: el tope de cajero quedó guardado en la fila
+    const [adminRole] = await sql`select role_id from users where id = ${a.adminId}`
+    await sql`update users set role_id = ${adminRole.role_id} where id = ${discountUserId}`
+    try {
+      // Ascendido: ya no tiene límite, así que el descuento NUEVO no es de cajero...
+      const nowAdmin = await sell(discountToken, 8)
+      expect(nowAdmin.status).toBe(201)
+      const [newRow] = await sql`select id, payload from audit_log where entity_id = ${nowAdmin.body.id} and event_type = 'manual_discount'`
+      expect(newRow.payload.limitPercent).toBeNull()
+      const ids = (await list('discounts', '&state=all&pageSize=50')).body.items.map((i: any) => i.id)
+      expect(ids).not.toContain(newRow.id)
+      // ...pero el viejo sigue contando como de cajero, igual que todos los demás.
+      expect(ids).toContain(oldRow.id)
+      expect((await list('discounts', '&state=all&pageSize=50')).body.total).toBe(before + 1)
+      // Una fila vieja SIN el campo sigue al rol de ahora: ascendido, ya no aparece.
+      const { limitPercent: _l, limitAmount: _a, ...legacy } = oldRow.payload as Record<string, any>
+      await sql`update audit_log set payload = ${sql.json(legacy)} where id = ${oldRow.id}`
+      expect((await list('discounts', '&state=all&pageSize=50')).body.items.map((i: any) => i.id)).not.toContain(oldRow.id)
+    } finally {
+      await sql`update users set role_id = ${roleId} where id = ${discountUserId}`
+    }
+    // De vuelta a cajero, la fila sin campo vuelve a contar por el rol actual.
+    expect((await list('discounts', '&state=all&pageSize=50')).body.items.map((i: any) => i.id)).toContain(oldRow.id)
+  })
+
+  it('un descuento recortado por el tope (clampedBy limit) o con tope guardado cuenta como de cajero aunque quien lo dio sea administrador hoy; limitPercent null no', async () => {
+    const { a } = world()
+    const row = async (payload: object) => (await sql`insert into audit_log (tenant_id, user_id, event_type, entity_type, entity_id, payload)
+      values (${a.id}, ${a.adminId}, 'manual_discount', 'sale', ${randomUUID()}, ${sql.json({ applied: 5, appliedBy: a.adminId, ...payload })}) returning id`)[0].id as string
+    const clamped = await row({ clamped: true, clampedBy: 'limit' })
+    const limited = await row({ limitPercent: 20, clampedBy: null })
+    const noLimit = await row({ limitPercent: null, clampedBy: null })
+    const byTotal = await row({ limitPercent: null, clamped: true, clampedBy: 'total' })
+    const ids = (await list('discounts', '&state=all&pageSize=50')).body.items.map((i: any) => i.id)
+    expect(ids).toContain(clamped)
+    expect(ids).toContain(limited)
+    expect(ids).not.toContain(noLimit)
+    expect(ids).not.toContain(byTotal)
+  })
+
+  it('muestra el nombre de usuario de quien dio el descuento y nunca su correo', async () => {
+    const r = await sell(discountToken, 3)
+    await sql`update users set username = ${'Lucia' + tag} where id = ${discountUserId}`
+    const named = (await list('discounts')).body.items.find((i: any) => i.sale?.id === r.body.id)
+    expect(named.who).toBe('Lucia' + tag)
+    expect(JSON.stringify(named)).not.toContain('@')
+    await sql`update users set username = null where id = ${discountUserId}`
+    const bare = (await list('discounts')).body.items.find((i: any) => i.sale?.id === r.body.id)
+    expect(bare.who).toBe(`notif-${tag}`)
+    expect(JSON.stringify(bare)).not.toContain('@')
+  })
+
+  it('los descuentos de cajeros tienen su propio contador y NO suman al total de la campana ni del menú', async () => {
+    await admin().post('/api/admin/notifications/seen-all', { group: 'alerts' })
+    const before = await summary()
+    expect((await sell(discountToken, 4)).status).toBe(201)
+    const after = await summary()
+    expect(after.discounts).toBe(before.discounts + 1)
+    expect(after.total).toBe(before.total)
+    expect(after.total).toBe(after.alerts)
+    await sql`insert into audit_log (tenant_id, user_id, event_type, entity_type, entity_id, payload)
+      values (${world().a.id}, ${world().a.cashierId}, 'point_tip_unusual', 'sale', ${randomUUID()}, ${sql.json({ tip: 300, limit: 200 })})`
+    const withAlert = await summary()
+    expect(withAlert.total).toBe(after.total + 1)
+    expect(withAlert.discounts).toBe(after.discounts)
   })
 
   it('otra tienda no ve estos descuentos y marcar todo solo afecta a la tienda propia', async () => {
@@ -254,6 +333,32 @@ describe('descuentos de cajeros', () => {
     const r = await admin().post('/api/admin/notifications/seen-all', { group: 'discounts' })
     expect(r.body.marked).toBe(before)
     expect((await summary()).discounts).toBe(0)
+  })
+})
+
+describe('avisos nuevos de Point', () => {
+  it('las tres filas nuevas se listan con su texto y su importancia, y cuentan en el contador de avisos', async () => {
+    const { a } = world()
+    const ins = async (eventType: string, entityType: string, entityId: string, payload: object) =>
+      (await sql`insert into audit_log (tenant_id, user_id, event_type, entity_type, entity_id, payload)
+        values (${a.id}, ${a.cashierId}, ${eventType}, ${entityType}, ${entityId}, ${sql.json(payload as any)}) returning id`)[0].id as string
+    const [sale] = await sql`select id from sales where tenant_id = ${a.id} order by created_at desc limit 1`
+    const before = (await summary()).alerts
+    const ids = [
+      await ins('point_reconciled', 'sale', sale.id, { orderId: 'X', paid: 10 }),
+      await ins('point_tip_unusual', 'sale', sale.id, { orderId: 'X', tip: 500, limit: 200 }),
+      await ins('point_charge_unconfirmed', 'point_order', randomUUID(), { total: 40 }),
+    ]
+    expect((await summary()).alerts).toBe(before + 3)
+    const items = (await list('alerts', '&pageSize=50')).body.items.filter((i: any) => ids.includes(i.id))
+    const by = (t: string) => items.find((i: any) => i.eventType === t)
+    expect(by('point_reconciled')).toMatchObject({ severity: 'normal', text: 'Se registró sola una venta de Point: la pantalla no alcanzó a registrarla.', sale: { id: sale.id } })
+    expect(by('point_tip_unusual')).toMatchObject({ severity: 'high', text: 'Propina inusual: $500.00 (lo habitual es hasta $200.00).', sale: { id: sale.id } })
+    expect(by('point_charge_unconfirmed')).toMatchObject({ severity: 'high', sale: null })
+    expect(by('point_charge_unconfirmed').text).toContain('Revisa la terminal.')
+    // Se pueden marcar como vistos como cualquier otro aviso.
+    expect((await admin().post('/api/admin/notifications/seen', { ids })).body.marked).toBe(3)
+    expect((await summary()).alerts).toBe(before)
   })
 })
 

@@ -1,11 +1,11 @@
 // Browser pass for the Point charge decided by the server (batch L21, D-5), against the local Docker Compose stack with the
 // PRODUCTION web image and the Point simulator (POINT_MOCK).
-//  - Switch ON, 1280 px: a full Point sale (cart -> Terminal -> "Cliente pagó" -> sale), the charge in the database is the
+//  - Flag ON (internal flag, switched with scripts/feature-flag.mjs like the developers do), 1280 px: a full Point sale (cart -> Terminal -> "Cliente pagó" -> sale), the charge in the database is the
 //    server's total; a tip added at the terminal becomes the sale's tip.
 //  - 390 px: cancel a charge (nothing registered, the cart is still there) and charge again.
 //  - Reload in the middle of a charge: the payment screen comes back and the sale is registered once.
 //  - A price changed since the item was added: the POS asks before charging the server's new total.
-//  - Switch OFF: the POS goes back to the old flow (no frozen orders) and still sells.
+//  - Flag OFF: the POS goes back to the old flow (no frozen orders) and still sells.
 //
 //   npm i --prefix /tmp/pptr puppeteer-core                  # once, outside the repo
 //   COMPOSE_PROJECT_NAME=storehub-psrv POSTGRES_PORT=44550 REDIS_PORT=44551 GARAGE_PORT=44552 API_PORT=44553 WEB_PORT=44554 \
@@ -67,6 +67,11 @@ async function api(method, path, { token, body, platform } = {}) {
   let json = null
   try { json = text ? JSON.parse(text) : null } catch { /* text */ }
   return { status: res.status, body: json ?? text }
+}
+// The flag is switched with the real script (feature_flags table); the API reads it with a 5 s cache, so wait that long.
+const setFlag = async (on) => {
+  execFileSync('node', ['scripts/feature-flag.mjs', '--target-container', PG, slug, 'point-server-order', on ? 'on' : 'off', '--note', 'browser pass'], { stdio: 'pipe' })
+  await sleep(6000)
 }
 const psql = (q) => execFileSync('docker', ['exec', PG, 'psql', '-U', 'storehub', '-At', '-c', q]).toString().trim()
 async function step(name, fn) {
@@ -139,8 +144,8 @@ try {
   const cat = (await api('POST', '/api/admin/categories', { token, body: { name: 'Bebidas' } })).body
   const r = await api('POST', '/api/admin/products', { token, body: { categoryId: cat.id, name: 'Latte UI', price: 70, stock: 50 } })
   assert(r.status === 201 || r.status === 200, `crear producto: ${r.status}`)
-  const on = await api('PUT', `/api/platform/tenants/${tenantId}`, { platform: true, body: { pointServerOrderEnabled: true } })
-  assert(on.status === 200 && on.body.config.modules.pointServerOrder === true, `encender el interruptor: ${on.status}`)
+  await setFlag(true)
+  assert(psql(`select enabled from feature_flags where tenant_id='${tenantId}' and flag='point_server_order'`) === 't', 'la fila de la bandera no quedó encendida')
 
   browser = await puppeteer.launch({ executablePath: CHROME, headless: 'new', args: ['--no-sandbox'] })
   page = await browser.newPage()
@@ -160,7 +165,7 @@ try {
   }
 
   await login(adminEmail)
-  console.log('\nInterruptor ENCENDIDO, 1280 px')
+  console.log('\nBandera ENCENDIDA, 1280 px')
   await step('venta completa con la terminal simulada: el cobro es el total del servidor y la venta se registra sola', async () => {
     await addProduct('Latte UI'); await addProduct('Latte UI')
     await pressTerminal()
@@ -182,7 +187,7 @@ try {
     await clickText('Cerrar', { exact: true })
   })
 
-  console.log('\nInterruptor ENCENDIDO, 390 px')
+  console.log('\nBandera ENCENDIDA, 390 px')
   await resize(390)
   await openPos()
   await step('cancelar el cobro: no se registra nada, el carrito sigue y se puede cobrar de nuevo', async () => {
@@ -241,10 +246,9 @@ try {
     psql(`update products set price = 70 where tenant_id='${tenantId}'`)
   })
 
-  console.log('\nInterruptor APAGADO (el camino de vuelta)')
+  console.log('\nBandera APAGADA (el camino de vuelta)')
   await step('el POS vuelve al flujo anterior: sin órdenes congeladas nuevas y la venta se registra igual', async () => {
-    const off = await api('PUT', `/api/platform/tenants/${tenantId}`, { platform: true, body: { pointServerOrderEnabled: false } })
-    assert(off.status === 200, `apagar: ${off.status}`)
+    await setFlag(false)
     const frozen = Number(psql(`select count(*) from point_orders where tenant_id='${tenantId}'`))
     const before = salesCount()
     await openPos()
@@ -253,7 +257,7 @@ try {
     await shot('off-1280-esperando-pago')
     await payInSimulator()
     assert(salesCount() === before + 1 && sales().includes('70.00|0.00|0.00'), `ventas: ${sales()}`)
-    assert(Number(psql(`select count(*) from point_orders where tenant_id='${tenantId}'`)) === frozen, 'con el interruptor apagado se creó una orden congelada')
+    assert(Number(psql(`select count(*) from point_orders where tenant_id='${tenantId}'`)) === frozen, 'con la bandera apagada se creó una orden congelada')
     await clickText('Cerrar', { exact: true })
   })
 

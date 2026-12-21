@@ -3,7 +3,7 @@ import postgres from 'postgres'
 import { randomUUID } from 'node:crypto'
 import { as, call, publicOf, world, settleUsers } from './helpers'
 
-// Batch L21 (decision D-5): with the store switch `modules.pointServerOrder` ON, the server decides how much the terminal
+// Batch L21 (decision D-5): with the internal flag `point_server_order` ON (table feature_flags, no platform field), the server decides how much the terminal
 // charges. charge receives the CART, the server prices and freezes it (table point_orders) and charges exactly its total;
 // register-sale receives only the order id. Everything runs over HTTP against the production images with the simulator.
 //   - the audited attack ($0.01 charged for $1,000 of goods) cannot be built;
@@ -30,9 +30,19 @@ const cashier = () => as(A(), 'cashier')
 const admin = () => as(A())
 const bAdmin = () => as(world().b)
 const platform = (method: string, path: string, body?: unknown) => call(method, path, { headers: { 'x-platform-key': PLATFORM_KEY }, body })
-async function setSwitch(store: { id: string }, on: boolean) {
-  const r = await platform('PUT', `/api/platform/tenants/${store.id}`, { pointServerOrderEnabled: on })
-  expect(r.status).toBe(200)
+// The flag is a row in feature_flags (what scripts/feature-flag.mjs writes). The API remembers it for 5 s per process, so
+// wait until the API itself reports the new value (the status answer reads the same cache the charge uses).
+const FLAG = 'point_server_order'
+async function setSwitch(store: { id: string; slug?: string }, on: boolean) {
+  await sql`insert into feature_flags (tenant_id, flag, enabled, updated_by, note) values (${store.id}, ${FLAG}, ${on}, 'e2e', 'e2e')
+    on conflict (tenant_id, flag) do update set enabled = excluded.enabled, updated_at = now()`
+  const who = store.id === world().b.id ? bAdmin() : admin()
+  for (let i = 0; i < 60; i++) {
+    const r = await who.get('/api/admin/point/mock-status')
+    if (r.body?.serverOrder === on) return
+    await new Promise((res) => setTimeout(res, 250))
+  }
+  throw new Error(`the API never reported point_server_order=${on}`)
 }
 const galleta = (quantity: number) => ({ productId: A().plainProductId, quantity })
 // 1 × Café with 2 extras (110) + 1 × Galleta (40) = 150
@@ -72,6 +82,8 @@ async function audit(eventType: string, entityId: string) {
   expect(r.status).toBe(200)
   return (r.body as any[]).filter((a) => a.entityId === entityId)
 }
+
+const alertsOf = async () => (await admin().get('/api/admin/notifications?group=alerts&state=all&pageSize=50')).body.items as any[]
 
 const CODE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
 async function newCard(tag: string, points = 0) {
@@ -115,6 +127,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await setSwitch(A(), false).catch(() => {})
   await setSwitch(world().b, false).catch(() => {})
+  await sql`delete from feature_flags where tenant_id in (${A().id}, ${world().b.id})`
   await sql`update products set stock = ${stockPlain}, price = 40 where id = ${A().plainProductId}`
   await sql`update products set stock = ${stockCafe} where id = ${A().productId}`
   await sql`update tenants set config = config - 'cashierDiscountMaxPercent' where id = ${A().id}`
@@ -132,18 +145,70 @@ afterAll(async () => {
   await sql.end()
 })
 
-describe('el interruptor', () => {
-  it('lo cambia solo la plataforma, con un booleano: Configuración y los textos no lo tocan', async () => {
-    const bad = await platform('PUT', `/api/platform/tenants/${A().id}`, { pointServerOrderEnabled: 'true' })
-    expect(bad.status).toBe(400)
-    // La tienda B (apagada) intenta encenderlo desde Configuración: se ignora.
-    const tryOn = await bAdmin().put('/api/admin/settings', { config: { modules: { pointServerOrder: true } }, modules: { pointServerOrder: true } })
-    expect([200, 400]).toContain(tryOn.status)
-    const info = await publicOf(world().b).get('/api/public/info')
-    expect(info.body.config.modules.pointServerOrder).not.toBe(true)
-    const infoA = await publicOf(A()).get('/api/public/info')
-    expect(infoA.body.config.modules.pointServerOrder).toBe(true)
+describe('la bandera interna', () => {
+  const leak = /pointServerOrder|point_server_order|feature_?flag/i
+
+  it('no hay campo de plataforma: el PUT lo ignora, la lista de tiendas no lo muestra y nada se guarda en la configuración', async () => {
+    const [{ name }] = await sql`select name from tenants where id = ${world().b.id}`
+    // The field is not read at all (the name is only there because a PUT needs something it understands).
+    const r = await platform('PUT', `/api/platform/tenants/${world().b.id}`, { name, pointServerOrderEnabled: true })
+    expect(r.status).toBe(200)
+    expect(JSON.stringify(r.body)).not.toMatch(leak)
+    expect((await sql`select 1 from feature_flags where tenant_id = ${world().b.id} and enabled`).length).toBe(0)
+    expect((await sql`select config->'modules' as m from tenants where id = ${world().b.id}`)[0].m).not.toHaveProperty('pointServerOrder')
+    const list = await platform('GET', '/api/platform/tenants')
+    expect(list.status).toBe(200)
+    expect(JSON.stringify(list.body)).not.toMatch(leak)
+    // Y la tienda B sigue con el flujo viejo.
+    const fresh = await as(world().b, 'cashier').post('/api/admin/point/charge', { items: [{ productId: world().b.plainProductId, quantity: 1 }] })
+    expect(fresh.status).toBe(409)
   })
+
+  it('Configuración (esquema estricto) no puede escribirla: la rechaza o la ignora, y no queda en tenants.config ni enciende nada', async () => {
+    for (const body of [
+      { config: { modules: { pointServerOrder: true } } },
+      { config: { modules: { point_server_order: true } } },
+      { config: { pointServerOrder: true, featureFlags: { point_server_order: true } } },
+      { modules: { pointServerOrder: true }, pointServerOrder: true },
+    ]) {
+      const r = await bAdmin().put('/api/admin/settings', body)
+      expect([200, 400], JSON.stringify(body)).toContain(r.status)
+    }
+    const [{ config }] = await sql`select config from tenants where id = ${world().b.id}`
+    expect(JSON.stringify(config)).not.toMatch(leak)
+    expect((await sql`select 1 from feature_flags where tenant_id = ${world().b.id}`).length).toBe(0)
+    expect((await as(world().b, 'cashier').post('/api/admin/point/charge', { items: [{ productId: world().b.plainProductId, quantity: 1 }] })).status).toBe(409)
+  })
+
+  it('lo que lee Configuración y la información pública nunca la muestra, ni con la bandera encendida', async () => {
+    for (const store of [A(), world().b]) {
+      const info = await publicOf(store).get('/api/public/info')
+      expect(info.status).toBe(200)
+      expect(JSON.stringify(info.body)).not.toMatch(leak)
+      const settings = await as(store).get('/api/admin/settings')
+      expect(JSON.stringify(settings.body)).not.toMatch(leak)
+      expect(JSON.stringify((await as(store).get('/api/admin/profile')).body)).not.toMatch(leak)
+    }
+  })
+
+  it('el cambio queda en la base y el POS lo sabe por el estado de Point; las filas de auditoría de la bandera no se muestran a la tienda', async () => {
+    expect((await admin().get('/api/admin/point/mock-status')).body.serverOrder).toBe(true)
+    expect((await bAdmin().get('/api/admin/point/mock-status')).body.serverOrder).toBe(false)
+    await sql`insert into audit_log (tenant_id, user_id, event_type, entity_type, entity_id, payload)
+      values (${A().id}, ${A().adminId}, 'feature_flag_changed', 'feature_flag', ${FLAG}, ${sql.json({ flag: FLAG, old: false, new: true, by: 'e2e' })})`
+    const audit = await admin().get('/api/admin/audit')
+    expect((audit.body as any[]).some((r) => r.eventType === 'feature_flag_changed')).toBe(false)
+    expect((await admin().get('/api/admin/audit?eventType=feature_flag_changed')).body).toEqual([])
+  })
+
+  it('apagar la bandera en la base surte efecto en la API sin reiniciarla (caché de 5 s) y encenderla también', async () => {
+    const started = Date.now()
+    await setSwitch(A(), false)
+    expect((await cashier().post('/api/admin/point/charge', { items: cart150(), clientRequestId: randomUUID() })).status).toBe(409)
+    await setSwitch(A(), true)
+    expect((await chargeOk(cart150())).total).toBe(150)
+    expect(Date.now() - started).toBeLessThan(25_000)
+  }, 60_000)
 })
 
 describe('el ataque auditado: $0.01 cobrado por mercancía de $1,000', () => {
@@ -241,6 +306,9 @@ describe('la venta normal, la propina y los descuentos', () => {
     const s = await saleOf(r.body.saleId)
     expect([Number(s.total), Number(s.tip)]).toEqual([650, 500])
     expect((await audit('point_tip_unusual', r.body.saleId))[0].payload).toMatchObject({ tip: 500, limit: 200, base: 150 })
+    // El aviso real de Notificaciones: importante, con el monto y el enlace a la venta.
+    const note = (await alertsOf()).find((i: any) => i.eventType === 'point_tip_unusual' && i.sale?.id === r.body.saleId)
+    expect(note).toMatchObject({ severity: 'high', text: 'Propina inusual: $500.00 (lo habitual es hasta $200.00).' })
   })
 
   it('cobrado de menos en la terminal (no debería pasar): se registra igual, al total del servidor, y se audita', async () => {
@@ -345,12 +413,60 @@ describe('la venta normal, la propina y los descuentos', () => {
     expect(await ordersCount()).toBe(before)
   })
 
-  it('sin stock el cobro sigue (como hoy en Point): el stock queda negativo y la venta se registra', async () => {
-    await sql`update products set stock = 0 where id = ${A().plainProductId}`
-    const o = await chargeOk([galleta(1)])
+  it('sin stock suficiente NO se cobra: mensaje con el nombre del producto, igual que en una venta de mostrador, y no queda ninguna orden', async () => {
+    await sql`update products set stock = 1 where id = ${A().plainProductId}`
+    const before = await ordersCount()
+    const point = await charge([galleta(2)])
+    expect(point.status).toBe(400)
+    expect(point.body.error).toBe('No hay suficiente stock de «Galleta E2E». Quedan 1.')
+    const counter = await admin().post('/api/admin/sales', { paymentMethod: 'cash', items: [{ productId: A().plainProductId, quantity: 2, unitPrice: 40 }] })
+    expect([counter.status, counter.body.error]).toEqual([400, point.body.error])
+    expect(await ordersCount()).toBe(before)
+    expect(await stockOf(A().plainProductId)).toBe(1)
+  })
+
+  it('dos renglones del mismo producto se suman: 1 + 1 con stock 1 se rechaza (también en el mostrador); con stock 2 pasa', async () => {
+    await sql`update products set stock = 1 where id = ${A().plainProductId}`
+    const before = await ordersCount()
+    const twice = [galleta(1), galleta(1)]
+    const point = await charge(twice)
+    expect([point.status, point.body.error]).toEqual([400, 'No hay suficiente stock de «Galleta E2E». Quedan 1.'])
+    const counter = await admin().post('/api/admin/sales', { paymentMethod: 'cash', items: twice.map((i) => ({ ...i, unitPrice: 40 })) })
+    expect([counter.status, counter.body.error]).toEqual([400, 'No hay suficiente stock de «Galleta E2E». Quedan 1.'])
+    expect(await ordersCount()).toBe(before)
+    expect(await stockOf(A().plainProductId)).toBe(1)
+    await sql`update products set stock = 2 where id = ${A().plainProductId}`
+    const ok = await chargeOk(twice)
+    expect(ok.total).toBe(80)
+    await cashier().post(`/api/admin/point/cancel/${ok.orderId}`)
+  })
+
+  it('stock negativo o en cero: se rechaza sin decir "quedan -3"', async () => {
+    await sql`update products set stock = -3 where id = ${A().plainProductId}`
+    const r = await charge([galleta(1)])
+    expect([r.status, r.body.error]).toEqual([400, 'No hay suficiente stock de «Galleta E2E». Quedan 0.'])
+  })
+
+  it('un producto con stock justo se cobra; el cobro es final: si el stock se acaba DESPUÉS de cobrar, el registro pasa y el stock queda negativo', async () => {
+    await sql`update products set stock = 2 where id = ${A().plainProductId}`
+    const o = await chargeOk([galleta(2)])
+    expect(o.total).toBe(80)
     await resolve(o.orderId, 'paid')
+    await sql`update products set stock = 0 where id = ${A().plainProductId}` // otra venta se llevó el stock mientras pagaban
     const r = await register(o.orderId)
     expect(r.status).toBe(200)
+    expect(await stockOf(A().plainProductId)).toBe(-2)
+    await sql`update products set stock = ${stockPlain} where id = ${A().plainProductId}`
+  })
+
+  it('el producto sin stock no tumba la reconciliación: una orden pagada se registra aunque el stock sea 0', async () => {
+    await sql`update products set stock = 1 where id = ${A().plainProductId}`
+    const o = await chargeOk([galleta(1)])
+    await resolve(o.orderId, 'paid')
+    await sql`update products set stock = 0 where id = ${A().plainProductId}`
+    const run = await cashier().post('/api/admin/point/mock-reconcile', { graceMinutes: 0 })
+    expect(run.status).toBe(200)
+    expect((await orderRow(o.orderId)).status).toBe('registered')
     expect(await stockOf(A().plainProductId)).toBe(-1)
     await sql`update products set stock = ${stockPlain} where id = ${A().plainProductId}`
   })
@@ -536,6 +652,8 @@ describe('el navegador se fue: reconciliación', () => {
     const s = await saleOf(row.sale_id)
     expect([Number(s.total), Number(s.tip)]).toEqual([165, 15])
     expect((await audit('point_reconciled', row.sale_id))[0].payload).toMatchObject({ orderId: o.orderId, paid: 165 })
+    const note = (await alertsOf()).find((i: any) => i.eventType === 'point_reconciled' && i.sale?.id === row.sale_id)
+    expect(note).toMatchObject({ severity: 'normal', text: 'Se registró sola una venta de Point: la pantalla no alcanzó a registrarla.' })
     // El navegador que vuelve después encuentra la misma venta.
     const late = await register(o.orderId)
     expect(late.body).toMatchObject({ ok: true, saleId: row.sale_id, duplicate: true })
@@ -571,6 +689,8 @@ describe('el navegador se fue: reconciliación', () => {
     await cashier().post('/api/admin/point/mock-reconcile', { graceMinutes: 8 })
     expect((await sql`select status from point_orders where id = ${id}`)[0].status).toBe('failed')
     expect((await audit('point_charge_unconfirmed', id))[0].payload).toMatchObject({ draftId: id, total: 40 })
+    const note = (await alertsOf()).find((i: any) => i.eventType === 'point_charge_unconfirmed' && i.text.includes('$40.00'))
+    expect(note).toMatchObject({ severity: 'high', sale: null, text: 'Cobro sin confirmar de $40.00: Mercado Pago no confirmó el envío a la terminal. Revisa la terminal.' })
   })
 
   it('si ni la reconciliación puede registrar una orden pagada: fila point_paid_not_registered con lo necesario para hacerlo a mano', async () => {
@@ -594,7 +714,7 @@ describe('el navegador se fue: reconciliación', () => {
 })
 
 describe('el camino viejo', () => {
-  it('ENCENDIDO: register-sale con un carrito del navegador y sin orden congelada se rechaza (orden pagada: aviso y fila para el administrador)', async () => {
+  it('ENCENDIDO: register-sale con un carrito del navegador y sin orden congelada se rechaza (orden pagada: aviso y fila para el administrador)', { timeout: 90_000 }, async () => {
     // Una orden pagada del flujo viejo (creada con el interruptor apagado) que llega con carrito después de encenderlo.
     await setSwitch(A(), false)
     const old = await cashier().post('/api/admin/point/charge', { amount: 0.01 })
@@ -617,7 +737,7 @@ describe('el camino viejo', () => {
     expect(await salesCount()).toBe(before)
   })
 
-  it('APAGADO: todo como hoy (cobro con monto, registro con carrito y protecciones de L06); lo nuevo pide recargar', async () => {
+  it('APAGADO: todo como hoy (cobro con monto, registro con carrito y protecciones de L06); lo nuevo pide recargar', { timeout: 60_000 }, async () => {
     await setSwitch(A(), false)
     try {
       const o = await cashier().post('/api/admin/point/charge', { amount: 150 })
@@ -644,8 +764,9 @@ describe('el camino viejo', () => {
     }
   })
 
-  it('el camino de vuelta: una orden congelada antes de apagar el interruptor se registra igual', async () => {
+  it('el camino de vuelta: una orden congelada antes de apagar la bandera se registra igual (también por la reconciliación)', { timeout: 60_000 }, async () => {
     const o = await chargeOk(cart150())
+    const o2 = await chargeOk(cart150())
     await setSwitch(A(), false)
     try {
       await resolve(o.orderId, 'paid')
@@ -654,6 +775,10 @@ describe('el camino viejo', () => {
       expect(Number((await saleOf(r.body.saleId)).total)).toBe(150)
       // y su estado se puede consultar y cancelar con el interruptor apagado (no hay nada que cancelar: ya se pagó)
       expect((await cashier().get(`/api/admin/point/status/${o.orderId}`)).status).toBe(200)
+      // Con la bandera apagada, la orden pagada que nadie registró también la registra la reconciliación.
+      await resolve(o2.orderId, 'paid')
+      expect((await cashier().post('/api/admin/point/mock-reconcile', { graceMinutes: 0 })).status).toBe(200)
+      expect((await orderRow(o2.orderId)).status).toBe('registered')
     } finally {
       await setSwitch(A(), true)
     }

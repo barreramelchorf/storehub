@@ -9,17 +9,20 @@ import { useEffect, useRef, useState } from 'react'
  *
  * - `icon`: on a phone it goes above the label so four tabs fit in 312 px; from `sm` up, next to it.
  * - `href`: the tab is a link (Caja's two views are routes), otherwise a button that calls `onChange`.
+ * - `wrap`: the labels break onto two or three lines on a phone so ALL tabs are visible at once (no sideways scroll), for
+ *   tabs with long labels and counters (Notificaciones). From `sm` up they are one line again.
  * - `size="sm"`: a small switch inside a card (Top productos: Cantidad / Ingresos), still 36 px high.
  */
 export interface TabItem<K extends string> { key: K; label: string; icon?: string; href?: string }
 
-export function Tabs<K extends string>({ items, value, onChange, label, size = 'md' }: {
+export function Tabs<K extends string>({ items, value, onChange, label, size = 'md', wrap = false }: {
   items: TabItem<K>[]
   value: K
   onChange?: (key: K) => void
   /** What the tabs choose, for screen readers ("Vista del inventario"). */
   label: string
   size?: 'md' | 'sm'
+  wrap?: boolean
 }) {
   const ref = useRef<HTMLDivElement>(null)
   const [fade, setFade] = useState({ left: false, right: false })
@@ -43,7 +46,8 @@ export function Tabs<K extends string>({ items, value, onChange, label, size = '
 
   const sm = size === 'sm'
   const tab = (active: boolean, hasIcon: boolean) => [
-    'flex flex-1 min-w-max items-center justify-center rounded-lg font-medium whitespace-nowrap transition-colors',
+    'flex flex-1 items-center justify-center rounded-lg font-medium transition-colors',
+    wrap ? 'min-w-0 basis-0 whitespace-normal break-words text-center leading-tight sm:basis-auto sm:min-w-max sm:whitespace-nowrap' : 'min-w-max whitespace-nowrap',
     sm ? 'min-h-[36px] px-3 text-xs' : 'min-h-[44px] px-2 text-sm sm:min-h-[40px] sm:px-3',
     hasIcon && !sm ? 'flex-col gap-0.5 py-1 text-xs sm:flex-row sm:gap-1.5 sm:text-sm' : 'gap-1.5',
     active ? 'bg-[var(--color-primary)] text-white shadow-sm' : 'text-[var(--color-text-dark)] hover:bg-white/70',
@@ -52,7 +56,7 @@ export function Tabs<K extends string>({ items, value, onChange, label, size = '
   return (
     <div className={`relative ${sm ? '' : 'w-full sm:w-auto'}`}>
       <div ref={ref} role="tablist" aria-label={label}
-        className="flex gap-1 overflow-x-auto rounded-xl bg-[var(--color-surface)] p-1 ring-1 ring-[var(--color-border)] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        className={`flex gap-1 ${wrap ? 'sm:overflow-x-auto' : 'overflow-x-auto'} rounded-xl bg-[var(--color-surface)] p-1 ring-1 ring-[var(--color-border)] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden`}>
         {items.map((t) => {
           const active = t.key === value
           const inner = (

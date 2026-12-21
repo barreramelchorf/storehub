@@ -16,7 +16,7 @@ export interface RegisterPointSaleBody {
   loyaltyCards?: Array<{ token: string; confirmLate?: boolean }>
 }
 
-// With the store switch pointServerOrder ON only the order id travels: the server registers from the cart it froze at
+// With the internal flag point_server_order ON only the order id travels: the server registers from the cart it froze at
 // charge time (lib/point-server-order.ts), so there is nothing here for a price change or a closed tab to break.
 export type RegisterPointSaleRequest = RegisterPointSaleBody | { orderId: string }
 

@@ -6,6 +6,24 @@ import { alertText, discountPercent } from '../routes/notifications.js'
 
 const sale = { id: 's1', total: 90, tip: 0, discount: 10, createdAt: new Date() }
 
+describe('avisos de Point de la orden del servidor (L21)', () => {
+  it('venta registrada sola: informativo, texto fijo', () => {
+    const r = alertText('point_reconciled', { paid: 50, registeredTotal: 50 }, sale)
+    expect(r).toEqual({ severity: 'normal', text: 'Se registró sola una venta de Point: la pantalla no alcanzó a registrarla.' })
+  })
+  it('propina inusual: importante, con el monto y lo habitual', () => {
+    const r = alertText('point_tip_unusual', { tip: 500, limit: 200 }, sale)
+    expect(r.severity).toBe('high')
+    expect(r.text).toBe('Propina inusual: $500.00 (lo habitual es hasta $200.00).')
+    expect(alertText('point_tip_unusual', {}, null).text).toBe('Propina inusual.')
+  })
+  it('cobro sin confirmar: importante, con el monto si lo hay', () => {
+    expect(alertText('point_charge_unconfirmed', { total: 150 }, null))
+      .toEqual({ severity: 'high', text: 'Cobro sin confirmar de $150.00: Mercado Pago no confirmó el envío a la terminal. Revisa la terminal.' })
+    expect(alertText('point_charge_unconfirmed', {}, null).text).toBe('Cobro sin confirmar: Mercado Pago no confirmó el envío a la terminal. Revisa la terminal.')
+  })
+})
+
 describe('texto de los avisos de Point', () => {
   it('cobro hecho y no registrado: importante, con el monto', () => {
     const r = alertText('point_paid_not_registered', { paidAmount: 1000 }, null)

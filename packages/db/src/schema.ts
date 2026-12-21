@@ -457,7 +457,7 @@ export const loyaltyPrizeProofs = pgTable('loyalty_prize_proofs', {
 ])
 
 // Server-side Point orders (migration 0054): the cart priced and frozen by the server BEFORE the terminal is charged.
-// With `modules.pointServerOrder` ON, `total` is the only amount sent to Mercado Pago and register-sale registers from
+// With the `point_server_order` flag ON (feature_flags), `total` is the only amount sent to Mercado Pago and register-sale registers from
 // this row. status: creating | sent | registered | canceled | expired | failed.
 export const pointOrders = pgTable('point_orders', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -487,6 +487,17 @@ export const pointOrders = pgTable('point_orders', {
     .where(sql`${t.clientRequestId} IS NOT NULL AND ${t.status} IN ('creating', 'sent', 'registered')`),
   index('point_orders_open_idx').on(t.createdAt).where(sql`${t.status} IN ('creating', 'sent')`),
 ])
+
+// Internal development flags per store (migration 0055). Set with scripts/feature-flag.mjs only; never part of tenants.config,
+// the platform API or any screen. A missing row = OFF.
+export const featureFlags = pgTable('feature_flags', {
+  tenantId: uuid('tenant_id').notNull().references(() => tenants.id, { onDelete: 'cascade' }),
+  flag: text('flag').notNull(),
+  enabled: boolean('enabled').notNull().default(false),
+  updatedAt: timestamp('updated_at').notNull().defaultNow(),
+  updatedBy: text('updated_by'),
+  note: text('note'),
+}, (t) => [primaryKey({ columns: [t.tenantId, t.flag] })])
 
 // Apple Pass Registrations (dispositivos para push, requerido por el web service de Apple)
 export const applePassRegistrations = pgTable('apple_pass_registrations', {

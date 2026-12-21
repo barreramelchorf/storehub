@@ -89,7 +89,7 @@ export async function platformRoutes(app: FastifyInstance) {
 
   app.put('/api/platform/tenants/:id', async (request, reply) => {
     const { id } = request.params as { id: string }
-    const { name, customDomain, giro, loyaltyEnabled, multiProgramEnabled, cardTypesEnabled, posEnabled, pointServerOrderEnabled } = request.body as any
+    const { name, customDomain, giro, loyaltyEnabled, multiProgramEnabled, cardTypesEnabled, posEnabled } = request.body as any
     const target = await db.query.tenants.findFirst({ where: (t, { eq }) => eq(t.id, id), columns: { slug: true, config: true } })
     if (!target) return reply.code(404).send({ error: 'Tenant not found' })
     if (isDemoTenant(target)) return reply.code(409).send({ error: DEMO_LOCKED, demo: true })
@@ -105,9 +105,7 @@ export async function platformRoutes(app: FastifyInstance) {
     // can only be on if loyalty is on, and turning loyalty off also turns them off.
     // `pos` (posEnabled): false = Loyalty-only store. Nothing is deleted when it goes off (sales, products, cash, roles stay);
     // when it comes back on, the default roles get their POS permissions again.
-    // `pointServerOrderEnabled` (D-5, Point charge decided by the server) must be a real boolean: a stray string must not switch a flow that moves money.
-    if (pointServerOrderEnabled !== undefined && typeof pointServerOrderEnabled !== 'boolean') return reply.code(400).send({ error: 'pointServerOrderEnabled debe ser true o false.' })
-    const touchesModules = [loyaltyEnabled, multiProgramEnabled, cardTypesEnabled, posEnabled, pointServerOrderEnabled].some((v) => v !== undefined)
+    const touchesModules = [loyaltyEnabled, multiProgramEnabled, cardTypesEnabled, posEnabled].some((v) => v !== undefined)
     let problem: string | null = null
     const updated = await db.transaction(async (tx) => {
       let posTurnedOn = false
@@ -124,9 +122,6 @@ export async function platformRoutes(app: FastifyInstance) {
           const on = Boolean(posEnabled)
           modules.pos = on; modules.inventory = on; modules.analytics = on
         }
-        if (pointServerOrderEnabled !== undefined) modules.pointServerOrder = pointServerOrderEnabled
-        // Point belongs to POS: without it the flow is off.
-        if (modules.pos === false) modules.pointServerOrder = false
         // Enforce dependency: both add-ons require loyalty.
         if (!modules.loyalty) {
           modules.loyaltyMultiProgram = false

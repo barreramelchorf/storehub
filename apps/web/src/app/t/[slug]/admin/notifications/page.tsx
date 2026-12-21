@@ -54,7 +54,7 @@ export default function NotificationsPage() {
 
   return (
     <div>
-      <PageHeader title="Notificaciones" subtitle="Lo que necesita tu atención en la tienda." actions={<Tabs items={tabs} value={group} onChange={setGroup} label="Tipo de aviso" />} />
+      <PageHeader title="Notificaciones" subtitle="Lo que necesita tu atención en la tienda." actions={<Tabs items={tabs} value={group} onChange={setGroup} label="Tipo de aviso" wrap />} />
       {group === 'approvals' ? <ApprovalsGroup /> : <FeedGroup key={group} group={group} slug={slug} token={token} />}
     </div>
   )

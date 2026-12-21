@@ -1,4 +1,4 @@
--- Server-side Point orders (batch L21, decision D-5). With the store switch `modules.pointServerOrder` ON, the POS no
+-- Server-side Point orders (batch L21, decision D-5). With the internal flag `point_server_order` ON (table feature_flags, migration 0055), the POS no
 -- longer tells the server how much to charge: it sends the cart, the server prices it, FREEZES the result in one row of
 -- this table and charges the terminal exactly `total`. register-sale then receives only the Mercado Pago order id and
 -- registers the sale from the frozen row, so a price change, a closed browser or a tampered request cannot change what

@@ -8,15 +8,18 @@ import { requirePermission } from '../middleware/permissions.js'
  * "Notificaciones" (admin panel). Two groups built from audit rows that other routes already write; the third group
  * ("Por aprobar") keeps using the approval routes in sales.ts untouched.
  *
- *  - alerts: Point charges where the server ignored or adjusted something (batches L05/L06, routes/point.ts).
- *  - discounts: manual discounts given by someone WITHOUT `sales.override_price` (event `manual_discount`, L04).
+ *  - alerts: Point charges where the server ignored or adjusted something (batches L05/L06/L21, routes/point.ts and
+ *    lib/point-server-order.ts). They need someone to look: they count in the bell and in the menu badge.
+ *  - discounts: manual discounts given by a cashier (event `manual_discount`, L04). Informative: they have their own
+ *    counter inside the section and do NOT count in the bell or the menu badge.
  *
  * Same permission as approvals in the menu and in the loyalty card requests (`users.manage`); POS product (the route is
  * registered inside the POS group and classified as `pos` in lib/product-routes.ts). Every query filters by tenant.
  * "Seen" is one mark per audit row, shared by the whole store (migration 0053).
  */
 
-export const ALERT_EVENTS = ['point_paid_not_registered', 'point_register_rejected', 'point_underpaid', 'point_discount_ignored', 'point_prize_ignored'] as const
+export const ALERT_EVENTS = ['point_paid_not_registered', 'point_register_rejected', 'point_underpaid', 'point_discount_ignored', 'point_prize_ignored',
+  'point_reconciled', 'point_tip_unusual', 'point_charge_unconfirmed'] as const
 const DISCOUNT_EVENT = 'manual_discount'
 const MAX_PAGE_SIZE = 50
 const MAX_PAGE = 1000
@@ -36,22 +39,29 @@ const isoDate = (v: unknown): Date | null => {
 }
 
 /**
- * Audit rows of the group, for this store. Discounts: the person who APPLIED the discount (`appliedBy`, the cashier who
- * charged; `user_id` is the cashier on shift in Point sales) must not have `sales.override_price` in their CURRENT role.
- * A user that no longer exists counts as "without". The role is read now, not when the discount was given: if a role is
- * changed later, old rows follow the new role.
+ * Audit rows of the group, for this store.
+ *
+ * Discounts: is it a CASHIER's discount? The role the person had WHEN they gave it decides, and the audit row remembers it:
+ * `limitPercent` is a number for someone under the cashier limit and null for admin/manager (no limit); `clampedBy: 'limit'`
+ * also means a cashier limit cut it. Such rows count as cashier discounts and a later promotion does not change that.
+ * Rows without the field (written before it existed) fall back to the person's CURRENT role: the person who APPLIED the
+ * discount (`appliedBy`; `user_id` is the cashier on shift in Point sales) must not have `sales.override_price`; a user
+ * that no longer exists counts as "without".
  */
+const hasLimitField = sql`jsonb_exists(${auditLog.payload}, 'limitPercent')`
+const storedAsCashier = sql`(jsonb_typeof(${auditLog.payload}->'limitPercent') = 'number' or ${auditLog.payload}->>'clampedBy' = 'limit')`
+
 function groupCondition(group: Group, tenantId: string): SQL {
   if (group === 'alerts') return and(eq(auditLog.tenantId, tenantId), inArray(auditLog.eventType, [...ALERT_EVENTS]))!
   return and(
     eq(auditLog.tenantId, tenantId),
     eq(auditLog.eventType, DISCOUNT_EVENT),
-    sql`not exists (
+    sql`(${storedAsCashier} or (not ${hasLimitField} and not exists (
       select 1 from users u join roles r on r.id = u.role_id
       where u.tenant_id = ${tenantId}
         and u.id::text = coalesce(${auditLog.payload}->>'appliedBy', ${auditLog.userId}::text)
         and r.permissions @> ${JSON.stringify(OVERRIDE_PRICE)}::jsonb
-    )`,
+    )))`,
   )!
 }
 
@@ -109,6 +119,19 @@ export function alertText(eventType: string, p: Record<string, unknown>, sale: S
           : 'Se ignoró un premio que no se pudo canjear.',
       }
     }
+    case 'point_reconciled':
+      return { severity: 'normal', text: 'Se registró sola una venta de Point: la pantalla no alcanzó a registrarla.' }
+    case 'point_tip_unusual': {
+      const tip = num(p.tip), usual = num(p.limit)
+      return {
+        severity: 'high',
+        text: `Propina inusual${tip !== null ? `: ${money(tip)}` : ''}${usual !== null ? ` (lo habitual es hasta ${money(usual)})` : ''}.`,
+      }
+    }
+    case 'point_charge_unconfirmed': {
+      const total = num(p.total)
+      return { severity: 'high', text: `Cobro sin confirmar${total !== null ? ` de ${money(total)}` : ''}: Mercado Pago no confirmó el envío a la terminal. Revisa la terminal.` }
+    }
     default:
       return { severity: 'normal', text: 'Cobro de la terminal con algo fuera de lo normal.' }
   }
@@ -128,7 +151,8 @@ export async function notificationRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate)
   const guard = { preHandler: requirePermission('users.manage') }
 
-  // Unread counters (menu badge). Cheap: two counts with the tenant+event index.
+  // Unread counters. `total` is what needs action (the Point alerts): the bell and the menu badge add it to the pending
+  // approvals. Cashier discounts are informative: only `discounts` (the tab's own counter), never in `total`.
   app.get('/api/admin/notifications/summary', guard, async (request) => {
     const tenantId = request.tenant.id
     const count = async (group: Group) => {
@@ -138,7 +162,7 @@ export async function notificationRoutes(app: FastifyInstance) {
       return row?.n ?? 0
     }
     const [alerts, discounts] = await Promise.all([count('alerts'), count('discounts')])
-    return { alerts, discounts, total: alerts + discounts }
+    return { alerts, discounts, total: alerts }
   })
 
   app.get('/api/admin/notifications', guard, async (request, reply) => {
@@ -186,7 +210,8 @@ export async function notificationRoutes(app: FastifyInstance) {
       ? await db.select({ id: users.id, username: users.username, email: users.email }).from(users)
         .where(and(eq(users.tenantId, tenantId), inArray(users.id, [...personIds])))
       : []
-    const nameOf = new Map(people.map((u) => [u.id, u.username || u.email]))
+    // Users have no first name, only a username: shown instead of the email; an account without one shows what comes before the @.
+    const nameOf = new Map(people.map((u) => [u.id, u.username || u.email.split('@')[0]]))
 
     const items = rows.map((r) => {
       const p = payloadOf(r)

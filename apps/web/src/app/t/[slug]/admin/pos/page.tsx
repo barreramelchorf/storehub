@@ -95,7 +95,7 @@ export default function POSPage() {
   const [tip, setTip] = useState(0)
   const [paymentMethod, setPaymentMethod] = useState('cash')
   const [paidWith, setPaidWith] = useState('')
-  // serverOrder: the server priced and froze this charge (store switch pointServerOrder); total is then ITS total.
+  // serverOrder: the server priced and froze this charge (internal flag point_server_order); total is then ITS total.
   const [pointModal, setPointModal] = useState<{ orderId: string; status: string; serverOrder?: boolean; total?: number } | null>(null)
   const [tipReminderAction, setTipReminderAction] = useState<'checkout' | 'point' | null>(null)
   const [tipReminderAmount, setTipReminderAmount] = useState('')
@@ -176,8 +176,9 @@ export default function POSPage() {
   // Point simulator status (staging only)
   const { data: pointMock } = useQuery({ queryKey: ['point-mock-status'], queryFn: () => api('/api/admin/point/mock-status', { token }), enabled: !!token })
   const mockEnabled = pointMock?.mockEnabled ?? false
-  // Plan switch set by the platform (D-5): the server decides the Point charge amount from the cart.
-  const pointServerOrder = tenantConfig?.config?.modules?.pointServerOrder === true && tenantConfig?.config?.modules?.pos !== false
+  // Internal flag (D-5), answered by the server with the Point status: the server decides the Point charge amount from the
+  // cart. Read again when the window regains focus; a screen with an old answer gets a "recarga" from the server, never a charge.
+  const pointServerOrder = pointMock?.serverOrder === true
 
   // Cashier-on-shift selector (admin/manager only)
   const { data: cashiers } = useQuery({ queryKey: ['cashiers'], queryFn: () => api('/api/admin/users/cashiers', { token }), enabled: !!token && canManageCashier })
@@ -401,10 +402,10 @@ export default function POSPage() {
   }
   const clearPendingPoint = () => { try { localStorage.removeItem(`${POINT_PENDING_KEY}:${params.slug}`) } catch {} }
   // A charge left open by a reload or a closed tab: back to its payment screen, so the sale is registered and the cart
-  // is not charged a second time.
+  // is not charged a second time. Whatever the flag says now: a frozen order registers even if the flag was turned off.
   const resumedPoint = useRef(false)
   useEffect(() => {
-    if (resumedPoint.current || !pointServerOrder || !comandasLoaded || !singleCartLoaded) return
+    if (resumedPoint.current || !comandasLoaded || !singleCartLoaded) return
     resumedPoint.current = true
     let pending = null
     try { pending = readPendingPointOrder(localStorage.getItem(`${POINT_PENDING_KEY}:${params.slug}`)) } catch {}
@@ -413,7 +414,7 @@ export default function POSPage() {
       setComandasState(prev => ({ ...prev, activeId: pending!.comandaId! }))
     }
     setPointModal({ orderId: pending.orderId, status: 'created', serverOrder: true, total: pending.total })
-  }, [pointServerOrder, comandasLoaded, singleCartLoaded])
+  }, [comandasLoaded, singleCartLoaded])
 
   const openCashMutation = useMutation({
     mutationFn: (floatAmount: number) => api('/api/admin/cash-session/open', { method: 'POST', body: JSON.stringify({ openingFloat: floatAmount }), token }),

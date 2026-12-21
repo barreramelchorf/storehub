@@ -73,7 +73,7 @@ export async function pointRoutes(app: FastifyInstance) {
     // D-5: with the store switch ON the server decides the amount from the cart (lib/point-server-order.ts) and a request
     // that carries an amount is a page from before the switch: refused, nothing is charged. With the switch OFF a
     // request without an amount (a page loaded after the switch was turned off again) gets the same answer.
-    const serverOrder = pointServerOrderOn(request.tenant.config)
+    const serverOrder = await pointServerOrderOn(request.tenant.id, request.tenant.config)
     if (serverOrder || (raw.amount === undefined && Array.isArray(raw.items))) {
       if (serverOrder !== (raw.amount === undefined) || !Array.isArray(raw.items)) {
         request.log.warn({ serverOrder, hasAmount: raw.amount !== undefined }, '[point] charge refused: the page runs the other flow')
@@ -265,8 +265,9 @@ export async function pointRoutes(app: FastifyInstance) {
   })
 
   // Expose whether the mock is active (so the POS can show test controls)
-  app.get('/api/admin/point/mock-status', async () => {
-    return { mockEnabled: pointMockEnabled() }
+  app.get('/api/admin/point/mock-status', async (request) => {
+    // `serverOrder`: the POS must know which Point flow to use (internal flag, read here and not from the store config).
+    return { mockEnabled: pointMockEnabled(), serverOrder: await pointServerOrderOn(request.tenant.id, request.tenant.config) }
   })
 
   // Get polling interval (so frontend knows how often to poll)
@@ -326,7 +327,7 @@ export async function pointRoutes(app: FastifyInstance) {
         return reply.code(502).send({ error: POINT_PAID_NOT_REGISTERED_ERROR })
       }
     }
-    if (pointServerOrderOn(request.tenant.config)) {
+    if (await pointServerOrderOn(request.tenant.id, request.tenant.config)) {
       // The store runs the new flow and this order has no frozen cart: a browser-sent cart is never trusted here, or the
       // old path would be a way around the new one. An old page whose charge was paid before the switch was turned on
       // leaves a trace so the administrator registers it by hand.

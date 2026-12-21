@@ -8,9 +8,7 @@
 export const STORE_CONTROLLED_MODULES = ['multicomanda', 'modifiers', 'requireCashAmount', 'tipReminder', 'cashSessions'] as const
 
 /** Plan keys: the products and add-ons a store contracts. Written by the platform only. */
-export const PLAN_MODULES = ['pos', 'inventory', 'analytics', 'loyalty', 'loyaltyMultiProgram', 'loyaltyCardTypes', 'pointServerOrder'] as const
-// `pointServerOrder` (batch L21, D-5): the Point charge amount is decided by the server from the cart. OFF unless the
-// platform turns it on for a store (it is the way back if the flow misbehaves); the store cannot change it. Needs POS.
+export const PLAN_MODULES = ['pos', 'inventory', 'analytics', 'loyalty', 'loyaltyMultiProgram', 'loyaltyCardTypes'] as const
 
 /** Keeps every stored key as it is and takes only the allow-listed boolean keys from the incoming value. */
 export function mergeStoreModules(stored: unknown, incoming: unknown): Record<string, unknown> {

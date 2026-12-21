@@ -2,7 +2,7 @@
  * Server-side Point orders (batch L21, decision D-5).
  *
  * Until now the browser chose the amount of the Point charge and, after the terminal approved it, sent the cart to
- * register-sale; L06 only DETECTED a charge smaller than the cart. With the store switch `modules.pointServerOrder` ON
+ * register-sale; L06 only DETECTED a charge smaller than the cart. With the internal flag `point_server_order` ON (feature_flags table)
  * the order is reversed, like Stripe Terminal / Square / Clover do it:
  *   1. charge receives the CART (never an amount). The server prices it with the same functions as the counter sale and
  *      register-sale (priceSaleItems, applyActiveCampaigns, prizes, resolveManualDiscount with the cashier limit),
@@ -16,6 +16,7 @@
  */
 
 import crypto from 'node:crypto'
+import { featureFlagOn } from './feature-flags.js'
 import { db, sales, saleItems, products, auditLog, pointOrders, loyaltyPrizeProofs } from '@storehub/db'
 import { and, eq, inArray, sql, lt, asc, gt } from 'drizzle-orm'
 import { formatMoney } from '@storehub/schemas'
@@ -34,10 +35,14 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0]
 
 // ───────────────────────────── switch and messages ─────────────────────────────
 
-/** The store's switch. Plan key (platform only), OFF unless exactly `true`; a store without POS never has it. */
-export function pointServerOrderOn(config: unknown): boolean {
+/**
+ * The store's flag: internal (feature_flags table, set with scripts/feature-flag.mjs; read with a 5 s cache, see
+ * lib/feature-flags.ts). OFF unless the row says so; a store without POS never has it. Nothing in tenants.config counts.
+ */
+export async function pointServerOrderOn(tenantId: string, config: unknown): Promise<boolean> {
   const modules = (config as { modules?: Record<string, unknown> } | null | undefined)?.modules
-  return modules?.pointServerOrder === true && modules?.pos !== false
+  if (modules?.pos === false) return false
+  return featureFlagOn(tenantId, 'point_server_order')
 }
 
 /** A browser that still runs the other flow (cached page, or the switch changed). Nothing was charged. */
@@ -167,9 +172,10 @@ export async function startPointCharge(args: {
     return fail(400, 'Cajero inválido')
   }
 
-  // Prices come from the database, never from the browser. Stock does not refuse here: Point has never refused a sale
-  // for stock (the POS already greys out products at 0) and the paid-order rule is kept the same on both flows.
-  const priced = await priceSaleItems({ tenantId, items, canOverridePrice: false, honorOverrides: false, lenient: true, log })
+  // Prices come from the database, never from the browser. Nothing is charged yet, so the stock check is the counter
+  // sale's (same function and message, lines of the same product added together). Once the order is PAID the sale is
+  // registered from the frozen cart without any stock check (the charge is final, registerPointOrder).
+  const priced = await priceSaleItems({ tenantId, items, canOverridePrice: false, honorOverrides: false, lenient: true, enforceStock: true, log })
   if (!priced.ok) return fail(priced.status, priced.error)
 
   // Cards: nothing is charged yet, so (as at the counter) any problem is refused and the cashier fixes the cart.

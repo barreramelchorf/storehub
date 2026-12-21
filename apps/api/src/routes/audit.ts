@@ -10,8 +10,9 @@ export async function auditRoutes(app: FastifyInstance) {
   app.get('/api/admin/audit', { preHandler: requirePermission('audit.view') }, async (request) => {
     const { eventType } = request.query as { eventType?: string }
     return db.query.auditLog.findMany({
-      where: (a, { eq, and }) => {
-        const conditions = [eq(a.tenantId, request.tenant.id)]
+      where: (a, { eq, ne, and }) => {
+        // Internal flag changes (scripts/feature-flag.mjs) are for the developers, not shown to the store.
+        const conditions = [eq(a.tenantId, request.tenant.id), ne(a.eventType, 'feature_flag_changed')]
         if (eventType) conditions.push(eq(a.eventType, eventType))
         return and(...conditions)
       },

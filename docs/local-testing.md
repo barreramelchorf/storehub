@@ -123,6 +123,13 @@ Request limits live in the API process memory (enrollment: 60 per hour per IP). 
 times within an hour from localhost hits them (HTTP 429). Restart the API before re-running:
 `docker compose restart api`.
 
+## Banderas internas (feature flags)
+
+Algunas funciones en desarrollo se encienden por tienda con una bandera interna (tabla `feature_flags`), no desde la plataforma.
+En local: `node scripts/feature-flag.mjs --target-container storehub-<proyecto>-postgres-1 <slug> point-server-order on|off|status`
+(usa el usuario `storehub` de la base local). La API la lee con caché de 5 s: espera unos segundos después de cambiarla. Los e2e
+la escriben directo en la tabla y esperan a que `GET /api/admin/point/mock-status` (`serverOrder`) refleje el cambio.
+
 ## Probar la imagen de producción
 
 `docker compose up` usa la imagen de desarrollo (`tsx watch` con el código montado). Para probar cambios en el build o en

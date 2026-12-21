@@ -52,6 +52,8 @@ vi.mock('@storehub/db', async () => {
   }
 })
 
+// These tests cover the browser-cart flow (internal flag OFF); the flag itself is tested in feature-flags.test.ts and the e2e.
+vi.mock('../lib/feature-flags.js', () => ({ featureFlagOn: async () => false }))
 vi.mock('../lib/campaign-loader.js', () => ({
   loadActiveCampaigns: mocks.loadCampaigns,
 }))

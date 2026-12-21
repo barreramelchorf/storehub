@@ -1,4 +1,4 @@
-// Point charge decided by the server (batch L21, decision D-5). With the store switch `modules.pointServerOrder` ON
+// Point charge decided by the server (batch L21, decision D-5). With the internal flag `point_server_order` ON
 // the POS sends the CART to /api/admin/point/charge, never an amount: the server prices it, freezes it and charges the
 // terminal exactly its total. register-sale then only needs the order id. Pure helpers, so they can be tested.
 

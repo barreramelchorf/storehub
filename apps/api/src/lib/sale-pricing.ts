@@ -96,10 +96,15 @@ export async function priceSaleItems(args: {
   canOverridePrice: boolean
   honorOverrides: boolean
   lenient?: boolean
+  /** Refuse a cart without enough stock. Default: yes unless `lenient`. Point charges that run BEFORE the terminal set it (still lenient on everything else). */
+  enforceStock?: boolean
   log?: { warn: (obj: object, msg: string) => void }
 }): Promise<PricingResult> {
   const { tenantId, items, canOverridePrice, honorOverrides, lenient = false, log } = args
+  const enforceStock = args.enforceStock ?? !lenient
   const priced: PricedSaleItem[] = []
+  // Units of each product already in the cart: two lines of the same product must fit in the stock together.
+  const inCart = new Map<string, number>()
 
   const shape = checkSaleQuantities(items)
   if (!shape.ok) return { ok: false, status: 400, error: shape.error }
@@ -107,10 +112,12 @@ export async function priceSaleItems(args: {
   for (const item of items) {
     const product = await db.query.products.findFirst({ where: (p, { eq, and }) => and(eq(p.id, item.productId), eq(p.tenantId, tenantId)) })
     if (!product) return { ok: false, status: 400, error: 'Uno de los productos del carrito ya no está disponible. Quítalo y vuelve a agregarlo.' }
-    if (!lenient && product.stock < item.quantity) return { ok: false, status: 400, error: `No hay suficiente stock de «${product.name}». Quedan ${product.stock}.` }
+    const wanted = (inCart.get(product.id) ?? 0) + item.quantity
+    inCart.set(product.id, wanted)
+    if (enforceStock && product.stock < wanted) return { ok: false, status: 400, error: `No hay suficiente stock de «${product.name}». Quedan ${Math.max(0, product.stock)}.` }
     if (lenient) {
       // The Point charge is final: register the sale and log discrepancies.
-      if (product.stock < item.quantity) log?.warn({ productId: product.id, stock: product.stock, requested: item.quantity }, 'Point sale priced with insufficient stock; stock will go negative')
+      if (!enforceStock && product.stock < wanted) log?.warn({ productId: product.id, stock: product.stock, requested: item.quantity }, 'Point sale priced with insufficient stock; stock will go negative')
       if (!product.active) log?.warn({ productId: product.id }, 'Point sale priced with an inactive product (deactivated mid-sale)')
     }
 
