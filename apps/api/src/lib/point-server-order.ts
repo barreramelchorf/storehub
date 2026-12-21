@@ -382,11 +382,13 @@ export type RegisterResult =
 export async function registerPointOrder(args: {
   order: PointOrderRow
   paid: number
-  via: 'browser' | 'reconcile'
+  via: 'browser' | 'reconcile' | 'admin'
+  /** Only with via 'admin': the administrator who registered it from Notificaciones (written to the audit log). */
+  registeredBy?: string
   tenantConfig: any
   log: Log
 }): Promise<RegisterResult> {
-  const { order, paid, via, tenantConfig, log } = args
+  const { order, paid, via, registeredBy, tenantConfig, log } = args
   const tenantId = order.tenantId
   const mpOrderId = order.mpOrderId!
   const items = order.items as PricedSaleItem[]
@@ -463,6 +465,13 @@ export async function registerPointOrder(args: {
           minutesSinceCharge: Math.round((Date.now() - order.createdAt.getTime()) / 60000), reason: 'browser_never_registered',
         })
       }
+      if (via === 'admin' && registeredBy) {
+        // Who pressed "Registrar venta". The sale itself stays in the name of the cashier who charged (order.saleUserId).
+        await tx.insert(auditLog).values({
+          tenantId, userId: registeredBy, eventType: 'point_registered_by_admin', entityType: 'sale', entityId: row.id,
+          payload: { orderId: mpOrderId, draftId: order.id, registeredBy, cashierId: order.saleUserId, paid, registeredTotal: money(finalTotalC), source: 'notifications' },
+        })
+      }
       await tx.update(pointOrders).set({ status: 'registered', saleId: row.id, paidAmount: String(paid), registeredVia: via, updatedAt: new Date() })
         .where(eq(pointOrders.id, order.id))
       return row
@@ -490,6 +499,50 @@ export async function registerPointOrder(args: {
     })
   }
   return { ok: true, saleId: sale.id, duplicate: false, ...(loyalty.length ? { loyalty } : {}) }
+}
+
+export type FrozenRegisterResult =
+  | { ok: true; saleId: string; duplicate: boolean; loyalty?: Awaited<ReturnType<typeof linkSaleCards>> }
+  | { ok: false; kind: 'registered_without_sale' }
+  | { ok: false; kind: 'not_paid'; reason: 'not_found' | 'rejected' | 'pending' | 'amount_mismatch' | 'unavailable' }
+  | { ok: false; kind: 'failed' }
+
+/**
+ * The ONE way to register a frozen order on demand (register-sale from the browser and "Registrar venta" in Notificaciones
+ * both call it): it asks Mercado Pago whether the order was really paid (our own label is never trusted, so an order we
+ * marked canceled that the terminal did collect is still registered, and one it did not collect never is), then registers
+ * from the frozen cart with registerPointOrder. Idempotent: a repeat, a double tap or the worker racing gives the same sale.
+ */
+export async function registerFrozenPointOrder(args: {
+  order: PointOrderRow
+  tenantConfig: any
+  via: 'browser' | 'admin'
+  registeredBy?: string
+  log: Log
+  onStep?: (name: string) => void
+}): Promise<FrozenRegisterResult> {
+  const { order, tenantConfig: cfg, via, registeredBy, log, onStep } = args
+  const orderId = order.mpOrderId!
+  if (order.status === 'registered') {
+    if (order.saleId) return { ok: true, saleId: order.saleId, duplicate: true }
+    return { ok: false, kind: 'registered_without_sale' } // its sale was removed since: never registered a second time
+  }
+  const check = await verifyPointOrder({ orderId, accessToken: cfg?.payments?.pointAccessToken, terminalId: cfg?.payments?.pointTerminalId, expectedTotal: 0 })
+  onStep?.('verificar con Mercado Pago')
+  if (!check.ok) {
+    if (check.reason === 'rejected') await closePointOrder(order, 'canceled')
+    else if (check.reason !== 'pending') log.warn({ orderId, reason: check.reason }, '[point] register-sale (server order) rejected by order verification')
+    return { ok: false, kind: 'not_paid', reason: check.reason }
+  }
+  try {
+    const done = await registerPointOrder({ order, paid: check.amount, via, registeredBy, tenantConfig: cfg, log })
+    onStep?.('guardar')
+    return done
+  } catch (e: any) {
+    log.error({ orderId, error: e?.message }, '[point] PAID server order could not be registered; the worker will retry (audit row point_paid_not_registered if it cannot)')
+    await auditPaidNotRegistered(order, check.amount, 'register_failed', String(e?.message ?? e).slice(0, 200)).catch(() => {})
+    return { ok: false, kind: 'failed' }
+  }
 }
 
 /** The sale already existed (another request won the race): make the order say so. */

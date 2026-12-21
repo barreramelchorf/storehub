@@ -39,12 +39,23 @@ ya pagada se registra sin revisar stock (el cobro es final; el stock puede queda
    Mercado Pago. Pagada: se registra (`point_reconciled`; si falla `point_paid_not_registered`). Cancelada/vencida: se
    cierra y suelta los premios. Sin id de MP: `failed` + `point_charge_unconfirmed`. A las 24 h sin resolver: `expired`.
 
+## "Registrar venta" desde Notificaciones (pestaña "Cobros anormales")
+Un aviso `point_paid_not_registered` cuya orden tiene carrito congelado (`point_orders`, aún sin registrar) muestra el botón
+«Registrar venta»: `POST /api/admin/notifications/:id/register-sale` (`users.manage`, POS, solo filas de la propia tienda).
+Usa `registerFrozenPointOrder`, la MISMA función que `register-sale` del navegador (consulta a Mercado Pago, `registerPointOrder`,
+índice único), así que doble clic, otra pestaña o el worker dan una sola venta. La venta queda a nombre de la cajera
+(`sale_user_id`); la auditoría `point_registered_by_admin` (entidad: la venta, usuario: el administrador) se escribe en la
+misma transacción, solo por quien creó la venta. Mercado Pago sin pago confirmado (cancelado, en proceso, no encontrado): no se
+registra nada y se responde en español. Al registrar, el aviso se marca como visto. Sin carrito congelado (flujo con la bandera
+apagada, o carrito inválido): no hay botón; el aviso lista los productos (nombres leídos de la tienda por los ids de la
+auditoría; «(producto ya no existe)» si falta) para venderlos desde el Punto de Venta.
+
 ## Con la bandera APAGADA
 Todo igual que antes (monto del navegador + protecciones de L06). Una pantalla nueva recibe 409 `POINT_RELOAD_REQUIRED`.
 Una orden congelada antes de apagar se sigue registrando (camino de vuelta). Encender: con el POS sin cobros en curso.
 
 ## Eventos de auditoría
-Nuevos: `point_reconciled`, `point_tip_unusual`, `point_charge_unconfirmed`. Existentes con `source: 'server_order'` o
+Nuevos: `point_reconciled`, `point_tip_unusual`, `point_charge_unconfirmed`, `point_registered_by_admin` (informativo, no es aviso). Existentes con `source: 'server_order'` o
 `reason: 'cart_without_server_order' | 'register_failed' | 'reconcile_failed'`: `point_paid_not_registered`, `point_underpaid`,
 `manual_discount`, `campaign_applied`.
 

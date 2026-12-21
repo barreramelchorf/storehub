@@ -1,8 +1,9 @@
 import type { FastifyInstance } from 'fastify'
-import { db, auditLog, sales, users, notificationSeen } from '@storehub/db'
+import { db, auditLog, sales, users, notificationSeen, products, pointOrders } from '@storehub/db'
 import { and, eq, gte, lt, inArray, isNull, isNotNull, desc, sql, type SQL } from 'drizzle-orm'
 import { authenticate } from '../middleware/auth.js'
 import { requirePermission } from '../middleware/permissions.js'
+import { findPointOrder, registerFrozenPointOrder } from '../lib/point-server-order.js'
 
 /**
  * "Notificaciones" (admin panel). Two groups built from audit rows that other routes already write; the third group
@@ -78,15 +79,29 @@ function rangeConditions(from: Date | null, to: Date | null): SQL[] {
 
 interface SaleBrief { id: string; total: number; tip: number; discount: number; createdAt: Date }
 
+/** What the list knows about a "paid and not registered" row besides its payload (see the list route). */
+export interface PaidNotRegisteredContext {
+  /** The server froze this order's cart and it is still unregistered: the panel offers "Registrar venta". */
+  canRegister?: boolean
+  /** "2 × Latte, 1 × Galleta", from the audit payload (product names read from the database). Null when the row has no lines. */
+  products?: string | null
+}
+
 /** The plain-Spanish line of an alert row. Reads only what routes/point.ts writes; anything missing degrades to a shorter line. */
-export function alertText(eventType: string, p: Record<string, unknown>, sale: SaleBrief | null): { text: string; severity: 'high' | 'normal' } {
+export function alertText(eventType: string, p: Record<string, unknown>, sale: SaleBrief | null, ctx: PaidNotRegisteredContext = {}): { text: string; severity: 'high' | 'normal' } {
   const ofSale = sale ? `Venta de ${money(sale.total)}` : 'Venta'
   switch (eventType) {
     case 'point_paid_not_registered': {
       const paid = num(p.paidAmount)
+      const charged = paid !== null ? `Se cobró ${money(paid)} en la terminal` : 'Se cobró en la terminal'
+      // Registered since (by the screen, the worker or an administrator): nothing left to do.
+      if (sale) return { severity: 'normal', text: `${charged} y la venta no se registró sola. Ya quedó registrada.` }
+      if (ctx.canRegister) return { severity: 'high', text: `${charged} y la venta no quedó registrada. El cliente ya pagó: toca «Registrar venta» para registrarla.` }
+      // No frozen cart: whatever the screen sent could not be trusted, so there is nothing to register from. Say what to sell.
+      const head = paid !== null ? `Cobro de ${money(paid)} sin venta registrada.` : 'Cobro sin venta registrada.'
       return {
         severity: 'high',
-        text: `Se cobró${paid !== null ? ` ${money(paid)}` : ''} en la terminal y la venta no quedó registrada. El cliente ya pagó: regístrala a mano.`,
+        text: ctx.products ? `${head} Regístrala desde el Punto de Venta con estos productos: ${ctx.products}.` : `${head} Regístrala desde el Punto de Venta; no tenemos el detalle de los productos.`,
       }
     }
     case 'point_register_rejected':
@@ -147,6 +162,30 @@ export function discountPercent(p: Record<string, unknown>, applied: number, sal
   return Math.min(100, Math.round((applied / before) * 1000) / 10)
 }
 
+const MAX_LINES = 50
+type Line = { productId?: unknown; name?: unknown; quantity?: unknown }
+const linesOf = (p: Record<string, unknown>): Line[] =>
+  (Array.isArray(p.lines) ? p.lines : []).filter((l): l is Line => !!l && typeof l === 'object').slice(0, MAX_LINES)
+
+/** "2 × Latte, 1 × Galleta" from the lines of an audit payload: the name stored with it, else the product's current name in THIS store. */
+export function describeLines(p: Record<string, unknown>, nameById: Map<string, string>): string | null {
+  const parts = linesOf(p).map((l) => {
+    const stored = typeof l.name === 'string' ? l.name.trim().slice(0, 80) : ''
+    const name = stored || (typeof l.productId === 'string' ? nameById.get(l.productId) : undefined) || '(producto ya no existe)'
+    const qty = num(l.quantity)
+    return qty !== null && qty > 0 && Number.isInteger(qty) ? `${qty} × ${name}` : name
+  })
+  return parts.length ? parts.join(', ') : null
+}
+
+const NOT_PAID_MESSAGES: Record<string, string> = {
+  rejected: 'Mercado Pago informa que este cobro se canceló o no se completó. No se registró ninguna venta.',
+  pending: 'Mercado Pago todavía está procesando este cobro. Espera unos segundos y vuelve a intentarlo.',
+  unavailable: 'No pudimos consultar Mercado Pago. Espera unos segundos y vuelve a intentarlo.',
+  not_found: 'Mercado Pago no encontró este cobro, así que no se registró ninguna venta. Revísalo en la terminal.',
+  amount_mismatch: 'Mercado Pago no reporta el monto completo de este cobro, así que no se registró ninguna venta.',
+}
+
 export async function notificationRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authenticate)
   const guard = { preHandler: requirePermission('users.manage') }
@@ -201,6 +240,27 @@ export async function notificationRoutes(app: FastifyInstance) {
     const saleById = new Map<string, SaleBrief>(saleRows.map((s) => [s.id, { id: s.id, total: Number(s.total), tip: Number(s.tip), discount: Number(s.discount), createdAt: s.createdAt }]))
 
     const payloadOf = (r: { payload: unknown }) => (r.payload && typeof r.payload === 'object' ? r.payload as Record<string, unknown> : {})
+
+    // "Paid and not registered" rows: is there a frozen cart to register (button), a sale registered since (link), or only the
+    // audit lines (text with the products to sell by hand)? Three tenant-filtered queries for the whole page.
+    const pnr = group === 'alerts' ? rows.filter((r) => r.eventType === 'point_paid_not_registered' && r.entityType === 'point_order') : []
+    const orderIds = [...new Set(pnr.map((r) => r.entityId))]
+    const frozenRows = orderIds.length
+      ? await db.select({ mpOrderId: pointOrders.mpOrderId, status: pointOrders.status }).from(pointOrders)
+        .where(and(eq(pointOrders.tenantId, tenantId), inArray(pointOrders.mpOrderId, orderIds)))
+      : []
+    const frozenStatus = new Map(frozenRows.map((f) => [f.mpOrderId as string, f.status]))
+    const orderSaleRows = orderIds.length
+      ? await db.select({ id: sales.id, total: sales.total, tip: sales.tip, discount: sales.discount, createdAt: sales.createdAt, pointOrderId: sales.pointOrderId }).from(sales)
+        .where(and(eq(sales.tenantId, tenantId), inArray(sales.pointOrderId, orderIds)))
+      : []
+    const saleOfOrder = new Map<string, SaleBrief>(orderSaleRows.map((s) => [s.pointOrderId as string, { id: s.id, total: Number(s.total), tip: Number(s.tip), discount: Number(s.discount), createdAt: s.createdAt }]))
+    const lineIds = new Set<string>()
+    for (const r of pnr) for (const l of linesOf(payloadOf(r))) if (typeof l.productId === 'string' && UUID_RE.test(l.productId)) lineIds.add(l.productId)
+    const productRows = lineIds.size
+      ? await db.select({ id: products.id, name: products.name }).from(products).where(and(eq(products.tenantId, tenantId), inArray(products.id, [...lineIds])))
+      : []
+    const productName = new Map(productRows.map((x) => [x.id, x.name]))
     const personIds = new Set<string>()
     for (const r of rows) {
       const by = group === 'discounts' ? payloadOf(r).appliedBy : null
@@ -215,12 +275,15 @@ export async function notificationRoutes(app: FastifyInstance) {
 
     const items = rows.map((r) => {
       const p = payloadOf(r)
-      const sale = r.entityType === 'sale' ? saleById.get(r.entityId) ?? null : null
+      const isPnr = r.eventType === 'point_paid_not_registered' && r.entityType === 'point_order'
+      const sale = r.entityType === 'sale' ? saleById.get(r.entityId) ?? null : isPnr ? saleOfOrder.get(r.entityId) ?? null : null
       const saleOut = sale ? { id: sale.id, total: sale.total, createdAt: sale.createdAt } : null
       const base = { id: r.id, createdAt: r.createdAt, seen: !!r.seenAt, sale: saleOut }
       if (group === 'alerts') {
-        const { text, severity } = alertText(r.eventType, p, sale)
-        return { ...base, eventType: r.eventType, severity, text, who: nameOf.get(r.userId) ?? null }
+        const status = isPnr ? frozenStatus.get(r.entityId) : undefined
+        const canRegister = isPnr && !sale && status !== undefined && status !== 'registered'
+        const { text, severity } = alertText(r.eventType, p, sale, isPnr ? { canRegister, products: describeLines(p, productName) } : {})
+        return { ...base, eventType: r.eventType, severity, text, who: nameOf.get(r.userId) ?? null, ...(isPnr ? { canRegister } : {}) }
       }
       const applied = num(p.applied) ?? 0
       const byId = typeof p.appliedBy === 'string' && UUID_RE.test(p.appliedBy) ? p.appliedBy : r.userId
@@ -262,5 +325,32 @@ export async function notificationRoutes(app: FastifyInstance) {
         .where(and(groupCondition(group, tenantId), ...rangeConditions(isoDate(body.from), isoDate(body.to)))))
       .onConflictDoNothing().returning({ id: notificationSeen.auditId })
     return { marked: marked.length }
+  })
+
+  // "Registrar venta" on a Point charge that was paid and never registered. Only for a cart the server froze at charge time
+  // (point_orders): it goes through registerFrozenPointOrder, the same function as register-sale, so there is one sale per
+  // order however many times it is pressed or whenever the worker runs (unique index on sales.point_order_id). The sale
+  // stays in the cashier's name; the administrator is written to the audit log. The notification is marked as seen.
+  app.post('/api/admin/notifications/:id/register-sale', guard, async (request, reply) => {
+    const { id } = request.params as { id: string }
+    if (!UUID_RE.test(id)) return reply.code(400).send({ error: 'No pudimos identificar este aviso. Recarga la página e inténtalo de nuevo.' })
+    const tenantId = request.tenant.id
+    const row = await db.query.auditLog.findFirst({
+      where: (a, { and, eq }) => and(eq(a.id, id), eq(a.tenantId, tenantId), eq(a.eventType, 'point_paid_not_registered'), eq(a.entityType, 'point_order')),
+    })
+    if (!row) return reply.code(404).send({ error: 'No encontramos este aviso.' })
+    const frozen = await findPointOrder(tenantId, row.entityId)
+    if (!frozen) return reply.code(409).send({ error: 'Este cobro no se puede registrar desde aquí. Regístralo desde el Punto de Venta con los productos que dice el aviso.' })
+
+    const done = await registerFrozenPointOrder({ order: frozen, tenantConfig: request.tenant.config, via: 'admin', registeredBy: request.user.id, log: request.log })
+    if (!done.ok) {
+      if (done.kind === 'registered_without_sale') return reply.code(409).send({ error: 'Esta venta ya se registró y después se eliminó. No se registra otra vez.' })
+      if (done.kind === 'not_paid') return reply.code(done.reason === 'unavailable' ? 502 : done.reason === 'pending' ? 409 : 400).send({ error: NOT_PAID_MESSAGES[done.reason] ?? NOT_PAID_MESSAGES.not_found })
+      return reply.code(502).send({ error: 'No pudimos registrar la venta. El cobro sí se hizo: inténtalo de nuevo en unos segundos.' })
+    }
+    await db.insert(notificationSeen)
+      .values({ auditId: row.id, tenantId, seenBy: request.user.id })
+      .onConflictDoNothing()
+    return { ok: true, saleId: done.saleId, ...(done.duplicate ? { duplicate: true } : {}) }
   })
 }

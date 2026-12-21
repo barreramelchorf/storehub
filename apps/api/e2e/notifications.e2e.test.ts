@@ -103,7 +103,7 @@ describe('permisos y producto', () => {
   })
 })
 
-describe('cobros de Point con algo raro', () => {
+describe('cobros anormales de Point', () => {
   let ignoredSaleId = ''
   let paidNotRegisteredId = ''
 
@@ -127,15 +127,23 @@ describe('cobros de Point con algo raro', () => {
     expect((await summary()).alerts).toBe(before.alerts + 2)
   })
 
-  it('un cobro pagado y no registrado aparece como importante, sin venta', async () => {
-    const { a } = world()
+  it('un cobro pagado y no registrado, sin carrito congelado: importante, sin venta y con los productos que hay que vender a mano', async () => {
+    const { a, b } = world()
     const orderId = `ORD${tag.toUpperCase()}PNR`
+    const [plain] = await sql`select name from products where id = ${a.plainProductId}`
+    const lines = [{ productId: a.plainProductId, quantity: '2' }, { productId: randomUUID(), quantity: '1' }, { productId: b.plainProductId, quantity: '3' }]
     const [row] = await sql`insert into audit_log (tenant_id, user_id, event_type, entity_type, entity_id, payload)
-      values (${a.id}, ${a.cashierId}, 'point_paid_not_registered', 'point_order', ${orderId}, ${sql.json({ orderId, reason: 'invalid_quantities', paidAmount: 123.5 })}) returning id`
+      values (${a.id}, ${a.cashierId}, 'point_paid_not_registered', 'point_order', ${orderId}, ${sql.json({ orderId, reason: 'invalid_quantities', paidAmount: 123.5, lines })}) returning id`
     paidNotRegisteredId = row.id
     const item = (await list('alerts')).body.items.find((i: any) => i.id === paidNotRegisteredId)
-    expect(item).toMatchObject({ severity: 'high', sale: null, seen: false })
-    expect(item.text).toBe('Se cobró $123.50 en la terminal y la venta no quedó registrada. El cliente ya pagó: regístrala a mano.')
+    expect(item).toMatchObject({ severity: 'high', sale: null, seen: false, canRegister: false })
+    // Los nombres salen de la base de ESTA tienda: un producto que no existe, o que es de otra tienda, no se nombra.
+    expect(item.text).toBe(`Cobro de $123.50 sin venta registrada. Regístrala desde el Punto de Venta con estos productos: 2 × ${plain.name}, 1 × (producto ya no existe), 3 × (producto ya no existe).`)
+    // Sin carrito congelado no hay nada confiable que registrar: el botón no existe y la ruta lo rechaza.
+    const before = Number((await sql`select count(*)::int as n from sales where tenant_id = ${a.id}`)[0].n)
+    const r = await admin().post(`/api/admin/notifications/${paidNotRegisteredId}/register-sale`)
+    expect(r.status).toBe(409)
+    expect(Number((await sql`select count(*)::int as n from sales where tenant_id = ${a.id}`)[0].n)).toBe(before)
   })
 
   it('un registro rechazado por orden inventada queda como aviso', async () => {
@@ -359,6 +367,152 @@ describe('avisos nuevos de Point', () => {
     // Se pueden marcar como vistos como cualquier otro aviso.
     expect((await admin().post('/api/admin/notifications/seen', { ids })).body.marked).toBe(3)
     expect((await summary()).alerts).toBe(before)
+  })
+})
+
+describe('Registrar venta desde Notificaciones', () => {
+  const FLAG = 'point_server_order'
+  const registerPath = (id: string) => `/api/admin/notifications/${id}/register-sale`
+  const salesOfOrder = async (mpOrderId: string) => (await sql`select id, user_id, total from sales where tenant_id = ${world().a.id} and point_order_id = ${mpOrderId}`)
+  const adminRows = async (mpOrderId: string) => (await sql`select user_id, entity_id, payload from audit_log where tenant_id = ${world().a.id} and event_type = 'point_registered_by_admin' and payload->>'orderId' = ${mpOrderId}`)
+  const stockOf = async () => Number((await sql`select stock from products where id = ${world().a.plainProductId}`)[0].stock)
+
+  async function setFlag(on: boolean) {
+    const { a } = world()
+    await sql`insert into feature_flags (tenant_id, flag, enabled, updated_by, note) values (${a.id}, ${FLAG}, ${on}, 'e2e', 'e2e')
+      on conflict (tenant_id, flag) do update set enabled = excluded.enabled, updated_at = now()`
+    for (let i = 0; i < 60; i++) {
+      if ((await admin().get('/api/admin/point/mock-status')).body?.serverOrder === on) return
+      await new Promise((r) => setTimeout(r, 250))
+    }
+    throw new Error(`the API never reported ${FLAG}=${on}`)
+  }
+  /** A charge frozen by the server, paid at the terminal and never registered, with the audit row the worker/browser leave. */
+  async function paidNotRegistered(outcome: 'paid' | 'canceled' | 'open' = 'paid') {
+    const { a } = world()
+    const c = await cashier().post('/api/admin/point/charge', { items: [{ productId: a.plainProductId, quantity: 2 }], clientRequestId: randomUUID() })
+    expect(c.status, JSON.stringify(c.body)).toBe(200)
+    const orderId = c.body.orderId as string
+    if (outcome !== 'open') expect((await cashier().post(`/api/admin/point/mock-resolve/${orderId}`, { outcome })).status).toBe(200)
+    const [row] = await sql`insert into audit_log (tenant_id, user_id, event_type, entity_type, entity_id, payload)
+      values (${a.id}, ${a.cashierId}, 'point_paid_not_registered', 'point_order', ${orderId},
+        ${sql.json({ orderId, reason: 'register_failed', paidAmount: Number(c.body.total), total: Number(c.body.total), lines: [{ name: 'Galleta E2E', quantity: 2 }], source: 'server_order' })}) returning id`
+    return { orderId, auditId: row.id as string, total: Number(c.body.total) }
+  }
+  const itemOf = async (auditId: string) => (await list('alerts', '&state=all&pageSize=50')).body.items.find((i: any) => i.id === auditId)
+
+  beforeAll(async () => { await setFlag(true) })
+  afterAll(async () => {
+    const { a, b } = world()
+    await sql`delete from feature_flags where tenant_id in (${a.id}, ${b.id})`
+    await sql`update point_orders set sale_id = null where tenant_id = ${a.id}`
+    await sql`delete from point_orders where tenant_id = ${a.id}`
+  })
+
+  it('con carrito congelado el aviso ofrece registrar; el cajero recibe 403 y no se crea ninguna venta', async () => {
+    const n = await paidNotRegistered()
+    const item = await itemOf(n.auditId)
+    expect(item).toMatchObject({ canRegister: true, severity: 'high', sale: null, seen: false })
+    expect(item.text).toContain('«Registrar venta»')
+    const before = (await salesOfOrder(n.orderId)).length
+    expect((await cashier().post(registerPath(n.auditId))).status).toBe(403)
+    expect((await call('POST', registerPath(n.auditId), { slug: world().a.slug })).status).toBe(401)
+    expect((await salesOfOrder(n.orderId)).length).toBe(before)
+    expect((await itemOf(n.auditId)).seen).toBe(false)
+    expect((await admin().post(registerPath(n.auditId))).status).toBe(200) // leaves nothing paid and open for the worker of later tests
+  })
+
+  it('"Registrar venta": una sola venta a nombre de la cajera, con el administrador en la auditoría, el aviso visto y la venta enlazada', async () => {
+    const n = await paidNotRegistered()
+    const stock = await stockOf()
+    const unseen = (await summary()).alerts
+    const r = await admin().post(registerPath(n.auditId))
+    expect(r.status, JSON.stringify(r.body)).toBe(200)
+    expect(r.body.ok).toBe(true)
+    const sold = await salesOfOrder(n.orderId)
+    expect(sold).toHaveLength(1)
+    expect(sold[0].id).toBe(r.body.saleId)
+    expect(sold[0].user_id).toBe(world().a.cashierId)
+    expect(Number(sold[0].total)).toBe(n.total)
+    expect(await stockOf()).toBe(stock - 2)
+    const audit = await adminRows(n.orderId)
+    expect(audit).toHaveLength(1)
+    expect(audit[0]).toMatchObject({ user_id: world().a.adminId, entity_id: r.body.saleId })
+    expect(audit[0].payload).toMatchObject({ registeredBy: world().a.adminId, cashierId: world().a.cashierId })
+    const [order] = await sql`select status, registered_via, sale_id from point_orders where mp_order_id = ${n.orderId}`
+    expect([order.status, order.registered_via, order.sale_id]).toEqual(['registered', 'admin', r.body.saleId])
+    const item = await itemOf(n.auditId)
+    expect(item).toMatchObject({ seen: true, canRegister: false, sale: { id: r.body.saleId } })
+    expect(item.text).toContain('Ya quedó registrada.')
+    expect((await summary()).alerts).toBe(unseen - 1)
+    // Otra vez (la pantalla quedó abierta): la misma venta, sin otra fila de auditoría ni otro descuento de stock.
+    const again = await admin().post(registerPath(n.auditId))
+    expect(again.status).toBe(200)
+    expect(again.body).toMatchObject({ saleId: r.body.saleId, duplicate: true })
+    expect(await adminRows(n.orderId)).toHaveLength(1)
+    expect(await stockOf()).toBe(stock - 2)
+  })
+
+  it('doble clic, otra pestaña y el worker al mismo tiempo: una sola venta', async () => {
+    const n = await paidNotRegistered()
+    const stock = await stockOf()
+    const results = await Promise.all([
+      admin().post(registerPath(n.auditId)), admin().post(registerPath(n.auditId)), admin().post(registerPath(n.auditId)),
+      cashier().post('/api/admin/point/mock-reconcile', { graceMinutes: 0 }),
+      cashier().post('/api/admin/point/register-sale', { orderId: n.orderId }),
+    ])
+    for (const r of results) expect(r.status, JSON.stringify(r.body)).toBe(200)
+    expect(await salesOfOrder(n.orderId)).toHaveLength(1)
+    expect(await stockOf()).toBe(stock - 2)
+    expect((await adminRows(n.orderId)).length).toBeLessThanOrEqual(1) // quien ganó la carrera (administrador, pantalla o worker) deja su huella; los demás no
+    const ids = new Set(results.slice(0, 3).map((r) => r.body.saleId))
+    expect(ids.size).toBe(1)
+  })
+
+  it('Mercado Pago no lo marca como pagado (en proceso o cancelado): no se registra nada y se explica en español', async () => {
+    const { a } = world()
+    const open = await paidNotRegistered('open')
+    const r1 = await admin().post(registerPath(open.auditId))
+    expect(r1.status).toBe(409)
+    expect(r1.body.error).toContain('todavía está procesando')
+    const canceled = await paidNotRegistered('canceled')
+    const r2 = await admin().post(registerPath(canceled.auditId))
+    expect(r2.status).toBe(400)
+    expect(r2.body.error).toBe('Mercado Pago informa que este cobro se canceló o no se completó. No se registró ninguna venta.')
+    for (const n of [open, canceled]) {
+      expect(await salesOfOrder(n.orderId)).toHaveLength(0)
+      expect(await adminRows(n.orderId)).toHaveLength(0)
+      expect((await itemOf(n.auditId)).seen).toBe(false)
+    }
+    void a
+  })
+
+  it('otra tienda no puede registrar el aviso de esta, ni al revés; un aviso de otro tipo tampoco', async () => {
+    const { a, b } = world()
+    const n = await paidNotRegistered()
+    const r = await as(b).post(registerPath(n.auditId))
+    expect(r.status).toBe(404)
+    expect(await salesOfOrder(n.orderId)).toHaveLength(0)
+    expect((await itemOf(n.auditId)).seen).toBe(false)
+    const [bRow] = await sql`insert into audit_log (tenant_id, user_id, event_type, entity_type, entity_id, payload)
+      values (${b.id}, ${b.cashierId}, 'point_paid_not_registered', 'point_order', ${'ORDB2' + tag}, ${sql.json({ paidAmount: 5 })}) returning id`
+    expect((await admin().post(registerPath(bRow.id))).status).toBe(404)
+    const [other] = await sql`insert into audit_log (tenant_id, user_id, event_type, entity_type, entity_id, payload)
+      values (${a.id}, ${a.cashierId}, 'point_tip_unusual', 'point_order', ${n.orderId}, ${sql.json({ tip: 9 })}) returning id`
+    expect((await admin().post(registerPath(other.id))).status).toBe(404)
+    expect((await admin().post(registerPath('no-es-uuid'))).status).toBe(400)
+    expect((await admin().post(registerPath(randomUUID()))).status).toBe(404)
+    expect(await salesOfOrder(n.orderId)).toHaveLength(0)
+  })
+
+  it('si el cobro de otra tienda tiene el mismo id de orden, no se toca: el carrito congelado se busca solo en esta tienda', async () => {
+    const { b } = world()
+    const n = await paidNotRegistered()
+    const [bRow] = await sql`insert into audit_log (tenant_id, user_id, event_type, entity_type, entity_id, payload)
+      values (${b.id}, ${b.cashierId}, 'point_paid_not_registered', 'point_order', ${n.orderId}, ${sql.json({ paidAmount: 5 })}) returning id`
+    const r = await as(b).post(registerPath(bRow.id))
+    expect(r.status).toBe(409) // la tienda B no tiene carrito congelado con ese id
+    expect(await salesOfOrder(n.orderId)).toHaveLength(0)
   })
 })
 

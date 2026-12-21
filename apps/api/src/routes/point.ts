@@ -13,7 +13,7 @@ import { parseSaleCards, applyRewardUnits, verifyScanReceipt } from '../lib/loya
 import { linkSaleCards, claimPrizeProof } from '../lib/loyalty/pos.js'
 import { stepTimer, warnIfSlowSteps } from '../lib/slow-log.js'
 import {
-  pointServerOrderOn, startPointCharge, findPointOrder, closePointOrder, registerPointOrder, reconcilePointOrders, auditPaidNotRegistered,
+  pointServerOrderOn, startPointCharge, findPointOrder, closePointOrder, registerPointOrder, registerFrozenPointOrder, reconcilePointOrders, auditPaidNotRegistered,
   POINT_RELOAD_ERROR, POINT_RELOAD_CODE, POINT_PAID_NOT_REGISTERED_ERROR,
 } from '../lib/point-server-order.js'
 
@@ -304,28 +304,16 @@ export async function pointRoutes(app: FastifyInstance) {
     // still registered (the charge is final) and one it did not collect never is.
     const frozen = await findPointOrder(request.tenant.id, orderId)
     if (frozen) {
-      if (frozen.status === 'registered') {
-        if (frozen.saleId) return { ok: true, saleId: frozen.saleId, duplicate: true }
-        return reply.code(409).send({ error: 'Esta venta ya se registró.' }) // its sale was removed since: never registered a second time
-      }
-      const cfg = request.tenant.config as any
-      const check = await verifyPointOrder({ orderId, accessToken: cfg?.payments?.pointAccessToken, terminalId: cfg?.payments?.pointTerminalId, expectedTotal: 0 })
-      timer.mark('verificar con Mercado Pago')
-      if (!check.ok) {
-        if (check.reason === 'rejected') await closePointOrder(frozen, 'canceled')
-        else if (check.reason !== 'pending') request.log.warn({ orderId, reason: check.reason }, '[point] register-sale (server order) rejected by order verification')
-        return replyForFailedVerification(reply, check.reason)
-      }
-      try {
-        const done = await registerPointOrder({ order: frozen, paid: check.amount, via: 'browser', tenantConfig: cfg, log: request.log })
-        timer.mark('guardar')
+      const done = await registerFrozenPointOrder({
+        order: frozen, tenantConfig: request.tenant.config, via: 'browser', log: request.log, onStep: (name) => timer.mark(name),
+      })
+      if (done.ok) {
         warnIfSlowSteps(request.log, 'ventas: registro de Point lento', { saleId: done.saleId, orderId }, timer)
         return { ok: true, saleId: done.saleId, ...(done.duplicate ? { duplicate: true } : {}), ...(done.loyalty ? { loyalty: done.loyalty } : {}) }
-      } catch (e: any) {
-        request.log.error({ orderId, error: e?.message }, '[point] PAID server order could not be registered; the worker will retry (audit row point_paid_not_registered if it cannot)')
-        await auditPaidNotRegistered(frozen, check.amount, 'register_failed', String(e?.message ?? e).slice(0, 200)).catch(() => {})
-        return reply.code(502).send({ error: POINT_PAID_NOT_REGISTERED_ERROR })
       }
+      if (done.kind === 'registered_without_sale') return reply.code(409).send({ error: 'Esta venta ya se registró.' })
+      if (done.kind === 'not_paid') return replyForFailedVerification(reply, done.reason)
+      return reply.code(502).send({ error: POINT_PAID_NOT_REGISTERED_ERROR })
     }
     if (await pointServerOrderOn(request.tenant.id, request.tenant.config)) {
       // The store runs the new flow and this order has no frozen cart: a browser-sent cart is never trusted here, or the

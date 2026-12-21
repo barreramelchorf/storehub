@@ -3,6 +3,10 @@
 //  - the three tabs are fully visible at 360, 390 and 1280 px (no sideways scroll, "Por aprobar" included);
 //  - the bell and the menu badge = pending approvals + unseen Point alerts; cashier discounts do NOT add to them;
 //  - the cashier is shown by name (username), never by email;
+//  - the tab is called "Cobros anormales";
+//  - "Registrar venta" on a charge the terminal collected and nobody registered (frozen server-side order): one click
+//    registers it once (also a double click), the row shows "Ver venta" and the bell goes down (390 and 1280 px);
+//    a charge with no frozen order shows the products to sell by hand and no button;
 //  - the other pages that use <Tabs> (Inventario, Analytics, Lealtad, Caja) still show their tabs at 360/390/1280 px.
 // The store it creates has data in every tab. KEEP_STORE=1 keeps it (for a demo on localhost); otherwise it is deleted.
 //
@@ -56,6 +60,7 @@ const cashierEmail = `lucia@${slug}.invalid`
 const results = []
 let page = null
 let browser, proxy, tenantId = ''
+let lucia = '', luciaId = '', cafe = null, galleta = null
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 async function api(method, path, { token, body, platform } = {}) {
@@ -80,6 +85,16 @@ async function step(name, fn) {
 const assert = (cond, msg) => { if (!cond) throw new Error(msg) }
 const ok = (r, what) => { assert(r.status >= 200 && r.status < 300, `${what}: ${r.status} ${JSON.stringify(r.body).slice(0, 200)}`); return r.body }
 
+/** A charge the terminal collected whose sale was never registered, with the audit row the server leaves (its real trigger, a database failure, cannot be forced here). */
+async function seedPaidNotRegistered() {
+  const c = ok(await api('POST', '/api/admin/point/charge', { token: lucia, body: { items: [{ productId: cafe.id, quantity: 1 }, { productId: galleta.id, quantity: 2 }], clientRequestId: crypto.randomUUID() } }), 'cobro Point')
+  ok(await api('POST', `/api/admin/point/mock-resolve/${c.orderId}`, { token: lucia, body: { outcome: 'paid' } }), 'pago simulado')
+  const payload = JSON.stringify({ orderId: c.orderId, reason: 'register_failed', paidAmount: c.total, total: c.total, lines: [{ name: 'Café', quantity: 1 }, { name: 'Galleta', quantity: 2 }], source: 'server_order' })
+  psql(`insert into audit_log (tenant_id, user_id, event_type, entity_type, entity_id, payload)
+    values ('${tenantId}', '${luciaId}', 'point_paid_not_registered', 'point_order', '${c.orderId}', '${payload}'::jsonb)`)
+  return c.orderId
+}
+
 async function seed() {
   const t = ok(await api('POST', '/api/platform/tenants', { platform: true, body: { name: 'Demo Notificaciones', slug, adminEmail, adminPassword: PASSWORD, products: ['pos', 'loyalty'] } }), 'crear tienda')
   tenantId = t.tenant.id
@@ -88,13 +103,13 @@ async function seed() {
   psql(`update users set must_change_password = false where tenant_id = '${tenantId}'`)
   const admin = (await api('POST', '/api/auth/login', { body: { email: adminEmail, password: PASSWORD } })).body.accessToken
   const cat = ok(await api('POST', '/api/admin/categories', { token: admin, body: { name: 'Bebidas' } }), 'categoría')
-  const cafe = ok(await api('POST', '/api/admin/products', { token: admin, body: { categoryId: cat.id, name: 'Café', price: 70, stock: 200 } }), 'producto')
-  const galleta = ok(await api('POST', '/api/admin/products', { token: admin, body: { categoryId: cat.id, name: 'Galleta', price: 40, stock: 200 } }), 'producto')
+  cafe = ok(await api('POST', '/api/admin/products', { token: admin, body: { categoryId: cat.id, name: 'Café', price: 70, stock: 200 } }), 'producto')
+  galleta = ok(await api('POST', '/api/admin/products', { token: admin, body: { categoryId: cat.id, name: 'Galleta', price: 40, stock: 200 } }), 'producto')
   const roleId = psql(`select id from roles where tenant_id='${tenantId}' and name='cajero'`)
   assert(roleId, 'no hay rol cajero')
   ok(await api('POST', '/api/admin/users', { token: admin, body: { email: cashierEmail, password: PASSWORD, roleId } }), 'crear cajera')
   psql(`update users set must_change_password = false, username = 'Lucía' where email = '${cashierEmail}'`)
-  const lucia = (await api('POST', '/api/auth/login', { body: { email: cashierEmail, password: PASSWORD } })).body.accessToken
+  lucia = (await api('POST', '/api/auth/login', { body: { email: cashierEmail, password: PASSWORD } })).body.accessToken
   assert(lucia, 'login de Lucía')
 
   // The internal flag, switched like the developers do (the API caches it for 5 s).
@@ -123,13 +138,18 @@ async function seed() {
   ok(await api('POST', '/api/admin/point/register-sale', { token: lucia, body: { orderId: await charge([{ productId: cafe.id, quantity: 1 }], 30) } }), 'registrar cobro de menos')
   // The screen never registered it (reconciled by the worker) and a charge Mercado Pago never confirmed.
   await charge([{ productId: galleta.id, quantity: 2 }])
-  const luciaId = psql(`select id from users where email='${cashierEmail}'`)
+  luciaId = psql(`select id from users where email='${cashierEmail}'`)
   psql(`insert into point_orders (id, tenant_id, user_id, sale_user_id, status, items, items_total, total, audit, created_at)
     values (gen_random_uuid(), '${tenantId}', '${luciaId}', '${luciaId}', 'creating', '[]'::jsonb, 85, 85, '{"lines":[{"name":"Café","quantity":1}]}'::jsonb, now() - interval '20 minutes')`)
   ok(await api('POST', '/api/admin/point/mock-reconcile', { token: lucia, body: { graceMinutes: 0 } }), 'reconciliar')
-  // Paid and not registered (its real trigger is covered by the e2e suite).
+  // Paid and not registered, WITHOUT a frozen order (flag-off flow: the cart was invalid): shows the products to sell by hand.
   psql(`insert into audit_log (tenant_id, user_id, event_type, entity_type, entity_id, payload)
-    values ('${tenantId}', '${luciaId}', 'point_paid_not_registered', 'point_order', 'DEMO-ORDEN-1', '{"orderId":"DEMO-ORDEN-1","reason":"register_failed","paidAmount":123.5}'::jsonb)`)
+    values ('${tenantId}', '${luciaId}', 'point_paid_not_registered', 'point_order', 'DEMO-ORDEN-1',
+      '{"orderId":"DEMO-ORDEN-1","reason":"invalid_quantities","paidAmount":180,"lines":[{"productId":"${cafe.id}","quantity":"2"},{"productId":"${galleta.id}","quantity":"1"}]}'::jsonb)`)
+  // Paid and not registered WITH a frozen order (server-order flow): two for the browser pass; a third one is added at the end for the demo.
+  // Seeded after the reconcile above, which would register them.
+  await seedPaidNotRegistered()
+  await seedPaidNotRegistered()
   // Cash sessions on again at the end: the seed sells without opening a cash session and Caja needs the module to show its tabs.
   psql(`update tenants set config = jsonb_set(coalesce(config, '{}'), '{modules,cashSessions}', 'true'::jsonb, true) where id = '${tenantId}'`)
   return admin
@@ -171,7 +191,7 @@ try {
   const approvals = (await api('GET', '/api/admin/sales?status=pending_approval', { token: adminToken })).body.items.length
     + (await api('GET', '/api/admin/sales?status=pending_delete', { token: adminToken })).body.items.length
   console.log(`\nTienda ${slug}: avisos ${summary.alerts}, descuentos ${summary.discounts}, por aprobar ${approvals}`)
-  assert(summary.alerts === 5 && summary.discounts === 3 && approvals === 2, `datos de la demo inesperados: ${JSON.stringify(summary)} / ${approvals}`)
+  assert(summary.alerts === 7 && summary.discounts === 3 && approvals === 2, `datos de la demo inesperados: ${JSON.stringify(summary)} / ${approvals}`)
 
   browser = await puppeteer.launch({ executablePath: CHROME, headless: 'new', args: ['--no-sandbox'] })
   page = await browser.newPage()
@@ -196,16 +216,21 @@ try {
     })
     await step(`campana y contador del menú = por aprobar + avisos de Point (${width} px)`, async () => {
       const expected = approvals + summary.alerts
-      assert(expected === 7, `esperado ${expected}`)
+      assert(expected === 9, `esperado ${expected}`)
       assert((await bellCount()) === expected, `la campana dice ${await bellCount()} y debía decir ${expected}`)
       const tabs = (await tabsFit()).find((l) => l.label === 'Tipo de aviso').tabs.map((t) => t.text)
-      assert(tabs[0] === `Por aprobar (${approvals})` && tabs[1] === `Cobros con algo raro (${summary.alerts})` && tabs[2] === `Descuentos de cajeros (${summary.discounts})`, `pestañas: ${tabs}`)
+      assert(tabs[0] === `Por aprobar (${approvals})` && tabs[1] === `Cobros anormales (${summary.alerts})` && tabs[2] === `Descuentos de cajeros (${summary.discounts})`, `pestañas: ${tabs}`)
     })
-    await step(`Cobros con algo raro: los tres avisos nuevos y el nombre de la cajera (${width} px)`, async () => {
-      await clickTab('Cobros con algo raro')
+    await step(`Cobros anormales: los tres avisos nuevos y el nombre de la cajera (${width} px)`, async () => {
+      await clickTab('Cobros anormales')
       const txt = (await bodyText()).replace(/\s+/g, ' ')
       for (const line of ['Se registró sola una venta de Point: la pantalla no alcanzó a registrarla.', 'Propina inusual: $500.00', 'Mercado Pago no confirmó el envío a la terminal. Revisa la terminal.']) assert(txt.includes(line), `falta «${line}»`)
       assert(txt.includes('Lucía'), 'no aparece el nombre de la cajera')
+      assert(txt.includes('Cobro de $180.00 sin venta registrada. Regístrala desde el Punto de Venta con estos productos: 2 × Café, 1 × Galleta.'), 'falta el aviso sin carrito con la lista de productos')
+      assert(txt.includes('toca «Registrar venta»'), 'falta el aviso con el botón')
+      const buttons = await page.evaluate(() => [...document.querySelectorAll('button')].filter((b) => b.textContent.trim() === 'Registrar venta' && b.offsetParent !== null).length)
+      assert(buttons === 2, `debe haber 2 botones «Registrar venta» (los avisos con carrito congelado) y hay ${buttons}`)
+      assert(!/algo raro/i.test(txt), 'sigue apareciendo «algo raro»')
       assert(!txt.includes('@'), 'aparece un correo en la pantalla')
       await page.screenshot({ path: `${SHOTS}/notificaciones-${width}-cobros.png`, fullPage: width < 600 })
     })
@@ -216,7 +241,7 @@ try {
       else assert(txt.includes('Lucía') && /% de la venta/i.test(txt), 'la tabla no muestra a Lucía')
       assert(!txt.includes('@'), 'aparece un correo en la pantalla')
       await page.screenshot({ path: `${SHOTS}/notificaciones-${width}-descuentos.png`, fullPage: width < 600 })
-      assert((await bellCount()) === 7, `la campana cambió a ${await bellCount()}`)
+      assert((await bellCount()) === 9, `la campana cambió a ${await bellCount()}`)
     })
   }
 
@@ -226,13 +251,50 @@ try {
     await sleep(1500)
     const tabs = (await tabsFit()).find((l) => l.label === 'Tipo de aviso').tabs.map((t) => t.text)
     assert(tabs[2] === 'Descuentos de cajeros (2)', `pestaña: ${tabs[2]}`)
-    assert((await bellCount()) === 7, `la campana cambió a ${await bellCount()}`)
-    await clickTab('Cobros con algo raro')
+    assert((await bellCount()) === 9, `la campana cambió a ${await bellCount()}`)
+    await clickTab('Cobros anormales')
     await page.evaluate(() => [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Marcar como visto' && b.offsetParent !== null)?.click())
     await sleep(2000)
-    assert((await bellCount()) === 6, `la campana dice ${await bellCount()} y debía bajar a 6`)
+    assert((await bellCount()) === 8, `la campana dice ${await bellCount()} y debía bajar a 8`)
     // Put the demo back as it was.
     psql(`delete from notification_seen where tenant_id = '${tenantId}'`)
+  })
+
+  // Registrar venta (390 and 1280 px). The seen marks are cleared first so both frozen rows are unseen.
+  for (const width of [390, 1280]) {
+    await step(`Registrar venta: una sola venta aunque se toque dos veces, "Ver venta" y la campana baja (${width} px)`, async () => {
+      await resize(width); await go('notifications'); await clickTab('Cobros anormales')
+      const bellBefore = await bellCount()
+      const salesBefore = Number(psql(`select count(*) from sales where tenant_id='${tenantId}' and point_order_id is not null`))
+      // Two taps in the same instant, like a nervous double click.
+      const tapped = await page.evaluate(() => {
+        const b = [...document.querySelectorAll('button')].find((x) => x.textContent.trim() === 'Registrar venta' && x.offsetParent !== null)
+        if (!b) return false
+        b.click(); b.click(); return true
+      })
+      assert(tapped, 'no hay botón «Registrar venta»')
+      await page.waitForFunction(() => [...document.querySelectorAll('a')].some((a) => a.textContent.trim() === 'Ver venta' && a.offsetParent !== null), { timeout: 15000 })
+      await sleep(1500)
+      const salesAfter = Number(psql(`select count(*) from sales where tenant_id='${tenantId}' and point_order_id is not null`))
+      assert(salesAfter === salesBefore + 1, `ventas con orden de Point: antes ${salesBefore}, después ${salesAfter} (debía subir 1)`)
+      assert((await bellCount()) === bellBefore - 1, `la campana dice ${await bellCount()} y debía bajar a ${bellBefore - 1}`)
+      const txt = (await bodyText()).replace(/\s+/g, ' ')
+      assert(txt.includes('La venta de este cobro ya quedó registrada.'), 'la fila no dice que ya se registró')
+      const audit = psql(`select count(*) from audit_log where tenant_id='${tenantId}' and event_type='point_registered_by_admin'`)
+      assert(Number(audit) >= 1, 'no hay huella del administrador en la auditoría')
+      const owner = psql(`select u.email from sales s join users u on u.id = s.user_id where s.tenant_id='${tenantId}' and s.point_order_id is not null order by s.created_at desc limit 1`)
+      assert(owner === cashierEmail, `la venta quedó a nombre de ${owner}`)
+      await page.screenshot({ path: `${SHOTS}/registrar-${width}.png`, fullPage: width < 600 })
+      // "Ver venta" opens the sale.
+      await page.evaluate(() => [...document.querySelectorAll('a')].find((a) => a.textContent.trim() === 'Ver venta' && a.offsetParent !== null)?.click())
+      await page.waitForFunction(() => location.pathname.endsWith('/sales') && location.search.includes('sale='), { timeout: 15000 })
+    })
+  }
+  // Leave the demo with one charge to try (a third frozen order) and everything else unseen as before.
+  await step('la tienda de demostración queda con un cobro por registrar y uno sin carrito', async () => {
+    await seedPaidNotRegistered()
+    const s2 = (await api('GET', '/api/admin/notifications/summary', { token: adminToken })).body
+    assert(s2.alerts >= 6, `avisos sin ver: ${s2.alerts}`)
   })
 
   console.log('\nOtras pantallas con pestañas (sin cambios)')

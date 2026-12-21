@@ -1,8 +1,9 @@
 import { describe, it, expect, vi } from 'vitest'
 
 // Only the pure text/percent helpers are tested here; the queries run in e2e/notifications.e2e.test.ts against Postgres.
-vi.mock('@storehub/db', () => ({ db: {}, auditLog: {}, sales: {}, users: {}, notificationSeen: {} }))
-import { alertText, discountPercent } from '../routes/notifications.js'
+vi.mock('@storehub/db', () => ({ db: {}, auditLog: {}, sales: {}, users: {}, notificationSeen: {}, products: {}, pointOrders: {} }))
+vi.mock('../lib/point-server-order.js', () => ({ findPointOrder: vi.fn(), registerFrozenPointOrder: vi.fn() }))
+import { alertText, discountPercent, describeLines } from '../routes/notifications.js'
 
 const sale = { id: 's1', total: 90, tip: 0, discount: 10, createdAt: new Date() }
 
@@ -26,12 +27,36 @@ describe('avisos de Point de la orden del servidor (L21)', () => {
 
 describe('texto de los avisos de Point', () => {
   it('cobro hecho y no registrado: importante, con el monto', () => {
-    const r = alertText('point_paid_not_registered', { paidAmount: 1000 }, null)
+    const r = alertText('point_paid_not_registered', { paidAmount: 1000 }, null, { canRegister: true })
     expect(r.severity).toBe('high')
     expect(r.text).toContain('$1,000.00')
+    expect(r.text).toContain('«Registrar venta»')
   })
   it('sin monto no inventa uno', () => {
     expect(alertText('point_paid_not_registered', {}, null).text).not.toContain('$')
+  })
+  it('sin carrito congelado: dice qué productos registrar en el Punto de Venta', () => {
+    expect(alertText('point_paid_not_registered', { paidAmount: 123.5 }, null, { products: '2 × Latte, 1 × Galleta' }))
+      .toEqual({ severity: 'high', text: 'Cobro de $123.50 sin venta registrada. Regístrala desde el Punto de Venta con estos productos: 2 × Latte, 1 × Galleta.' })
+    expect(alertText('point_paid_not_registered', { paidAmount: 123.5 }, null, { products: null }).text)
+      .toBe('Cobro de $123.50 sin venta registrada. Regístrala desde el Punto de Venta; no tenemos el detalle de los productos.')
+  })
+  it('ya registrada: ya no pide hacer nada', () => {
+    const r = alertText('point_paid_not_registered', { paidAmount: 70 }, sale, { canRegister: false })
+    expect(r).toEqual({ severity: 'normal', text: 'Se cobró $70.00 en la terminal y la venta no se registró sola. Ya quedó registrada.' })
+  })
+})
+
+describe('productos de un cobro sin registrar', () => {
+  const id = '11111111-1111-4111-8111-111111111111'
+  it('usa el nombre guardado o el de la tienda, y avisa del producto que ya no existe', () => {
+    const names = new Map([[id, 'Latte']])
+    const text = describeLines({ lines: [{ productId: id, quantity: '2' }, { name: 'Galleta', quantity: 1 }, { productId: '22222222-2222-4222-8222-222222222222', quantity: 3 }] }, names)
+    expect(text).toBe('2 × Latte, 1 × Galleta, 3 × (producto ya no existe)')
+  })
+  it('un payload sin líneas o con basura no rompe nada', () => {
+    expect(describeLines({}, new Map())).toBeNull()
+    expect(describeLines({ lines: [null, 'x', { productId: 5, quantity: 'abc' }] }, new Map())).toBe('(producto ya no existe)')
   })
   it('cobro de menos: dice lo cobrado y el total', () => {
     expect(alertText('point_underpaid', { paid: 0.01, registeredTotal: 1000, causes: [] }, { ...sale, total: 1000 }).text)

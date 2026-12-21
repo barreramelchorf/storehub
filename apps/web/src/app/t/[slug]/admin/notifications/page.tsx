@@ -16,7 +16,7 @@ type State = 'unseen' | 'seen' | 'all'
 
 interface NotificationItem {
   id: string; createdAt: string; seen: boolean; severity: 'high' | 'normal'
-  text?: string; who: string | null
+  text?: string; who: string | null; canRegister?: boolean
   amount?: number; percent?: number | null; limited?: boolean
   sale: { id: string; total: number; createdAt: string } | null
 }
@@ -48,7 +48,7 @@ export default function NotificationsPage() {
   const withCount = (label: string, n: number) => (n > 0 ? `${label} (${n > 99 ? '99+' : n})` : label)
   const tabs = [
     { key: 'approvals' as const, label: withCount('Por aprobar', approvalsCount), icon: '✅' },
-    { key: 'alerts' as const, label: withCount('Cobros con algo raro', summary?.alerts ?? 0), icon: '⚠️' },
+    { key: 'alerts' as const, label: withCount('Cobros anormales', summary?.alerts ?? 0), icon: '⚠️' },
     { key: 'discounts' as const, label: withCount('Descuentos de cajeros', summary?.discounts ?? 0), icon: '🏷' },
   ]
 
@@ -98,17 +98,43 @@ function FeedGroup({ group, slug, token }: { group: 'alerts' | 'discounts'; slug
     onSuccess: () => { setConfirmAll(false); setPage(1); refresh() },
   })
 
+  // "Registrar venta": the row keeps showing "Ver venta" after it is registered (the server marks it as seen, so a refetch
+  // would take it out of the "Sin ver" list under the administrator's eyes). Only the bell and the counters refresh.
+  const [registered, setRegistered] = useState<Record<string, string>>({})
+  const [registerError, setRegisterError] = useState<Record<string, string>>({})
+  const registerSale = useMutation({
+    mutationFn: (n: NotificationItem) => api(`/api/admin/notifications/${n.id}/register-sale`, { method: 'POST', token }),
+    onMutate: (n) => setRegisterError((e) => { const { [n.id]: _, ...rest } = e; return rest }),
+    onSuccess: (res: { saleId: string }, n) => {
+      setRegistered((r) => ({ ...r, [n.id]: res.saleId }))
+      queryClient.invalidateQueries({ queryKey: ['nav-notifications-summary'] })
+    },
+    onError: (e: any, n) => setRegisterError((r) => ({ ...r, [n.id]: e?.message ?? 'No pudimos registrar la venta. Inténtalo de nuevo.' })),
+  })
   const setFilter = (fn: () => void) => { fn(); setPage(1) }
-  const saleLink = (s: NotificationItem['sale']) => s && (
-    <Link href={`${base}/sales?sale=${s.id}`} className="text-[var(--color-primary)] hover:underline whitespace-nowrap">
-      Ver venta de {money(s.total)}
-    </Link>
+  const saleLink = (n: NotificationItem) => {
+    const s = n.sale
+    const done = registered[n.id]
+    if (done) return <Link href={`${base}/sales?sale=${done}`} className="text-[var(--color-primary)] hover:underline whitespace-nowrap">Ver venta</Link>
+    return s && (
+      <Link href={`${base}/sales?sale=${s.id}`} className="text-[var(--color-primary)] hover:underline whitespace-nowrap">
+        Ver venta de {money(s.total)}
+      </Link>
+    )
+  }
+  const shownText = (n: NotificationItem) => (registered[n.id] ? 'La venta de este cobro ya quedó registrada.' : n.text)
+  const registerButton = (n: NotificationItem) => n.canRegister && !n.seen && !registered[n.id] && (
+    <button onClick={() => registerSale.mutate(n)} disabled={registerSale.isPending}
+      className="min-h-[40px] px-3 rounded-lg bg-[var(--color-primary)] text-white text-xs font-medium disabled:opacity-50">
+      {registerSale.isPending && registerSale.variables?.id === n.id ? 'Registrando…' : 'Registrar venta'}
+    </button>
   )
-  const seenButton = (n: NotificationItem) => n.seen
+  const registerProblem = (n: NotificationItem) => registerError[n.id] && <p role="alert" className="mt-2 text-xs text-red-600">{registerError[n.id]}</p>
+  const seenButton = (n: NotificationItem) => (n.seen || registered[n.id])
     ? <span className="text-xs text-[var(--color-text)]">Visto</span>
     : <button onClick={() => markSeen.mutate([n.id])} disabled={markSeen.isPending} className="min-h-[40px] px-3 rounded-lg border border-[var(--color-border)] text-xs font-medium hover:bg-[var(--color-surface)] disabled:opacity-50">Marcar como visto</button>
 
-  const emptyText = group === 'alerts' ? 'No hay cobros con algo raro.' : 'No hay descuentos de cajeros.'
+  const emptyText = group === 'alerts' ? 'No hay cobros anormales.' : 'No hay descuentos de cajeros.'
   const hasFilters = state !== 'unseen' || !!from || !!to
 
   return (
@@ -162,13 +188,13 @@ function FeedGroup({ group, slug, token }: { group: 'alerts' | 'discounts'; slug
                     {group === 'alerts'
                       ? <td className="p-3">
                           {n.severity === 'high' && <span className="mr-2 text-xs px-2 py-0.5 rounded-full bg-red-50 text-red-600">Importante</span>}
-                          {n.text}{n.who ? <span className="text-xs text-[var(--color-text)]"> · {n.who}</span> : null}
+                          {shownText(n)}{n.who ? <span className="text-xs text-[var(--color-text)]"> · {n.who}</span> : null}
                         </td>
                       : <><td className="p-3">{n.who ?? '—'}</td>
                           <td className="p-3 text-right font-medium">{money(n.amount ?? 0)}</td>
                           <td className="p-3 text-right">{n.percent != null ? `${n.percent}%` : '—'}{n.limited ? <span className="block text-xs text-[var(--color-text)]">Se ajustó al máximo</span> : null}</td></>}
-                    <td className="p-3">{saleLink(n.sale) ?? <span className="text-xs text-[var(--color-text)]">—</span>}</td>
-                    <td className="p-3 text-right">{seenButton(n)}</td>
+                    <td className="p-3">{saleLink(n) || <span className="text-xs text-[var(--color-text)]">—</span>}</td>
+                    <td className="p-3 text-right"><div className="flex items-center justify-end gap-2">{registerButton(n)}{seenButton(n)}</div>{registerProblem(n)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -186,12 +212,13 @@ function FeedGroup({ group, slug, token }: { group: 'alerts' | 'discounts'; slug
                     : <p className="font-bold text-[var(--color-text-dark)]">{money(n.amount ?? 0)}{n.percent != null ? ` · ${n.percent}%` : ''}</p>}
                 </div>
                 {group === 'alerts'
-                  ? <p className="text-sm text-[var(--color-text-dark)]">{n.text}{n.who ? <span className="text-xs text-[var(--color-text)]"> · {n.who}</span> : null}</p>
+                  ? <p className="text-sm text-[var(--color-text-dark)]">{shownText(n)}{n.who ? <span className="text-xs text-[var(--color-text)]"> · {n.who}</span> : null}</p>
                   : <p className="text-sm text-[var(--color-text-dark)]">{n.who ?? '—'} dio un descuento{n.limited ? ' (se ajustó al máximo)' : ''}</p>}
                 <div className="mt-3 flex items-center justify-between gap-2 text-sm">
-                  <span>{saleLink(n.sale)}</span>
-                  {seenButton(n)}
+                  <span>{saleLink(n)}</span>
+                  <div className="flex items-center gap-2">{registerButton(n)}{seenButton(n)}</div>
                 </div>
+                {registerProblem(n)}
               </div>
             ))}
           </div>
