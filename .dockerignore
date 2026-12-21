@@ -6,3 +6,4 @@
 .turbo
 .env
 .env.local
+**/e2e-browser

@@ -9,7 +9,8 @@
     "test": "turbo test",
     "db:migrate": "pnpm --filter @storehub/db migrate",
     "db:seed": "pnpm --filter @storehub/db seed",
-    "e2e": "pnpm --filter @storehub/api e2e"
+    "e2e": "pnpm --filter @storehub/api e2e",
+    "e2e:browser": "pnpm --filter @storehub/web e2e:browser"
   },
   "pnpm": {
     "overrides": {

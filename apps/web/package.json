@@ -6,7 +6,8 @@
     "dev": "node scripts/copy-zxing-wasm.mjs && next dev --port 3000",
     "build": "node scripts/copy-zxing-wasm.mjs && next build",
     "start": "next start",
-    "test": "vitest run"
+    "test": "vitest run",
+    "e2e:browser": "vitest run --config e2e-browser/vitest.config.ts"
   },
   "dependencies": {
     "@hookform/resolvers": "3.9.1",
@@ -30,12 +31,15 @@
     "zxing-wasm": "3.1.8"
   },
   "devDependencies": {
+    "@puppeteer/browsers": "3.3.3",
     "@types/node": "22.10.7",
     "@types/qrcode": "1.5.6",
     "@types/react": "18.3.18",
     "@types/react-dom": "18.3.5",
     "autoprefixer": "10.4.20",
     "postcss": "8.4.49",
+    "postgres": "3.4.5",
+    "puppeteer-core": "26.3.0",
     "tailwindcss": "3.4.17",
     "typescript": "5.7.3",
     "vitest": "2.1.8"

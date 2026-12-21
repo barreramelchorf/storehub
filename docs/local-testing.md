@@ -93,7 +93,7 @@ Crea `apps/api/e2e/<tema>.e2e.test.ts`. Usa `world()` para obtener las tiendas `
   verificación contra el token y la terminal de la tienda (el simulador no distingue tiendas), ni Checkout Pro
   (contenido, SEC-004/006).
 - **Correo (Resend)**: no se envía nada; las pruebas leen el token de recuperación de la base.
-- **Navegador**: la suite solo llama la API (y comprueba que la web responde). No hay pruebas de UI.
+- **Navegador**: la suite e2e solo llama la API. Las pruebas de UI están en la suite de navegador (abajo).
 - **Infraestructura**: k3s, Pulumi, ingress, TLS, dominios propios y el rolling deploy.
 - Datos reales de producción: la base local solo tiene el seed y las tiendas de prueba.
 
@@ -142,3 +142,67 @@ pnpm e2e
 
 El API y el worker corren JS compilado con `node` (`apps/api/dist/server.js` y `worker.js`). Los scripts de operación
 siguen corriendo con tsx dentro del contenedor: `cd /app/apps/api && tsx src/scripts/<script>.ts`.
+
+La **web también corre de producción** (build standalone de Next, no `next dev`): en desarrollo React StrictMode monta
+dos veces y el escáner de cámara falla. Como en el clúster, la web llama rutas relativas (`/api/...`) y las reparte un
+servicio `edge` (nginx, `docker/edge.dev.conf`) que hace de ingress: **un solo origen**, `http://localhost:${WEB_PORT}`,
+con `/api` hacia el API y lo demás hacia la web. La web ya no publica su propio puerto. Con `NEXT_PUBLIC_API_URL`
+vacío (como en el clúster) el login funciona sin un proxy por script. Los scripts `scripts/browser-*.mjs` siguen sirviendo:
+levantan su propio proxy hacia `WEB_PORT` y el API. Tras cambiar código de la web hay que reconstruir
+(`docker compose -f docker-compose.yml -f docker-compose.prod-image.yml up --build -d web`) y reiniciar `edge`
+(nginx guarda la dirección del contenedor al arrancar: `docker compose ... restart edge`).
+
+## Suite de navegador
+
+Pruebas de UI con Chrome real contra la **imagen de producción** de la web (`apps/web/e2e-browser`). Es lo que AGENTS.md pide
+para cambios de web, sesiones, permisos o caché.
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.prod-image.yml up --build -d
+pnpm e2e:browser
+```
+
+Con otro stack (puertos propios, ver "Several stacks at once"):
+
+```bash
+E2E_API_URL=http://localhost:43001 E2E_WEB_URL=http://localhost:43000 \
+E2E_DATABASE_URL=postgres://storehub:storehub@localhost:45432/storehub pnpm e2e:browser
+```
+
+La primera vez baja Chrome for Testing (versión fija en `e2e-browser/browser-version.ts`, unos 150 MB en
+`~/.cache/storehub-e2e-browsers`). El Chrome del sistema no se usa, para que una actualización automática no cambie
+resultados (`E2E_CHROME_PATH` lo reemplaza, con aviso). Tarda unos 3 minutos.
+
+Por qué puppeteer-core y no Playwright: los scripts de `scripts/browser-*.mjs` ya usan puppeteer-core, así que hay un solo
+motor de navegador en el repo; el ejecutor es vitest, que la web ya tiene. Playwright habría traído su propio ejecutor y su
+propio juego de navegadores. Dependencias nuevas (solo de desarrollo, versiones exactas): `puppeteer-core`,
+`@puppeteer/browsers` (descarga el Chrome fijo) y `postgres` (limpieza).
+
+Qué hace:
+
+1. **Arranque** (`global-setup.ts`): comprueba que `/api` llegue al API desde el origen de la web, borra tiendas `e2e-web-*`
+   de corridas rotas y crea tres tiendas: con POS y Lealtad (dos administradores, un cajero, un cajero sin permiso de
+   descuento, programa, producto y caja abierta), solo Lealtad y solo POS. Los usuarios nacen con el cambio de contraseña
+   resuelto, menos los de `password.spec.ts`. Correos `@e2e-web-*.invalid`.
+2. **Pruebas** (una a la vez, cada una en su propio contexto de navegador):
+   - `admin`: login por el formulario, las 13 secciones del menú abren, **recargar cada una con la sesión abierta no se queda
+     en "Cargando…"**, el administrador ve el descuento en el POS.
+   - `identity` (SEC-014): al cerrar sesión y entrar otro usuario en la misma pestaña, con respuestas lentas, nunca aparecen los
+     datos del primero (otra tienda y misma tienda).
+   - `cashier`: el cajero solo ve POS, Ventas y Lealtad (escáner y búsqueda de tarjetas); las URL prohibidas no abren; sin
+     `sales.discount` no se ofrece el descuento.
+   - `password`: cambio obligatorio de contraseña: el usuario nuevo no abre el panel por URL, cambia la clave y entra; si se
+     vuelve a marcar con la sesión abierta, la siguiente carga lo manda a la pantalla de cambio.
+   - `notifications`: los tres grupos, un aviso de cobro, marcarlo como visto.
+   - `products`: tienda solo de Lealtad y tienda solo de POS: el menú, las URL del otro producto y las llamadas a la API
+     (sin 403 en el uso normal).
+   - `loyalty-signup`: el cliente crea su tarjeta desde la página pública y el dueño la ve en Tarjetas.
+3. **Limpieza**: borra sus tiendas directo en Postgres (ventas primero) y falla si queda alguna. Las capturas de las pruebas
+   que fallan quedan en `apps/web/e2e-browser/test-results/` (ignorado por git).
+
+Seguridad: se niega a correr si la API, la web o la base no están en `localhost`, y el navegador aborta cualquier petición a
+otro host. Variables: `E2E_API_URL`, `E2E_WEB_URL`, `E2E_DATABASE_URL`, `PLATFORM_API_KEY` (mismos nombres que la suite del
+API). El límite de login vive en la memoria del API: entre corridas completas reinicia con `docker compose restart api`.
+
+No cubre: Apple Wallet, Google Wallet y Mercado Pago (ver "Qué NO cubre"), ni la cámara real. Los tipos de la suite se revisan con `pnpm --filter @storehub/web exec tsc -p e2e-browser/tsconfig.json`.
+Todavía no corre en CI (INF-15).
