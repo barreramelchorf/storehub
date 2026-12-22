@@ -29,9 +29,10 @@ describe('Notificaciones', () => {
       await waitForText(t.page, 'Descuentos de cajeros')
 
       await clickText(t.page, 'Cobros anormales', 'button')
-      await waitForText(t.page, 'Se cobró $123.50 en la terminal y la venta no quedó registrada')
+      // No frozen order for this row (legacy flow): no button, the text tells what to register by hand.
+      await waitForText(t.page, 'Cobro de $123.50 sin venta registrada')
       await clickText(t.page, 'Marcar como visto', 'button')
-      await t.page.waitForFunction(() => !/Se cobró \$123\.50/.test(document.body.innerText))
+      await t.page.waitForFunction(() => !/Cobro de \$123\.50/.test(document.body.innerText))
       await waitForText(t.page, 'No hay cobros anormales.')
       expect(await bodyText(t.page)).not.toMatch(/Cobros anormales \(/)
 
