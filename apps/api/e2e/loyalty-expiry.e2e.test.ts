@@ -139,8 +139,9 @@ describe('saldo vencido', () => {
     await sql`update loyalty_cards set expires_at = now() at time zone 'UTC' - interval '1 minute' where id = any(${[a.id, z.id]}::uuid[])`
     await sql`update loyalty_cards set balance_cents = 0 where id = ${z.id}`
     const before = await ledger(z.id)
-    const out = tick()
-    expect(out.expired).toBeGreaterThanOrEqual(1)
+    // The compose worker runs the same pass every 15 minutes, so it may expire card `a` before this tick does (the
+    // full suite spans a worker tick). The outcome is what matters: `a` expired once, `b` and `z` untouched.
+    tick()
     expect((await card(a.id)).balance_cents).toBe(0)
     expect((await card(b.id)).balance_cents).toBe(10000)
     expect(await ledger(z.id)).toEqual(before)

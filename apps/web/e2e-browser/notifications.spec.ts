@@ -10,7 +10,7 @@ beforeAll(async () => { browser = await launchBrowser() })
 afterAll(async () => { await browser?.close() })
 
 describe('Notificaciones', () => {
-  it('muestra los tres grupos, un cobro con algo raro, y al marcarlo como visto baja el contador', async () => {
+  it('muestra los tres grupos, un cobro anormal, y al marcarlo como visto baja el contador', async () => {
     const s = world.full
     // Same trigger as apps/api/e2e/notifications: the real trigger (a cart unreadable after the charge) needs Point.
     const sql = openDb()
@@ -25,15 +25,15 @@ describe('Notificaciones', () => {
       await loginAs(t.page, s.slug, s.admin)
       await goto(t.page, `/t/${s.slug}/admin/notifications`)
       await waitForText(t.page, 'Por aprobar')
-      await waitForText(t.page, /Cobros con algo raro \(1\)/)
+      await waitForText(t.page, /Cobros anormales \(1\)/)
       await waitForText(t.page, 'Descuentos de cajeros')
 
-      await clickText(t.page, 'Cobros con algo raro', 'button')
+      await clickText(t.page, 'Cobros anormales', 'button')
       await waitForText(t.page, 'Se cobró $123.50 en la terminal y la venta no quedó registrada')
       await clickText(t.page, 'Marcar como visto', 'button')
       await t.page.waitForFunction(() => !/Se cobró \$123\.50/.test(document.body.innerText))
-      await waitForText(t.page, 'No hay cobros con algo raro.')
-      expect(await bodyText(t.page)).not.toMatch(/Cobros con algo raro \(/)
+      await waitForText(t.page, 'No hay cobros anormales.')
+      expect(await bodyText(t.page)).not.toMatch(/Cobros anormales \(/)
 
       await clickText(t.page, 'Descuentos de cajeros', 'button')
       await waitForText(t.page, 'No hay descuentos de cajeros.')
