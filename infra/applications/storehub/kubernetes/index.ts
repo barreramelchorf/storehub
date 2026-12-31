@@ -39,7 +39,9 @@ export interface AppResourcesArgs {
   pointMock?: boolean;
   runSeed?: boolean;
   ingressHost?: string;
-  customDomains?: { host: string; tenantSlug: string }[];
+  // `redirectFrom`: extra hosts (e.g. "www.xalli.top") that answer with a permanent redirect to `host`. One canonical host
+  // per store: Apple Wallet passes, the refresh cookie and e-mail links all use `host`.
+  customDomains?: { host: string; tenantSlug: string; redirectFrom?: string[] }[];
   // --- Loyalty / Wallet (optional; module degrades gracefully if unset) ---
   applePassTypeId?: string;
   appleTeamId?: string;
@@ -409,5 +411,40 @@ export function createAppResources(args: AppResourcesArgs) {
     });
   });
 
-  return { apiDeployment, apiService, webDeployment, webService, ingress, migrateJob, apiHpa, customDomainIngresses };
+  // --- Redirect-only hosts (www → canonical custom domain) ---
+  // Each alias gets its own TLS certificate (cert-manager, HTTP-01: the ACME solver path is more specific than "/", so
+  // Traefik routes it before the redirect) and a Traefik RedirectRegex middleware: 308 to https://<host> keeping path and
+  // query. The backend is never reached; it is set only because an Ingress rule needs one.
+  const customDomainRedirects = (args.customDomains ?? []).flatMap((cd) => (cd.redirectFrom ?? []).map((alias) => {
+    const id = alias.replace(/\./g, '-')
+    const mwName = `redirect-${id}`
+    const escaped = alias.replace(/\./g, '\\.')
+    const middleware = new k8s.apiextensions.CustomResource(`mw-${id}`, {
+      apiVersion: "traefik.io/v1alpha1",
+      kind: "Middleware",
+      metadata: { namespace: args.namespace, name: mwName },
+      spec: { redirectRegex: { regex: `^https?://${escaped}(.*)`, replacement: `https://${cd.host}\${1}`, permanent: true } },
+    })
+    const aliasIngress = new k8s.networking.v1.Ingress(`ingress-${id}`, {
+      metadata: {
+        namespace: args.namespace,
+        annotations: {
+          "kubernetes.io/ingress.class": "traefik",
+          "cert-manager.io/cluster-issuer": "letsencrypt-prod",
+          "traefik.ingress.kubernetes.io/router.middlewares": pulumi.interpolate`${args.namespace}-${mwName}@kubernetescrd`,
+        },
+      },
+      spec: {
+        ingressClassName: "traefik",
+        tls: [{ hosts: [alias], secretName: `tls-${id}` }],
+        rules: [{
+          host: alias,
+          http: { paths: [{ path: "/", pathType: "Prefix", backend: { service: { name: webService.metadata.name, port: { number: 3000 } } } }] },
+        }],
+      },
+    }, { dependsOn: [middleware] })
+    return { middleware, aliasIngress }
+  }));
+
+  return { apiDeployment, apiService, webDeployment, webService, ingress, migrateJob, apiHpa, customDomainIngresses, customDomainRedirects };
 }
