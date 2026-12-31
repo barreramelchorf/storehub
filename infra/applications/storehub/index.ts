@@ -77,7 +77,7 @@ const app = createAppResources({
   pointMock: config.getBoolean("pointMock") ?? false,
   runSeed: config.getBoolean("runSeed") ?? false,
   ingressHost: config.get("ingressHost"),
-  customDomains: config.getObject<{ host: string; tenantSlug: string }[]>("customDomains") ?? [],
+  customDomains: config.getObject<{ host: string; tenantSlug: string; redirectFrom?: string[] }[]>("customDomains") ?? [],
   // Loyalty / Wallet (all optional; module degrades gracefully if unset).
   applePassTypeId: config.get("applePassTypeId"),
   appleTeamId: config.get("appleTeamId"),

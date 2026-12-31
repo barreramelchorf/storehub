@@ -13,7 +13,7 @@ const platform = (method: string, path: string, body?: unknown) => call(method, 
 
 const POINT = 'APP_USR-point-0000-CANARYPOINT-1234'
 const MP = 'APP_USR-online-0000-CANARYMP-5678'
-const FUTURE = 'sk_live_CANARYFUTURE'
+const FUTURE = 'future-secret-0000-CANARYFUTURE-9012'
 const CANARIES = ['CANARYPOINT', 'CANARYMP', 'CANARYFUTURE', 'NEWLAND_CANARY']
 const TOKENS = CANARIES.filter((x) => x !== 'NEWLAND_CANARY') // the terminal id is shown to the admin and the platform; it is not a credential
 const ALLOWED_TOP = ['branding', 'contact', 'meta', 'modules', 'payments', 'social', 'weekStart']

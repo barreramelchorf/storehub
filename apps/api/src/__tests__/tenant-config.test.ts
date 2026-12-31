@@ -11,7 +11,7 @@ const config = {
   weekStart: 1,
   cashierDiscountMaxPercent: 20,
   payments: { pointTerminalId: 'NEWLAND_N950__X', pointAccessToken: TOKEN, mercadoPagoAccessToken: 'APP_USR-online-0000-1111' },
-  demo: true, futureSecret: 'sk_live_future', webhookSecret: 'whsec_1', nested: { password: 'p', ok: 1 },
+  demo: true, futureSecret: 'future-secret-0000-CANARY-9012', webhookSecret: 'whsec_1', nested: { password: 'p', ok: 1 },
 }
 
 describe('publicTenantConfig: lista blanca', () => {
@@ -19,7 +19,7 @@ describe('publicTenantConfig: lista blanca', () => {
   it('solo salen las claves conocidas y nada que parezca credencial', () => {
     expect(Object.keys(pub).sort()).toEqual(['branding', 'contact', 'meta', 'modules', 'payments', 'social', 'weekStart'])
     const text = JSON.stringify(pub)
-    for (const leak of ['APP_USR', 'NEWLAND', 'SECRETTAIL', 'sk_live_future', 'whsec_1', 'internalNote', 'weirdObject', '"demo"', 'apiKey', 'secretPhone', 'password']) expect(text).not.toContain(leak)
+    for (const leak of ['APP_USR', 'NEWLAND', 'SECRETTAIL', 'future-secret-0000-CANARY-9012', 'whsec_1', 'internalNote', 'weirdObject', '"demo"', 'apiKey', 'secretPhone', 'password']) expect(text).not.toContain(leak)
     expect(pub.modules).toEqual({ pos: true, loyalty: true, cashSessions: false })
     expect(pub.payments).toEqual({ pointEnabled: true, mercadoPagoEnabled: false })
     // The cashier discount limit is for the logged-in POS (GET /api/admin/profile), never for public pages.
@@ -53,7 +53,7 @@ describe('redactTenantConfig', () => {
   const out = redactTenantConfig(config)
   it('no devuelve ningún token ni valor con forma de credencial', () => {
     const text = JSON.stringify(out)
-    for (const leak of [TOKEN, 'APP_USR-online', 'sk_live_future', 'whsec_1', '"k"', '"p"']) expect(text).not.toContain(leak)
+    for (const leak of [TOKEN, 'APP_USR-online', 'future-secret-0000-CANARY-9012', 'whsec_1', '"k"', '"p"']) expect(text).not.toContain(leak)
   })
   it('dice si hay token y sus últimos 4 caracteres', () => {
     expect(out.payments).toEqual({
